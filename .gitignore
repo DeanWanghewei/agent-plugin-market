@@ -1,0 +1,13 @@
+.venv/
+.var/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+.env
+.env.*
+node_modules/
+*.tgz
+.npmrc
+.DS_Store

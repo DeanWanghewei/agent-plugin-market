@@ -1,0 +1,21 @@
+{
+  "name": "agent-plugin-market",
+  "version": "0.1.0",
+  "description": "Agent Hub CLI for installing and publishing skills and MCP plugins",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DeanWanghewei/agent-plugin-market.git"
+  },
+  "engines": { "node": ">=18" },
+  "os": ["darwin", "linux"],
+  "bin": { "agpm": "bin/agpm.cjs" },
+  "files": [
+    "bin/agpm.cjs",
+    "bin/prepare.py",
+    "pyproject.toml",
+    "agpm/__init__.py",
+    "agpm/cli.py",
+    "agpm/package.py"
+  ]
+}

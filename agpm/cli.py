@@ -1,0 +1,636 @@
+"""Install signed marketplace packages into local agents."""
+import argparse
+import base64
+from contextlib import contextmanager
+import fcntl
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import selectors
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+import uuid
+import webbrowser
+import warnings
+import zipfile
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from .package import MAX_ARCHIVE, SLUG, VERSION, digest, inspect_bundle
+
+STATE = Path(os.getenv("AGPM_STATE_DIR", Path.home() / ".local/state/agpm")).resolve()
+SERVER = os.getenv("AGPM_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
+AGENTS = ("zcode", "codex")
+
+
+class ClientError(Exception):
+    pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def secure_origin():
+    url = urlsplit(SERVER)
+    if (url.username or url.password or url.query or url.fragment or url.path
+            or not url.hostname
+            or (url.scheme != "https" and not (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1")))):
+        raise ClientError("市场地址须使用 HTTPS，本机测试可用 HTTP")
+
+
+def api(path, body=None, authenticated=True, binary=False, content_type="application/json"):
+    secure_origin()
+    headers = {}
+    if authenticated:
+        session = read_json(STATE / "session.json", {})
+        if session.get("origin") != SERVER:
+            raise ClientError("请先运行 agpm login")
+        headers["Authorization"] = "Bearer " + session["token"]
+    if body is not None:
+        headers["Content-Type"] = content_type
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+    request = Request(SERVER + "/api" + path, body, headers)
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=20) as response:
+            data = response.read(MAX_ARCHIVE + 1 if binary else 2 * 1024 * 1024)
+            return data if binary else json.loads(data)
+    except HTTPError as exc:
+        message = ""
+        try:
+            message = json.loads(exc.read(8192)).get("detail", "")
+        except (ValueError, AttributeError):
+            pass
+        raise ClientError(f"市场请求失败 ({exc.code})" + (f" · {message}" if isinstance(message, str) else "")) from None
+    except (URLError, TimeoutError):
+        raise ClientError("无法连接市场，请检查网络和 AGPM_ORIGIN") from None
+
+
+def read_json(path, default):
+    return json.loads(path.read_text()) if path.exists() else default
+
+
+def atomic_write(path, data, mode=0o600):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def save_json(path, value):
+    atomic_write(path, json.dumps(value, indent=2, ensure_ascii=False).encode())
+
+
+@contextmanager
+def lock():
+    STATE.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with (STATE / ".lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def login(publish=False):
+    info = api("/device/start", {"name": socket.gethostname()[:100], "publish": publish}, authenticated=False)
+    url = SERVER + "/#device"
+    print(f"打开 {url}，登录后确认设备码 {info['user_code']}", flush=True)
+    if sys.stdin.isatty():
+        webbrowser.open(url)
+    interval = info["interval"]
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        time.sleep(interval)
+        reply = api("/device/token", {"device_code": info["device_code"]}, authenticated=False)
+        if reply["status"] == "approved":
+            with lock():
+                save_json(STATE / "session.json", {"origin": SERVER, "token": reply["token"]})
+            print("已登录市场")
+            return
+        if reply["status"] == "slow_down":
+            interval += 5
+        if reply["status"] == "expired":
+            break
+    raise ClientError("设备码已过期")
+
+
+def detect(agent):
+    home = Path.home()
+    return bool(shutil.which(agent) or (
+        (home / f".{agent}").exists() or agent == "zcode" and Path("/Applications/ZCode.app").exists()
+    ))
+
+
+def confirm(prompt):
+    return sys.stdin.isatty() and input(prompt + " [y/N] ").strip().lower() == "y"
+
+
+def select_targets(args):
+    if args.agent:
+        return list(dict.fromkeys(agent.strip() for agent in args.agent.split(",")))
+    available = [agent for agent in AGENTS if detect(agent)]
+    if not available:
+        raise ClientError("未检测到 ZCode 或 Codex，可安装 Agent 后重试")
+    if not sys.stdin.isatty():
+        raise ClientError("非交互模式须明确指定 --agent")
+    print("本机候选 · " + ", ".join(available))
+    choice = input("输入目标，多个用逗号分隔 [" + available[0] + "] ").strip()
+    return list(dict.fromkeys(choice.split(","))) if choice else available[:1]
+
+
+def coordinates(value, tenant):
+    owner, slash, rest = value.partition("/")
+    name, at, version = rest.partition("@")
+    if (not slash or owner != tenant or not SLUG.fullmatch(owner) or not SLUG.fullmatch(name)
+            or at and not VERSION.fullmatch(version)):
+        raise ClientError("请使用当前租户的 owner/name[@version]")
+    return name, version
+
+
+def release_path(tenant, name, version):
+    return f"/t/{tenant}/releases/{name}/{version}"
+
+
+def resolve(tenant, name, version):
+    if not version:
+        items = api(f"/t/{tenant}/plugins")
+        version = next((x["manifest"]["version"] for x in items if x["manifest"]["name"] == name), "")
+        if not version:
+            raise ClientError("未找到可安装的版本")
+    result = api(release_path(tenant, name, version))
+    try:
+        key = bytes.fromhex(os.environ["AGPM_SIGNING_KEY"])
+        payload = result["descriptor"].encode()
+        Ed25519PublicKey.from_public_bytes(key).verify(base64.b64decode(result["signature"], validate=True), payload)
+        data = json.loads(payload)
+        if (data["tenant"], data["manifest"]["name"], data["manifest"]["version"]) != (tenant, name, version):
+            raise ValueError
+    except KeyError:
+        raise ClientError("请配置管理员提供的 AGPM_SIGNING_KEY") from None
+    except (ValueError, InvalidSignature):
+        raise ClientError("插件签名或版本校验失败") from None
+    return data
+
+
+def location(agent, kind, scope, name):
+    base = Path.cwd() if scope == "project" else Path.home().resolve()
+    if kind == "skill":
+        return base / (".agents" if agent == "codex" else ".zcode") / "skills" / name
+    suffix = ".codex/config.toml" if agent == "codex" else (
+        ".zcode/config.json" if scope == "project" else ".zcode/cli/config.json"
+    )
+    return base / suffix
+
+
+def validate_path(path):
+    for part in (path, *path.parents):
+        if part.is_symlink():
+            raise ClientError(f"拒绝更改符号链接 · {path}")
+
+
+def config(path, agent):
+    validate_path(path)
+    raw = path.read_text() if path.exists() else ""
+    if agent == "codex":
+        import tomlkit
+        doc = tomlkit.parse(raw)
+        return doc, doc.setdefault("mcp_servers", tomlkit.table()), tomlkit.dumps
+    doc = json.loads(raw) if raw.strip() else {}
+    return doc, doc.setdefault("mcp", {}).setdefault("servers", {}), lambda value: json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+
+
+def config_write(path, agent, key, old, new):
+    doc, entries, serialize = config(path, agent)
+    if entries.get(key) != old:
+        raise ClientError(f"配置发生冲突 · {path} · {key}")
+    if new is None:
+        del entries[key]
+    else:
+        entries[key] = new
+    atomic_write(path, serialize(doc).encode())
+
+
+def files_match(path, files):
+    if not path.is_dir() or path.is_symlink():
+        return False
+    for entry in path.rglob("*"):
+        if entry.is_symlink():
+            return False
+    actual = {str(entry.relative_to(path)): digest(entry.read_bytes()) for entry in path.rglob("*") if entry.is_file()}
+    return actual == files
+
+
+def publish_files(files, destination, modes, old=None):
+    validate_path(destination)
+    if destination.exists() and not (old and files_match(destination, old)):
+        raise ClientError(f"目录已存在或被修改 · {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".agpm-") as temporary:
+        staged = Path(temporary) / "new"
+        staged.mkdir()
+        for relative, content in files.items():
+            target = staged / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(target, content, 0o700 if relative in modes else 0o600)
+        backup = Path(temporary) / "previous"
+        if destination.exists():
+            destination.rename(backup)
+        try:
+            staged.rename(destination)
+        except BaseException:
+            if backup.exists():
+                backup.rename(destination)
+            raise
+
+
+def keyring_backend():
+    # Explicit platform backends exclude plaintext fallback stores.
+    if sys.platform == "darwin":
+        from keyring.backends.macOS import Keyring
+    elif sys.platform.startswith("linux"):
+        from keyring.backends.SecretService import Keyring
+    else:
+        raise ClientError("该系统没有配置受支持的密钥库")
+    return Keyring()
+
+
+def input_values(meta, binding):
+    values, secrets_by_id = {}, {}
+    service = "agpm:" + binding
+    for field in meta.get("inputs", []):
+        label = field.get("label", field["id"])
+        if not sys.stdin.isatty():
+            raise ClientError(f"需要在终端交互提供 {label}")
+        if field.get("help"):
+            print(field["help"])
+        if field["type"] == "secret":
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    value = getpass.getpass(f"{label} ")
+            except getpass.GetPassWarning:
+                raise ClientError("当前终端无法隐藏凭据输入") from None
+            if value:
+                secrets_by_id[field["id"]] = value
+                values[field["id"]] = {"secret": field["id"]}
+            elif field.get("required"):
+                raise ClientError(f"缺少 {label}")
+        else:
+            choices = [option["value"] for option in field.get("choices", [])]
+            default = field.get("default", "")
+            value = input(f"{label} " + ("/".join(choices) + " " if choices else "") + f"[{default}] ").strip() or default
+            if (field.get("required") and not value) or (choices and value not in choices):
+                raise ClientError(f"请输入有效的 {label}")
+            values[field["id"]] = value
+    if secrets_by_id:
+        backend = keyring_backend()
+        for key, value in secrets_by_id.items():
+            backend.set_password(service, key, value)
+    return {name: values[ref["input"]] for name, ref in meta["mcp"].get("env", {}).items() if ref["input"] in values}
+
+
+def binding_id(tenant, name, agent, path):
+    return hashlib.sha256(f"{SERVER}|{tenant}|{name}|{agent}|{path}".encode()).hexdigest()[:32]
+
+
+def target_entry(old, meta, agent, destination, handle, bundle):
+    out = {
+        "origin": SERVER, "name": meta["name"], "version": meta["version"], "agent": agent,
+        "kind": meta["type"], "path": str(destination), "key": meta["name"], "bundle": str(bundle),
+    }
+    if old:
+        out["previous"] = {k: v for k, v in old.items() if k != "previous"}
+    if meta["type"] == "mcp":
+        executable = os.environ.get("AGPM_NPM_LAUNCHER") or shutil.which("agpm")
+        if not executable:
+            raise ClientError("请先从当前环境安装 agpm 命令并加入 PATH")
+        out["config"] = {"command": executable, "args": ["run", handle]}
+        arch = {"aarch64": "arm64", "x86_64": "amd64"}.get(platform.machine(), platform.machine())
+        tag = platform.system().lower() + "-" + arch
+        out["entrypoint"] = meta["mcp"]["executables"].get(tag)
+        if not out["entrypoint"]:
+            raise ClientError(f"插件未发布平台 {tag} 的运行产物")
+    return out
+
+
+def report(tenant, name, version, agent, stage, reason="", event_id=None):
+    try:
+        api(f"/t/{tenant}/events", {"id": event_id or uuid.uuid4().hex, "name": name, "version": version,
+                                    "agent": agent, "stage": stage, "reason": reason})
+    except ClientError as exc:
+        print(f"统计未上报 · {exc}", file=sys.stderr)
+
+
+def index_file():
+    return STATE / "installations.json"
+
+
+def install(args):
+    name, version = coordinates(args.plugin, args.tenant)
+    descriptor = resolve(args.tenant, name, version)
+    meta = descriptor["manifest"]
+    version = meta["version"]
+    targets = select_targets(args)
+    if not set(targets) <= set(AGENTS):
+        raise ClientError("试点支持 zcode 和 codex")
+    paths = {agent: location(agent, meta["type"], args.scope, name) for agent in targets}
+    for agent, path in paths.items():
+        validate_path(path)
+        print(f"{agent} · {path}")
+    if meta["type"] == "skill" and "codex" in targets:
+        print("ZCode 或 Gemini CLI 也可能发现 .agents/skills 中的 Skill")
+    print(f"{meta['title']} · {args.tenant}/{name}@{version} · {json.dumps(meta.get('permissions', {}), ensure_ascii=False)}")
+    if args.dry_run or not args.yes and not confirm("确认安装以上目标？"):
+        return
+    data = api(release_path(args.tenant, name, version) + "/artifact", binary=True)
+    if digest(data) != descriptor["sha256"]:
+        raise ClientError("制品摘要与签名描述不一致")
+    contents = inspect_bundle(data, meta)
+    bundle = STATE / "archives" / (descriptor["sha256"] + ".zip")
+    failed = False
+    with lock():
+        atomic_write(bundle, data)
+        index = read_json(index_file(), {})
+        for agent, destination in paths.items():
+            event = uuid.uuid4().hex
+            handle = binding_id(args.tenant, name, agent, destination)
+            old = index.get(handle)
+            try:
+                if old and old["version"] == version:
+                    verify_local(handle, old, handshake=False)
+                    print(f"{agent} · 已安装相同版本")
+                    continue
+                entry = target_entry(old, meta, agent, destination, handle, bundle)
+                entry.update(tenant=args.tenant, scope=args.scope, digest=descriptor["sha256"], event=event)
+                if meta["type"] == "skill":
+                    entry["files"] = {key: digest(value) for key, value in contents.items()}
+                    publish_files(contents, destination, (), old and old.get("files"))
+                else:
+                    if agent == "zcode":
+                        shared = (Path.home() if args.scope == "user" else Path.cwd()) / ".agents/mcp.json"
+                        _, entries, _ = config(destination, agent)
+                        if shared.exists() and not entries:
+                            raise ClientError("新增 ZCode 配置可能遮蔽共享 MCP 配置，请先整理 .agents/mcp.json")
+                    entry["secret_scope"] = handle + "-" + uuid.uuid4().hex
+                    entry["env"] = input_values(meta, entry["secret_scope"])
+                    entry["runtime"] = str(STATE / "runtime" / descriptor["sha256"])
+                    runtime = Path(entry["runtime"])
+                    expected = {key: digest(value) for key, value in contents.items()}
+                    if not files_match(runtime, expected):
+                        publish_files(contents, runtime, (entry["entrypoint"],))
+                    config_write(destination, agent, name, old and old["config"], entry["config"])
+                index[handle] = entry
+                save_json(index_file(), index)
+                print(f"{agent} · 已写入。请在 Agent 中确认信任后运行 agpm verify")
+            except Exception as exc:
+                failed = True
+                print(f"{agent} · {exc if isinstance(exc, ClientError) else '无法写入配置或保存凭据'}", file=sys.stderr)
+                report(args.tenant, name, version, agent, "failed", "configuration", event)
+            else:
+                report(args.tenant, name, version, agent, "updated" if old else "installed", event_id=event)
+    if failed:
+        raise ClientError("有目标安装失败")
+
+
+def prepare_run(entry):
+    runtime = Path(entry["runtime"])
+    executable = runtime / entry["entrypoint"]
+    payload = Path(entry["bundle"]).read_bytes()
+    if digest(payload) != entry["digest"]:
+        raise ClientError("本地 MCP 制品摘要已改变")
+    with zipfile.ZipFile(Path(entry["bundle"])) as bundle:
+        expected = {file.filename: digest(bundle.read(file)) for file in bundle.infolist() if not file.is_dir()}
+    if not files_match(runtime, expected):
+        raise ClientError("本地 MCP 文件已改变")
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TMPDIR") if key in os.environ}
+    for name, value in entry["env"].items():
+        if isinstance(value, dict):
+            value = keyring_backend().get_password("agpm:" + entry["secret_scope"], value["secret"])
+            if value is None:
+                raise ClientError("找不到凭据，请重新配置")
+        env[name] = value
+    return executable, env
+
+
+def run(handle):
+    entry = read_json(index_file(), {}).get(handle)
+    if not entry or entry["kind"] != "mcp":
+        raise ClientError("本机没有可信的 MCP 绑定")
+    executable, env = prepare_run(entry)
+    os.execve(executable, [str(executable)], env)
+
+
+def verify_local(handle, entry, handshake):
+    path = Path(entry["path"])
+    if entry["kind"] == "skill":
+        if not files_match(path, entry["files"]):
+            raise ClientError("Skill 目录不存在或内容与制品不符")
+        return
+    _, entries, _ = config(path, entry["agent"])
+    if entries.get(entry["key"]) != entry["config"]:
+        raise ClientError("MCP 配置不存在或已修改")
+    if not handshake:
+        return
+    exe, env = prepare_run(entry)
+    initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "agpm", "version": "0.1.0"}}}
+    with subprocess.Popen([exe], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as process, selectors.DefaultSelector() as selector:
+        try:
+            process.stdin.write(json.dumps(initialize).encode() + b"\n")
+            process.stdin.flush()
+            selector.register(process.stdout, selectors.EVENT_READ)
+            deadline = time.monotonic() + 6
+            output = b""
+            while time.monotonic() < deadline and len(output) <= 65536:
+                if not selector.select(max(0, deadline - time.monotonic())):
+                    break
+                chunk = os.read(process.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                output += chunk
+                for line in output.splitlines(keepends=True):
+                    if not line.endswith(b"\n"):
+                        continue
+                    reply = json.loads(line)
+                    if reply.get("id") == 1 and isinstance(reply.get("result"), dict) and reply["result"].get("protocolVersion"):
+                        return
+            raise ClientError("MCP 握手失败或超时")
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def existing(index, args):
+    name, _ = coordinates(args.plugin, args.tenant)
+    return [(handle, entry) for handle, entry in index.items() if
+            entry["origin"] == SERVER and entry["name"] == name and entry["tenant"] == args.tenant
+            and (not args.agent or args.agent == entry["agent"])
+            and (not args.scope or args.scope == entry["scope"])
+            and (entry["scope"] != "project" or Path(entry["path"]).is_relative_to(Path.cwd()))]
+
+
+def maintain(args):
+    with lock():
+        index = read_json(index_file(), {})
+        items = existing(index, args)
+        if len(items) != 1:
+            raise ClientError("请在原项目目录中指定唯一的 Agent 和作用范围")
+        handle, entry = items[0]
+        tenant, name, version, agent = (entry[k] for k in ("tenant", "name", "version", "agent"))
+        path = Path(entry["path"])
+        if args.action == "verify":
+            if entry["kind"] == "mcp" and not args.yes and not confirm("启动已安装 MCP 进行握手验证？"):
+                return
+            try:
+                verify_local(handle, entry, handshake=True)
+            except (ClientError, ValueError, OSError):
+                report(tenant, name, version, agent, "verify_failed", "verification", entry["event"])
+                raise
+            report(tenant, name, version, agent, "verified", event_id=entry["event"])
+            print("握手通过" if entry["kind"] == "mcp" else "Skill 目录验证通过")
+            return
+        verify_local(handle, entry, handshake=False)
+        if not args.yes and not confirm(f"确认变更 {agent} · {path}？"):
+            return
+        if args.action == "uninstall":
+            if entry["kind"] == "skill":
+                shutil.rmtree(path)
+            else:
+                config_write(path, agent, name, entry["config"], None)
+            del index[handle]
+        elif args.action == "rollback":
+            previous = entry.get("previous")
+            if not previous:
+                raise ClientError("没有可回退的版本")
+            descriptor = resolve(tenant, name, previous["version"])
+            content = Path(previous["bundle"]).read_bytes()
+            if digest(content) != descriptor["sha256"]:
+                raise ClientError("历史制品摘要不符")
+            files = inspect_bundle(content, descriptor["manifest"])
+            if entry["kind"] == "skill":
+                publish_files(files, path, (), entry["files"])
+            previous["event"] = uuid.uuid4().hex
+            index[handle] = previous
+            report(tenant, name, previous["version"], agent, "rolled_back", event_id=previous["event"])
+        else:
+            if entry["kind"] != "mcp":
+                raise ClientError("仅 MCP 支持变量配置")
+            meta = resolve(tenant, name, version)["manifest"]
+            scope = handle + "-" + uuid.uuid4().hex
+            entry["env"] = input_values(meta, scope)
+            entry["secret_scope"] = scope
+        save_json(index_file(), index)
+        print("本机状态已更新")
+
+
+def push(args):
+    tenant = args.plugin.partition("/")[0]
+    name, version = coordinates(args.plugin, tenant)
+    with Path(args.manifest).open("rb") as manifest_file:
+        manifest = manifest_file.read(65537)
+    if len(manifest) > 65536:
+        raise ClientError("清单超过 64 KiB")
+    metadata = json.loads(manifest)
+    if not isinstance(metadata, dict) or metadata.get("name") != name or (
+        version and metadata.get("version") != version
+    ):
+        raise ClientError("清单名称和版本必须与命令一致")
+    with Path(args.bundle).open("rb") as archive_file:
+        archive = archive_file.read(MAX_ARCHIVE + 1)
+    try:
+        inspect_bundle(archive, metadata)
+    except (ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile, RuntimeError):
+        raise ClientError("本地校验失败，请检查 ZIP 和插件清单") from None
+    boundary = "agpm-" + uuid.uuid4().hex
+    payload = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n'.encode() + manifest
+        + (f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="bundle"; filename="plugin.zip"\r\n'
+           'Content-Type: application/zip\r\n\r\n').encode() + archive + f"\r\n--{boundary}--\r\n".encode()
+    )
+    result = api(f"/t/{tenant}/push", payload, content_type=f"multipart/form-data; boundary={boundary}")
+    print(f"{tenant}/{result['name']}@{result['version']} · 已提交审核")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="agpm")
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("login").add_argument("--publish", action="store_true", help="请求本人插件的版本提交权限")
+    upload = commands.add_parser("push", help="提交本人插件的新版本以供审核")
+    upload.add_argument("plugin", metavar="tenant/name[@version]")
+    upload.add_argument("--manifest", required=True, metavar="plugin.json")
+    upload.add_argument("--bundle", required=True, metavar="plugin.zip")
+    for command in ("logout", "doctor", "list"):
+        commands.add_parser(command)
+    launcher = commands.add_parser("run")
+    launcher.add_argument("binding")
+    search = commands.add_parser("search")
+    search.add_argument("query", nargs="?", default="")
+    search.add_argument("--tenant", required=True)
+    for command in ("install", "update", "verify", "uninstall", "configure", "rollback"):
+        sub = commands.add_parser(command)
+        sub.add_argument("plugin")
+        sub.add_argument("--tenant", required=True)
+        sub.add_argument("--agent")
+        sub.add_argument("--scope", choices=("user", "project"), default="user" if command in ("install", "update") else None)
+        sub.add_argument("--yes", action="store_true")
+        if command in ("install", "update"):
+            sub.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.action == "login":
+            login(args.publish)
+        elif args.action == "push":
+            push(args)
+        elif args.action == "logout":
+            api("/logout", {})
+            (STATE / "session.json").unlink(missing_ok=True)
+        elif args.action == "doctor":
+            print("市场 · " + SERVER)
+            for agent in AGENTS:
+                print(agent + (" · 已发现" if detect(agent) else " · 未发现"))
+        elif args.action == "run":
+            run(args.binding)
+        elif args.action == "list":
+            for entry in read_json(index_file(), {}).values():
+                print(f"{entry['tenant']}/{entry['name']}@{entry['version']} · {entry['agent']} · {entry['scope']} · {entry['path']}")
+        elif args.action == "search":
+            from urllib.parse import quote
+            if not SLUG.fullmatch(args.tenant):
+                raise ClientError("租户标识无效")
+            for item in api(f"/t/{args.tenant}/plugins?q={quote(args.query, safe='')}"):
+                meta = item["manifest"]
+                print(f"{meta['name']}@{meta['version']} · {meta['title']} · {meta['type']}")
+        elif args.action in ("install", "update"):
+            install(args)
+        else:
+            maintain(args)
+    except (ClientError, OSError, ValueError, EOFError, zipfile.BadZipFile, RuntimeError) as exc:
+        print(str(exc) if isinstance(exc, ClientError) else "操作失败，请检查本地配置、制品和运行环境", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "name": "lineage",
+  "version": "1.4.2",
+  "type": "mcp",
+  "title": "数仓血缘查询",
+  "description": "根据表名查询上下游依赖和负责人",
+  "permissions": {
+    "networkHosts": ["test.meta.example.org", "meta.example.org"],
+    "dataAccess": ["metadata:read"]
+  },
+  "inputs": [
+    {
+      "id": "environment",
+      "label": "服务环境",
+      "type": "enum",
+      "required": true,
+      "default": "test",
+      "choices": [
+        { "value": "test", "label": "测试" },
+        { "value": "prod", "label": "生产（需要生产只读权限）" }
+      ]
+    },
+    {
+      "id": "token",
+      "label": "访问令牌",
+      "type": "secret",
+      "required": true,
+      "help": "在元数据平台申请所选环境的只读令牌",
+      "helpUrl": "https://meta.example.org/access"
+    }
+  ],
+  "mcp": {
+    "transport": "stdio",
+    "executables": {
+      "darwin-arm64": "bin/darwin-arm64/lineage",
+      "darwin-amd64": "bin/darwin-amd64/lineage"
+    },
+    "env": {
+      "LINEAGE_ENV": { "input": "environment" },
+      "LINEAGE_TOKEN": { "input": "token" }
+    }
+  }
+}

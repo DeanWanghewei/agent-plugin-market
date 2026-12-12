@@ -1,0 +1,706 @@
+"""Single-node market API and same-origin web application."""
+import base64
+from collections import defaultdict, deque
+from contextlib import closing
+from contextlib import contextmanager
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import subprocess
+import time
+import zipfile
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import RedirectResponse
+from .auth import CredentialsRejected, ProviderUnavailable, providers
+
+from .package import MAX_ARCHIVE, SLUG, canonical, digest, inspect_bundle
+
+ROOT = Path(os.getenv("AGPM_DATA", ".var")).resolve()
+ROOT.mkdir(mode=0o700, exist_ok=True, parents=True)
+DB = ROOT / "market.sqlite3"
+ORIGIN = os.getenv("AGPM_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
+PASSWORDS, OAUTH = providers(ORIGIN)
+ADMINS = {name.strip() for name in os.getenv("AGPM_SUPER_ADMINS", "").split(",") if name.strip()}
+SOURCES = json.loads(os.getenv("AGPM_SOURCES", "{}"))
+app = FastAPI(title="Agent Hub")
+rate_windows = defaultdict(deque)
+
+
+@contextmanager
+def database(write=False):
+    with closing(sqlite3.connect(DB, timeout=15)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        if write:
+            db.execute("BEGIN IMMEDIATE")
+        yield db
+
+
+with database() as db:
+    db.executescript("""
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, label TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS tenants (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS members (
+          tenant TEXT REFERENCES tenants(id), user TEXT REFERENCES users(name),
+          role TEXT NOT NULL, PRIMARY KEY (tenant,user));
+        CREATE TABLE IF NOT EXISTS sessions (
+          hash TEXT PRIMARY KEY, user TEXT REFERENCES users(name), kind TEXT, expires REAL);
+        CREATE TABLE IF NOT EXISTS devices (
+          token TEXT PRIMARY KEY, code TEXT UNIQUE, name TEXT, expires REAL,
+          user TEXT REFERENCES users(name), next_poll REAL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS releases (
+          tenant TEXT REFERENCES tenants(id), name TEXT, version TEXT, manifest TEXT,
+          descriptor TEXT, signature TEXT, artifact BLOB, submitter TEXT REFERENCES users(name),
+          status TEXT, review_note TEXT DEFAULT '', created REAL,
+          PRIMARY KEY (tenant,name,version));
+        CREATE TABLE IF NOT EXISTS audit (
+          tenant TEXT, actor TEXT, action TEXT, target TEXT, at REAL);
+        CREATE TABLE IF NOT EXISTS events (
+          tenant TEXT, user TEXT, id TEXT, name TEXT, version TEXT, agent TEXT,
+          stage TEXT, reason TEXT, at REAL, PRIMARY KEY (tenant,user,id,stage));
+        CREATE TABLE IF NOT EXISTS identities (
+          provider TEXT, subject TEXT, user TEXT NOT NULL REFERENCES users(name),
+          PRIMARY KEY (provider,subject));
+        CREATE TABLE IF NOT EXISTS oauth_states (
+          hash TEXT PRIMARY KEY, provider TEXT NOT NULL, device INTEGER NOT NULL, expires REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS plugin_owners (
+          tenant TEXT REFERENCES tenants(id), name TEXT, owner TEXT NOT NULL REFERENCES users(name),
+          PRIMARY KEY (tenant,name));
+        CREATE TABLE IF NOT EXISTS comments (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT, name TEXT,
+          author TEXT NOT NULL REFERENCES users(name), body TEXT NOT NULL, created REAL NOT NULL,
+          FOREIGN KEY (tenant,name) REFERENCES plugin_owners(tenant,name));
+        CREATE INDEX IF NOT EXISTS comment_plugin ON comments(tenant,name,id);
+        CREATE INDEX IF NOT EXISTS events_popularity ON events(tenant,stage,at,name,user);
+        CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value BLOB);
+    """)
+
+with database(write=True) as db:
+    if "can_push" not in {col["name"] for col in db.execute("PRAGMA table_info(devices)")}:
+        db.execute("ALTER TABLE devices ADD COLUMN can_push INTEGER NOT NULL DEFAULT 0")
+    db.execute("""INSERT OR IGNORE INTO plugin_owners
+        SELECT tenant,name,submitter FROM (
+          SELECT tenant,name,submitter,
+                 row_number() OVER (PARTITION BY tenant,name ORDER BY created,version) AS position FROM releases
+        ) WHERE position=1""")
+    key = db.execute("SELECT value FROM settings WHERE key='signing-key'").fetchone()
+    if key is None:
+        signing_key = Ed25519PrivateKey.generate()
+        db.execute("INSERT INTO settings VALUES ('signing-key',?)", (signing_key.private_bytes_raw(),))
+    else:
+        signing_key = Ed25519PrivateKey.from_private_bytes(key["value"])
+
+
+@app.middleware("http")
+async def request_policy(request, next_handler):
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("origin") not in (None, ORIGIN):
+        return Response(status_code=403)
+    if (request.method not in ("GET", "HEAD", "OPTIONS") and request.cookies.get("agpm_session")
+            and request.headers.get("origin") != ORIGIN):
+        return Response(status_code=403)
+    if request.url.path.startswith("/api/"):
+        length = request.headers.get("content-length")
+        if request.method in ("POST", "PUT") and (
+            length is None or not length.isdecimal() or int(length) > MAX_ARCHIVE + 262144
+        ):
+            return Response(status_code=413)
+    response = await next_handler(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = ("default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
+                                                    "form-action 'self'")
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def rate(request, action, limit):
+    now = time.monotonic()
+    if len(rate_windows) > 2000:
+        for key in list(rate_windows):
+            if now - rate_windows[key][-1] > 60:
+                del rate_windows[key]
+    key = (request.client.host if request.client else "", action)
+    history = rate_windows[key]
+    while history and now - history[0] > 60:
+        history.popleft()
+    if len(history) >= limit:
+        raise HTTPException(429, "操作过于频繁，请稍后重试")
+    history.append(now)
+
+
+def token_hash(token):
+    return digest(token.encode())
+
+
+def issue(db, user, kind):
+    token = secrets.token_urlsafe(32)
+    db.execute("INSERT INTO sessions VALUES (?,?,?,?)", (token_hash(token), user, kind, time.time() + 28800))
+    return token
+
+
+def actor(db, request, web=False, push=False):
+    auth = request.headers.get("authorization", "")
+    token = auth[7:] if auth.startswith("Bearer ") else request.cookies.get("agpm_session", "")
+    row = db.execute("SELECT * FROM sessions WHERE hash=? AND expires>?", (token_hash(token), time.time())).fetchone()
+    if not row:
+        raise HTTPException(401, "请登录")
+    if web and row["kind"] != "web":
+        raise HTTPException(403, "请使用浏览器")
+    if push and (row["kind"] != "cli-publish" or not auth.startswith("Bearer ")):
+        raise HTTPException(403, "请先运行 agpm login --publish 并授权设备")
+    return row["user"]
+
+
+def role(db, tenant, user, allowed=None):
+    member = db.execute("SELECT role FROM members WHERE tenant=? AND user=?", (tenant, user)).fetchone()
+    if not member or (allowed and member["role"] not in allowed):
+        raise HTTPException(404, "找不到资源或没有权限")
+    return member["role"]
+
+
+def log(db, tenant, user, action, target):
+    db.execute("INSERT INTO audit VALUES (?,?,?,?,?)", (tenant, user, action, target, time.time()))
+
+
+def field(body, name, limit=200):
+    value = body.get(name)
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise HTTPException(422, f"请填写有效的 {name}")
+    return value.strip()
+
+
+def web_session(identity, response):
+    with database(write=True) as db:
+        existing = db.execute("SELECT user FROM identities WHERE provider=? AND subject=?",
+                              (identity.provider, identity.subject)).fetchone()
+        user = existing["user"] if existing else identity.handle
+        other = db.execute("SELECT 1 FROM identities WHERE user=?", (user,)).fetchone()
+        if existing is None and other:
+            raise HTTPException(409, "该账号标识已由其他认证方式使用")
+        db.execute("INSERT INTO users VALUES (?,?) ON CONFLICT(name) DO UPDATE SET label=excluded.label",
+                   (user, identity.label))
+        if not existing:
+            db.execute("INSERT INTO identities VALUES (?,?,?)", (identity.provider, identity.subject, user))
+        token = issue(db, user, "web")
+    response.set_cookie("agpm_session", token, max_age=28800, httponly=True,
+                        secure=ORIGIN.startswith("https:"), samesite="lax")
+    return user
+
+
+@app.get("/api/auth/providers")
+def authentication_providers():
+    return ([{"id": p.id, "label": p.label, "method": "password"} for p in PASSWORDS.values()]
+            + [{"id": p.id, "label": p.label, "method": "oauth"} for p in OAUTH.values()])
+
+
+@app.post("/api/login")
+async def login(request: Request, response: Response, body: dict):
+    rate(request, "login", 20)
+    name, password = field(body, "username", 100), body.get("password")
+    provider = PASSWORDS.get(body.get("provider") if isinstance(body.get("provider"), str) else "")
+    if provider is None and "provider" not in body and len(PASSWORDS) == 1:
+        provider = next(iter(PASSWORDS.values()))
+    if provider is None:
+        raise HTTPException(422, "该账号登录方式未启用")
+    if not isinstance(password, str) or not 0 < len(password) <= 1024:
+        raise HTTPException(401, "用户名或密码有误")
+    try:
+        identity = await provider.authenticate(name, password)
+    except CredentialsRejected:
+        raise HTTPException(401, "用户名或密码有误") from None
+    except ProviderUnavailable:
+        raise HTTPException(503, "身份服务暂不可用") from None
+    return {"username": web_session(identity, response)}
+
+
+def callback_url(provider):
+    return f"{ORIGIN}/api/auth/{provider}/callback"
+
+
+@app.get("/api/auth/{provider}/start")
+def oauth_start(provider: str, request: Request, device: bool = False):
+    rate(request, "oauth_start", 20)
+    adapter = OAUTH.get(provider)
+    if not adapter:
+        raise HTTPException(404)
+    state = secrets.token_urlsafe(32)
+    with database(write=True) as db:
+        db.execute("DELETE FROM oauth_states WHERE expires<=?", (time.time(),))
+        db.execute("INSERT INTO oauth_states VALUES (?,?,?,?)", (token_hash(state), provider, device, time.time() + 300))
+    response = RedirectResponse(adapter.authorization_url(callback_url(provider), state), status_code=302)
+    response.set_cookie("agpm_oauth_state", state, max_age=300, secure=True, httponly=True,
+                        samesite="lax", path="/api/auth/")
+    return response
+
+
+@app.get("/api/auth/{provider}/callback")
+async def oauth_callback(provider: str, request: Request, state: str = "", code: str = ""):
+    rate(request, "oauth_callback", 20)
+    adapter = OAUTH.get(provider)
+    if not adapter:
+        raise HTTPException(404)
+    cookie = request.cookies.get("agpm_oauth_state", "")
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{43}", state) or not hmac.compare_digest(state, cookie):
+        raise HTTPException(400, "登录请求已失效，请重新发起登录")
+    with database(write=True) as db:
+        row = db.execute("DELETE FROM oauth_states WHERE hash=? AND provider=? AND expires>? RETURNING device",
+                         (token_hash(state), provider, time.time())).fetchone()
+    if row is None:
+        raise HTTPException(400, "登录请求已失效，请重新发起登录")
+    if not code or len(code) > 1024:
+        raise HTTPException(400, "未完成账号授权")
+    try:
+        identity = await adapter.authenticate(code, callback_url(provider))
+    except CredentialsRejected:
+        raise HTTPException(401, "账号授权失败") from None
+    except ProviderUnavailable:
+        raise HTTPException(503, "身份服务暂不可用") from None
+    response = RedirectResponse("/#device" if row["device"] else "/", status_code=303)
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.delete_cookie("agpm_oauth_state", path="/api/auth/", secure=True, httponly=True, samesite="lax")
+    web_session(identity, response)
+    return response
+
+
+@app.post("/api/logout")
+def logout(request: Request, response: Response):
+    auth = request.headers.get("authorization", "")
+    token = auth[7:] if auth.startswith("Bearer ") else request.cookies.get("agpm_session", "")
+    with database(write=True) as db:
+        db.execute("DELETE FROM sessions WHERE hash=?", (token_hash(token),))
+    response.delete_cookie("agpm_session")
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def me(request: Request):
+    with database() as db:
+        user = actor(db, request)
+        tenants = db.execute("SELECT t.*,m.role FROM members m JOIN tenants t ON t.id=m.tenant WHERE m.user=? ORDER BY t.id", (user,))
+        return {"username": user, "superAdmin": user in ADMINS, "tenants": [dict(row) for row in tenants]}
+
+
+@app.get("/api/admin/tenants")
+def all_tenants(request: Request):
+    with database() as db:
+        if actor(db, request, web=True) not in ADMINS:
+            raise HTTPException(403)
+        return [dict(row) for row in db.execute("SELECT * FROM tenants ORDER BY id")]
+
+
+@app.post("/api/admin/tenants")
+def create_tenant(request: Request, body: dict):
+    tenant, label, admin = field(body, "id", 50), field(body, "label"), field(body, "admin", 100)
+    if not SLUG.fullmatch(tenant):
+        raise HTTPException(422, "租户标识只能使用小写字母、数字和连字符")
+    with database(write=True) as db:
+        user = actor(db, request, web=True)
+        if user not in ADMINS:
+            raise HTTPException(403)
+        if not db.execute("SELECT 1 FROM users WHERE name=?", (admin,)).fetchone():
+            raise HTTPException(422, "管理员需要先登录市场")
+        try:
+            db.execute("INSERT INTO tenants VALUES (?,?)", (tenant, label))
+            db.execute("INSERT INTO members VALUES (?,?,?)", (tenant, admin, "admin"))
+            log(db, tenant, user, "create_tenant", admin)
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "租户标识已存在") from None
+    return {"id": tenant}
+
+
+@app.get("/api/t/{tenant}/members")
+def members(tenant: str, request: Request):
+    with database() as db:
+        role(db, tenant, actor(db, request, web=True), ("admin",))
+        return [dict(row) for row in db.execute("SELECT user,role FROM members WHERE tenant=? ORDER BY user", (tenant,))]
+
+
+@app.put("/api/t/{tenant}/members")
+def change_member(tenant: str, request: Request, body: dict):
+    name, new_role = field(body, "username", 100), field(body, "role")
+    if new_role not in ("admin", "reviewer", "publisher", "member", "remove"):
+        raise HTTPException(422, "角色无效")
+    with database(write=True) as db:
+        user = actor(db, request, web=True)
+        role(db, tenant, user, ("admin",))
+        if name == user:
+            raise HTTPException(409, "不能修改本人的管理员角色")
+        if not db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
+            raise HTTPException(422, "成员需要先登录市场")
+        if new_role == "remove":
+            db.execute("DELETE FROM members WHERE tenant=? AND user=?", (tenant, name))
+        else:
+            db.execute("INSERT INTO members VALUES (?,?,?) ON CONFLICT(tenant,user) DO UPDATE SET role=excluded.role",
+                       (tenant, name, new_role))
+        log(db, tenant, user, "member:" + new_role, name)
+    return {"ok": True}
+
+
+@app.post("/api/device/start")
+def device_start(request: Request, body: dict):
+    rate(request, "device", 15)
+    name, token, code = field(body, "name", 100), secrets.token_urlsafe(32), secrets.token_hex(4).upper()
+    with database(write=True) as db:
+        db.execute("DELETE FROM devices WHERE expires <= ?", (time.time(),))
+        db.execute("INSERT INTO devices(token,code,name,expires,can_push) VALUES (?,?,?,?,?)",
+                   (token_hash(token), token_hash(code), name, time.time() + 300, body.get("publish") is True))
+    return {"device_code": token, "user_code": code, "interval": 3, "verification_uri": ORIGIN + "/#device"}
+
+
+@app.post("/api/device/approve")
+def device_approve(request: Request, body: dict):
+    rate(request, "approve", 20)
+    code = token_hash(field(body, "code", 8).upper())
+    action = field(body, "action")
+    if action not in ("inspect", "approve"):
+        raise HTTPException(422)
+    with database(write=True) as db:
+        user = actor(db, request, web=True)
+        row = db.execute("SELECT name,can_push FROM devices WHERE code=? AND expires>? AND user IS NULL", (code, time.time())).fetchone()
+        if not row:
+            raise HTTPException(404, "设备码已失效")
+        if action == "approve":
+            db.execute("UPDATE devices SET user=? WHERE code=?", (user, code))
+        return {"name": row["name"], "publish": bool(row["can_push"])}
+
+
+@app.post("/api/device/token")
+def device_token(body: dict):
+    token = token_hash(field(body, "device_code"))
+    now = time.time()
+    with database(write=True) as db:
+        row = db.execute("SELECT * FROM devices WHERE token=? AND expires>?", (token, now)).fetchone()
+        if not row:
+            return {"status": "expired"}
+        if row["next_poll"] > now:
+            return {"status": "slow_down"}
+        db.execute("UPDATE devices SET next_poll=? WHERE token=?", (now + 2.8, token))
+        if not row["user"]:
+            return {"status": "pending"}
+        db.execute("DELETE FROM devices WHERE token=?", (token,))
+        kind = "cli-publish" if row["can_push"] else "cli"
+        return {"status": "approved", "token": issue(db, row["user"], kind)}
+
+
+@app.get("/api/signing-key")
+def public_key():
+    return {"ed25519": signing_key.public_key().public_bytes_raw().hex()}
+
+
+@app.get("/api/t/{tenant}/sources")
+def sources(tenant: str, request: Request):
+    with database() as db:
+        role(db, tenant, actor(db, request, web=True), ("admin", "publisher"))
+        return [key for key, source in SOURCES.items() if source["tenant"] == tenant]
+
+
+def source_archive(tenant, source):
+    spec = SOURCES.get(source)
+    if not spec or spec["tenant"] != tenant:
+        raise HTTPException(404, "来源未登记")
+    # Operators mirror approved Git branches into a local repository.
+    repo = Path(spec["repo"]).resolve(strict=True)
+    ref = spec.get("ref", "HEAD")
+    args = ["git", "-C", str(repo)]
+    revision = subprocess.check_output(args + ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], timeout=10).decode().strip()
+    tree = revision + ":" + spec["path"] if spec.get("path") else revision
+    import tempfile
+    with tempfile.TemporaryFile() as output:
+        subprocess.run(
+            ["/bin/sh", "-c", 'ulimit -f 65536; exec "$@"', "git-archive", *args, "archive", "--format=zip", tree],
+            stdout=output, stderr=subprocess.DEVNULL, check=True, timeout=20,
+        )
+        output.seek(0)
+        return output.read(MAX_ARCHIVE + 1), {"kind": "git", "name": source, "commit": revision}
+
+
+def version_key(value):
+    return tuple(map(int, value.split(".")))
+
+
+def authorize_submission(db, request, tenant, name, device):
+    user = actor(db, request, web=not device, push=device)
+    membership = role(db, tenant, user)
+    owner = db.execute("SELECT owner FROM plugin_owners WHERE tenant=? AND name=?", (tenant, name)).fetchone()
+    if owner is None:
+        if device:
+            raise HTTPException(404, "请先在 Web 创建插件")
+        if membership not in ("admin", "publisher"):
+            raise HTTPException(403, "只有发布者或租户管理员可以创建插件")
+    elif owner["owner"] != user:
+        raise HTTPException(403, "只有插件所有者可以提交新版本")
+    return user
+
+
+def submit(tenant, request, manifest, bundle, source, device):
+    if len(manifest) > 65536:
+        raise HTTPException(422, "清单过大")
+    try:
+        metadata = json.loads(manifest)
+        name = metadata["name"]
+        if not SLUG.fullmatch(name) or len(name) > 64:
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(422, "请检查清单名称") from None
+    with database() as db:
+        authorize_submission(db, request, tenant, name, device)
+    try:
+        if source:
+            content, origin = source_archive(tenant, source)
+        elif bundle:
+            content, origin = bundle.file.read(MAX_ARCHIVE + 1), {"kind": "zip"}
+        else:
+            raise ValueError("请选择归档或已登记来源")
+        files = inspect_bundle(content, metadata)
+        descriptor = {"manifest": metadata, "tenant": tenant, "sha256": digest(content), "source": origin,
+                      "files": sorted(files)}
+        payload = canonical(descriptor)
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError,
+            zipfile.BadZipFile, NotImplementedError, RuntimeError):
+        raise HTTPException(422, "导入失败。请检查来源、归档结构和插件清单") from None
+    version = metadata["version"]
+    with database(write=True) as db:
+        user = authorize_submission(db, request, tenant, name, device)
+        existing = db.execute(
+            "SELECT manifest,version,signature FROM releases WHERE tenant=? AND name=?", (tenant, name)
+        ).fetchall()
+        if existing and json.loads(existing[0]["manifest"])["type"] != metadata["type"]:
+            raise HTTPException(409, "同一插件的类型不能改变")
+        if any(row["signature"] and version_key(row["version"]) >= version_key(version) for row in existing):
+            raise HTTPException(409, "新版本必须高于已发布的历史版本")
+        try:
+            db.execute("INSERT OR IGNORE INTO plugin_owners VALUES (?,?,?)", (tenant, name, user))
+            db.execute("INSERT INTO releases VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       (tenant, name, version, manifest, payload.decode(), "", content, user, "pending", "", time.time()))
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "版本已存在，请使用新的版本号") from None
+        log(db, tenant, user, "push" if device else "submit", name + "@" + version)
+    return {"name": name, "version": version, "status": "pending"}
+
+
+@app.post("/api/t/{tenant}/releases")
+def upload(tenant: str, request: Request, manifest: str = Form(...), bundle: UploadFile | None = File(None),
+           source: str = Form("")):
+    return submit(tenant, request, manifest, bundle, source, device=False)
+
+
+@app.post("/api/t/{tenant}/push")
+def push_release(tenant: str, request: Request, manifest: str = Form(...), bundle: UploadFile = File(...)):
+    return submit(tenant, request, manifest, bundle, "", device=True)
+
+
+def release(db, tenant, name, version, public=False):
+    row = db.execute("SELECT * FROM releases WHERE tenant=? AND name=? AND version=?", (tenant, name, version)).fetchone()
+    if not row or (public and row["status"] != "published"):
+        raise HTTPException(404, "版本不存在或不可用")
+    return row
+
+
+@app.get("/api/t/{tenant}/reviews")
+def reviews(tenant: str, request: Request):
+    with database() as db:
+        user = actor(db, request, web=True)
+        scope = role(db, tenant, user)
+        query = "SELECT descriptor,status,submitter,review_note FROM releases WHERE tenant=?"
+        args = (tenant,)
+        if scope not in ("admin", "reviewer"):
+            query += " AND submitter=?"
+            args += (user,)
+        return [{**dict(row), "descriptor": json.loads(row["descriptor"])} for row in
+                db.execute(query + " ORDER BY created DESC", args)]
+
+
+@app.post("/api/t/{tenant}/releases/{name}/{version}/review")
+def review(tenant: str, name: str, version: str, request: Request, body: dict):
+    decision = field(body, "decision")
+    note = field(body, "note", 500)
+    transitions = {"publish": ("pending", "published"), "reject": ("pending", "rejected"),
+                   "withdraw": ("published", "withdrawn"), "revoke": ("published", "revoked")}
+    if decision not in transitions:
+        raise HTTPException(422)
+    expected, status = transitions[decision]
+    with database(write=True) as db:
+        user = actor(db, request, web=True)
+        role(db, tenant, user, ("admin",) if decision in ("withdraw", "revoke") else ("admin", "reviewer"))
+        item = release(db, tenant, name, version)
+        if item["status"] != expected or (decision in ("publish", "reject") and item["submitter"] == user):
+            raise HTTPException(409, "状态已改变，或提交人不能审核自己的版本")
+        if field(body, "sha256") != json.loads(item["descriptor"])["sha256"]:
+            raise HTTPException(409, "待审摘要已改变")
+        signature = item["signature"]
+        if decision == "publish":
+            versions = db.execute("SELECT version FROM releases WHERE tenant=? AND name=? AND signature<>''",
+                                  (tenant, name))
+            if any(version_key(row["version"]) >= version_key(version) for row in versions):
+                raise HTTPException(409, "已有更高版本发布，请先驳回当前版本")
+            signature = base64.b64encode(signing_key.sign(item["descriptor"].encode())).decode()
+        db.execute("UPDATE releases SET status=?, signature=?, review_note=? WHERE tenant=? AND name=? AND version=?",
+                   (status, signature, note, tenant, name, version))
+        log(db, tenant, user, decision, name + "@" + version)
+    return {"status": status}
+
+
+@app.get("/api/t/{tenant}/plugins")
+def plugins(tenant: str, request: Request, q: str = "", kind: str = "", order: str = "name"):
+    if order not in ("name", "popular", "recent"):
+        raise HTTPException(422, "排序方式无效")
+    with database() as db:
+        user = actor(db, request)
+        role(db, tenant, user)
+        rows = db.execute("""SELECT r.name,r.version,r.descriptor,r.created,o.owner
+                             FROM releases r JOIN plugin_owners o ON r.tenant=o.tenant AND r.name=o.name
+                             WHERE r.tenant=? AND r.status='published'""", (tenant,))
+        items = sorted(rows, key=lambda row: version_key(row["version"]), reverse=True)
+        installs = dict(db.execute("""SELECT name,count(DISTINCT user) FROM events
+            WHERE tenant=? AND stage='installed' AND at>=? GROUP BY name""", (tenant, time.time() - 30 * 86400)))
+        comments = dict(db.execute("SELECT name,count(*) FROM comments WHERE tenant=? GROUP BY name", (tenant,)))
+        result, seen = [], set()
+        for row in items:
+            info = json.loads(row["descriptor"])
+            meta = info["manifest"]
+            if row["name"] in seen:
+                continue
+            seen.add(row["name"])
+            if (not kind or meta["type"] == kind) and q.casefold() in " ".join(
+                meta[k] for k in ("name", "title", "description")
+            ).casefold():
+                info.update(installs30d=installs.get(row["name"], 0), comments=comments.get(row["name"], 0),
+                            owned=row["owner"] == user, submittedAt=row["created"])
+                result.append(info)
+        sort_key = {
+            "name": lambda item: (item["manifest"]["name"],),
+            "popular": lambda item: (-item["installs30d"], item["manifest"]["name"]),
+            "recent": lambda item: (-item["submittedAt"], item["manifest"]["name"]),
+        }[order]
+        return sorted(result, key=sort_key)
+
+
+def visible_plugin(db, tenant, name):
+    if not db.execute("SELECT 1 FROM releases WHERE tenant=? AND name=? AND status='published' LIMIT 1",
+                      (tenant, name)).fetchone():
+        raise HTTPException(404, "插件不存在或不可用")
+
+
+@app.get("/api/t/{tenant}/plugins/{name}/comments")
+def comments(tenant: str, name: str, request: Request, before: int | None = None):
+    with database() as db:
+        user = actor(db, request)
+        membership = role(db, tenant, user)
+        visible_plugin(db, tenant, name)
+        rows = db.execute("""SELECT c.id,c.author,c.body,c.created,u.label FROM comments c JOIN users u ON c.author=u.name
+            WHERE c.tenant=? AND c.name=? AND (? IS NULL OR c.id<?) ORDER BY c.id DESC LIMIT 31""",
+            (tenant, name, before, before)).fetchall()
+        return {"items": [
+            {"id": row["id"], "label": row["label"], "body": row["body"], "created": row["created"],
+             "canDelete": row["author"] == user or membership == "admin"} for row in rows[:30]
+        ], "next": rows[29]["id"] if len(rows) > 30 else None}
+
+
+@app.post("/api/t/{tenant}/plugins/{name}/comments", status_code=201)
+def add_comment(tenant: str, name: str, request: Request, body: dict):
+    with database(write=True) as db:
+        user = actor(db, request, web=True)
+        role(db, tenant, user)
+        visible_plugin(db, tenant, name)
+        rate(request, ("comment", user), 10)
+        content = field(body, "body", 2000)
+        cursor = db.execute("INSERT INTO comments(tenant,name,author,body,created) VALUES (?,?,?,?,?)",
+                            (tenant, name, user, content, time.time()))
+        return {"id": cursor.lastrowid}
+
+
+@app.delete("/api/t/{tenant}/plugins/{name}/comments/{comment_id}")
+def delete_comment(tenant: str, name: str, comment_id: int, request: Request):
+    with database(write=True) as db:
+        user = actor(db, request, web=True)
+        membership = role(db, tenant, user)
+        visible_plugin(db, tenant, name)
+        row = db.execute("SELECT author FROM comments WHERE tenant=? AND name=? AND id=?",
+                         (tenant, name, comment_id)).fetchone()
+        if not row or (row["author"] != user and membership != "admin"):
+            raise HTTPException(404, "评论不存在或没有权限")
+        db.execute("DELETE FROM comments WHERE id=?", (comment_id,))
+        log(db, tenant, user, "delete_comment", f"{name}/{comment_id}")
+    return {"ok": True}
+
+
+@app.get("/api/t/{tenant}/releases/{name}/{version}")
+def resolve(tenant: str, name: str, version: str, request: Request):
+    with database() as db:
+        role(db, tenant, actor(db, request))
+        item = release(db, tenant, name, version, public=True)
+        return {"descriptor": item["descriptor"], "signature": item["signature"]}
+
+
+@app.get("/api/t/{tenant}/releases/{name}/{version}/artifact")
+def artifact(tenant: str, name: str, version: str, request: Request):
+    with database() as db:
+        role(db, tenant, actor(db, request))
+        item = release(db, tenant, name, version, public=True)
+        return Response(item["artifact"], media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}-{version}.zip"'})
+
+
+@app.get("/api/t/{tenant}/releases/{name}/{version}/review-artifact")
+def review_artifact(tenant: str, name: str, version: str, request: Request):
+    with database() as db:
+        user = actor(db, request, web=True)
+        scope = role(db, tenant, user)
+        item = release(db, tenant, name, version)
+        if scope not in ("admin", "reviewer") and item["submitter"] != user:
+            raise HTTPException(404)
+        return Response(item["artifact"], media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}-{version}.zip"'})
+
+
+@app.post("/api/t/{tenant}/events")
+def events(tenant: str, request: Request, body: dict):
+    event_id, name, version, agent, stage = (field(body, k, 80) for k in ("id", "name", "version", "agent", "stage"))
+    reason = body.get("reason", "")
+    if (not re.fullmatch(r"[a-f0-9]{32}", event_id) or agent not in ("zcode", "codex")
+            or stage not in ("installed", "failed", "verified", "verify_failed", "updated", "rolled_back")
+            or reason not in ("", "configuration", "download", "verification", "runtime")):
+        raise HTTPException(422)
+    with database(write=True) as db:
+        user = actor(db, request)
+        role(db, tenant, user)
+        release(db, tenant, name, version, public=True)
+        if stage in ("verified", "verify_failed"):
+            opposite = "verify_failed" if stage == "verified" else "verified"
+            db.execute("DELETE FROM events WHERE tenant=? AND user=? AND id=? AND stage=?",
+                       (tenant, user, event_id, opposite))
+        db.execute("INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?)",
+                   (tenant, user, event_id, name, version, agent, stage, reason, time.time()))
+    return {"ok": True}
+
+
+@app.get("/api/t/{tenant}/metrics")
+def metrics(tenant: str, request: Request, days: int = 30):
+    if days not in (7, 30):
+        raise HTTPException(422)
+    with database() as db:
+        role(db, tenant, actor(db, request, web=True), ("admin", "reviewer"))
+        args = (tenant, time.time() - days * 86400)
+        query = " FROM events WHERE tenant=? AND at>=?"
+        counts = [dict(row) for row in db.execute("SELECT stage, count(*) AS total" + query + " GROUP BY stage", args)]
+        users = db.execute("SELECT count(DISTINCT user)" + query + " AND stage='installed'", args).fetchone()[0]
+        agents = [dict(row) for row in db.execute("SELECT agent,count(*) AS total" + query + " AND stage='installed' GROUP BY agent", args)]
+        failures = [dict(row) for row in db.execute("SELECT reason,count(*) AS total" + query + " AND stage IN ('failed','verify_failed') GROUP BY reason", args)]
+        popular = [dict(row) for row in db.execute("SELECT name,count(DISTINCT user) AS total" + query + " AND stage='installed' GROUP BY name ORDER BY total DESC LIMIT 10", args)]
+        trend = [dict(row) for row in db.execute(
+            "SELECT date(at,'unixepoch','+8 hours') AS day, count(*) AS total" + query
+            + " AND stage='installed' GROUP BY day ORDER BY day", args)]
+        return {"counts": counts, "users": users, "agents": agents, "failures": failures,
+                "popular": popular, "trend": trend}
+
+
+app.mount("/", StaticFiles(directory=Path(__file__).resolve().parent / "web", html=True), name="web")

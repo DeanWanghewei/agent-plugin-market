@@ -1,0 +1,1014 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Agent Hub · 插件市场设计预览</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f6f8f9;
+      color: #19282d;
+      font:
+        14px/1.6 -apple-system,
+        BlinkMacSystemFont,
+        "PingFang SC",
+        "Microsoft YaHei",
+        sans-serif;
+      --g: #087565;
+      --b: #dfe6e7;
+      --mut: #64767d;
+    }
+    button,
+    select,
+    input {
+      font: inherit;
+      color: inherit;
+    }
+    button,
+    select {
+      cursor: pointer;
+    }
+    button,
+    select,
+    input,
+    .panel,
+    article {
+      border: 1px solid var(--b);
+      background: white;
+      border-radius: 9px;
+    }
+    button,
+    select,
+    input {
+      padding: 8px 13px;
+    }
+    button,
+    select {
+      font-weight: 500;
+    }
+    button:hover,
+    select:hover {
+      border-color: var(--g);
+      color: var(--g);
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    button.primary,
+    .pill.active {
+      background: var(--g);
+      border-color: var(--g);
+      color: white;
+    }
+    .primary:hover {
+      background: #07584e;
+    }
+    svg {
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+    .row,
+    header,
+    .tools,
+    nav,
+    .filters,
+    .title,
+    .btm {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .spread,
+    .btm,
+    .title,
+    .filters {
+      justify-content: space-between;
+    }
+    .wide {
+      width: min(1160px, 92%);
+      margin: auto;
+    }
+    header {
+      height: 74px;
+      gap: 24px;
+    }
+    .top {
+      background: white;
+      border-bottom: 1px solid var(--b);
+    }
+    .brand {
+      font-weight: 730;
+      font-size: 20px;
+      letter-spacing: -0.6px;
+      white-space: nowrap;
+    }
+    .brand svg {
+      margin-right: 9px;
+    }
+    nav {
+      height: 100%;
+      gap: 22px;
+    }
+    nav button {
+      background: transparent;
+      padding: 0 3px;
+      border: 0;
+      border-bottom: 3px solid transparent;
+      height: 100%;
+      border-radius: 0;
+      color: var(--mut);
+    }
+    nav .active {
+      border-color: var(--g);
+      color: var(--g);
+      font-weight: 650;
+    }
+    .tools {
+      margin-left: auto;
+    }
+    .avatar {
+      background: #deeee9;
+      color: #0a6558;
+      border-radius: 50%;
+      width: 34px;
+      text-align: center;
+      line-height: 34px;
+      font-weight: bold;
+    }
+    main {
+      padding: 28px 0 54px;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: 29px;
+      letter-spacing: -0.7px;
+    }
+    h2 {
+      font-size: 19px;
+    }
+    h3 {
+      font-size: 16px;
+    }
+    p,
+    .muted,
+    small {
+      color: var(--mut);
+    }
+    small,
+    .small {
+      font-size: 12px;
+    }
+    .hero {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      border-radius: 18px;
+      border: 1px solid #d4e7e3;
+      padding: 27px 34px 30px;
+      background: linear-gradient(110deg, #e2f4ef, #eff8f5 52%, #dbf1ed);
+    }
+    .hero p {
+      margin: 4px 0 18px;
+      color: #506d68;
+    }
+    .hero > svg {
+      position: absolute;
+      right: 0;
+      top: 0;
+      width: 43%;
+      height: 100%;
+      z-index: -1;
+    }
+    .search {
+      width: 58%;
+      display: flex;
+      align-items: center;
+      background: white;
+      border: 1px solid #cbdeda;
+      box-shadow: 0 3px 8px #1e4e4410;
+      border-radius: 10px;
+      padding: 0 14px;
+      color: #738783;
+    }
+    .search input {
+      border: 0;
+      background: none;
+      outline: 0;
+      padding: 12px;
+      flex: 1;
+      min-width: 0;
+      color: #18282c;
+    }
+    .search:focus-within {
+      border-color: var(--g);
+    }
+    kbd {
+      font: 13px monospace;
+      border: 1px solid var(--b);
+      border-radius: 4px;
+      padding: 2px 7px;
+    }
+    .filters {
+      margin: 24px 0 18px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      border-radius: 20px;
+      padding: 6px 17px;
+    }
+    .filters .row {
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .filters select,
+    header select {
+      font-size: 13px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    article,
+    .panel {
+      padding: 21px;
+      box-shadow: 0 2px 3px #18282d03;
+      border-radius: 14px;
+    }
+    article {
+      cursor: pointer;
+      transition: 0.16s;
+      display: flex;
+      flex-direction: column;
+    }
+    article:hover {
+      border-color: #8ebfb7;
+      transform: translateY(-2px);
+      box-shadow: 0 6px 16px #18282d0b;
+    }
+    .mark {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .cardhead {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .cardhead button {
+      margin-left: auto;
+      padding: 0;
+      border: none;
+      color: #859499;
+    }
+    .cardhead button.saved {
+      color: #047765;
+    }
+    article p {
+      text-wrap: balance;
+      margin: 15px 0 13px;
+      font-size: 13px;
+      min-height: 42px;
+      color: #54656e;
+    }
+    .tag {
+      display: inline-block;
+      background: #eff2f5;
+      color: #586872;
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+    .ok {
+      color: var(--g);
+      background: #e3f5ed;
+    }
+    .skill {
+      background: #f1edff;
+      color: #704bb6;
+    }
+    .tags {
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 17px;
+    }
+    .btm {
+      margin-top: auto;
+      border-top: 1px solid #edf0f1;
+      padding-top: 13px;
+      color: var(--mut);
+      font-size: 12px;
+    }
+    .link {
+      padding: 0;
+      border: none;
+      background: transparent;
+      color: var(--g);
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .title {
+      margin: 5px 0 22px;
+    }
+    .blank {
+      text-align: center;
+      grid-column: 1/-1;
+      padding: 52px;
+    }
+    .blank p {
+      margin: 10px;
+    }
+    footer {
+      text-align: center;
+      color: var(--mut);
+      padding: 24px;
+      font-size: 12px;
+    }
+    dialog {
+      padding: 0;
+      max-width: 100%;
+      width: 520px;
+      border: 0;
+      color: inherit;
+      margin: 0 0 0 auto;
+      height: 100%;
+      max-height: 100%;
+      box-shadow: -8px 0 40px #10343212;
+    }
+    dialog::backdrop {
+      background: #14272d59;
+    }
+    #drawer {
+      padding: 26px;
+    }
+    .section {
+      padding: 21px 0;
+      border-top: 1px solid var(--b);
+      margin-top: 20px;
+    }
+    .section p,
+    .panel p {
+      margin: 7px 0 12px;
+    }
+    .section .row {
+      margin: 10px 0;
+      flex-wrap: wrap;
+    }
+    .section select,
+    .section input:not([type="checkbox"]) {
+      width: 100%;
+      margin: 6px 0 12px;
+    }
+    .code {
+      background: #172f34;
+      color: #e7fffa;
+      border-radius: 10px;
+      padding: 16px;
+      overflow-wrap: anywhere;
+      font:
+        13px/1.75 ui-monospace,
+        monospace;
+      margin: 14px 0;
+    }
+    .hint {
+      border-radius: 9px;
+      background: #f0f6f5;
+      padding: 12px 15px;
+      color: #385e58;
+      font-size: 13px;
+      margin: 12px 0;
+    }
+    .warn {
+      color: #845312;
+      background: #fff4dc;
+    }
+    .full {
+      width: 100%;
+      margin: 5px 0;
+    }
+    .check {
+      border: 1px solid var(--b);
+      padding: 8px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .check:has(:checked) {
+      background: #eaf8f4;
+      border-color: #54a394;
+    }
+    input {
+      accent-color: var(--g);
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 15px;
+      margin-bottom: 16px;
+    }
+    .num {
+      font-size: 29px;
+      font-weight: 650;
+      margin: 7px 0;
+    }
+    .split {
+      display: grid;
+      grid-template-columns: 1.6fr 1fr;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .bars {
+      display: flex;
+      align-items: end;
+      height: 183px;
+      gap: 5%;
+      margin: 14px 0 32px;
+      border-bottom: 1px solid var(--b);
+      background: repeating-linear-gradient(to top, #eff3f3 0 1px, transparent 1px 25%);
+    }
+    .bar {
+      background: #4dac9c;
+      flex: 1;
+      position: relative;
+      text-align: center;
+      border-radius: 5px 5px 0 0;
+    }
+    .bar small {
+      position: absolute;
+      bottom: -26px;
+      left: 0;
+      width: 100%;
+    }
+    .bar b {
+      position: relative;
+      top: -23px;
+      font-size: 12px;
+    }
+    .meter {
+      height: 7px;
+      background: #eef2f3;
+      border-radius: 6px;
+      margin: 6px 0 14px;
+    }
+    .meter div {
+      height: 100%;
+      background: #4da798;
+      border-radius: 6px;
+    }
+    .line {
+      padding: 13px 0;
+      border-bottom: 1px solid #edf0f1;
+    }
+    .line:last-child {
+      border: 0;
+    }
+    .line button {
+      margin-left: auto;
+    }
+    .line span:first-child {
+      flex: 1;
+    }
+    .stack {
+      margin-top: 18px;
+    }
+    .toast {
+      position: fixed;
+      bottom: 26px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #152d32;
+      color: white;
+      padding: 10px 20px;
+      border-radius: 8px;
+      z-index: 2;
+    }
+    button:focus-visible,
+    article:focus-visible {
+      outline: 3px solid #7fcfc0;
+    }
+    @media (max-width: 990px) {
+      .grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      header {
+        flex-wrap: wrap;
+        height: auto;
+        gap: 12px;
+        padding-top: 14px;
+      }
+      nav {
+        order: 3;
+        width: 100%;
+        height: 42px;
+      }
+      .hero > svg {
+        width: 36%;
+      }
+      .stats {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .split {
+        grid-template-columns: 1fr;
+      }
+    }
+    @media (max-width: 620px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      .hero > svg,
+      .avatar,
+      kbd {
+        display: none;
+      }
+      .hero {
+        padding: 21px;
+      }
+      .hero h1 {
+        font-size: 24px;
+      }
+      .search {
+        width: 100%;
+      }
+      .brand {
+        font-size: 17px;
+      }
+      .brand svg {
+        width: 24px;
+        margin-right: 4px;
+      }
+      .tools {
+        gap: 6px;
+      }
+      .tools button,
+      .tools select {
+        font-size: 12px;
+        padding: 7px;
+      }
+      .filters select {
+        padding: 6px 8px;
+      }
+      nav {
+        justify-content: space-between;
+        gap: 4px;
+      }
+      nav button {
+        font-size: 13px;
+      }
+      .panel {
+        padding: 15px;
+      }
+      .stats {
+        gap: 8px;
+      }
+      .num {
+        font-size: 23px;
+      }
+      .title {
+        flex-wrap: wrap;
+      }
+      .line {
+        flex-wrap: wrap;
+      }
+      #drawer {
+        padding: 18px;
+      }
+      .row {
+        gap: 8px;
+      }
+      main {
+        padding-top: 16px;
+      }
+    }
+  </style>
+  <div class="top">
+    <header class="wide">
+      <div class="brand">
+        <svg viewBox="0 0 32 32" width="32" height="32">
+          <path fill="#088371" d="M1 9 16 1l15 8-15 8zM1 13l13 7v12L1 25z" />
+          <path fill="#55bda7" d="m18 20 13-7v12l-13 7z" /></svg
+        >Agent Hub
+      </div>
+      <nav id="nav"></nav>
+      <div class="tools">
+        <select id="tenant" aria-label="当前租户" onchange="switchTeam(this.value)">
+          <option value="data">数据平台</option>
+          <option value="dev">研发效能</option></select
+        ><button class="primary" onclick="publish()">＋ 发布插件</button><span class="avatar">林</span>
+      </div>
+    </header>
+  </div>
+  <main class="wide" id="main"></main>
+  <footer>设计预览 · 全部为模拟数据 · 不连接服务，不修改本机配置</footer>
+  <dialog id="sheet"><div id="drawer"></div></dialog>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const paths = {
+      db: "M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0",
+      code: "m7 7-5 5 5 5m10-10 5 5-5 5M14 3l-4 18",
+      branch:
+        "M5 7v10M19 7v1a4 4 0 0 1-4 4H9a4 4 0 0 0-4 4M3 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M17 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M3 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+      book: "M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14",
+      chart: "M4 3v17h17M9 15v-5m5 5V5m5 10V8",
+      pulse: "M2 12h5l3-8 4 16 3-8h5",
+      search: "M18 10a7.5 7.5 0 1 0-15 0 7.5 7.5 0 1 0 15 0m-2 5 6 6",
+      star: "M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4z",
+      down: "M12 2v13m-5-5 5 5 5-5M4 15v5h16v-5",
+      close: "m6 6 12 12M18 6 6 18",
+    };
+    const icon = (name, size = 18, fill = "none") =>
+      `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="${fill}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+    const art = `<svg viewBox="0 0 480 210" aria-hidden="true"><defs>
+<pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1.1" fill="#98c7be"/></pattern>
+<g id="tile"><path d="M0 0 52 28v24L0 24z" fill="#228a7b"/><path d="m52 28 52-28v24L52 52z" fill="#106b61"/><path d="m0 0 52-28 52 28-52 28z" fill="#69c9af" stroke="#b1e6d5"/></g>
+<g id="light"><path d="M0 0 52 28v20L0 20z" fill="#addcd3"/><path d="m52 28 52-28v20L52 48z" fill="#89c4ba"/><path d="m0 0 52-28 52 28-52 28z" fill="#fff" stroke="#b1e0d8"/></g></defs>
+<rect width="480" height="210" fill="url(#dots)" opacity=".55"/>
+<g fill="none" stroke="#60ac9d" stroke-width="1.5" stroke-dasharray="5 5"><path d="m10 125 95-50 200 107 185-98M50 190 390 10M207 0l265 144"/></g>
+<g fill="#259681"><circle cx="105" cy="75" r="4"/><circle cx="410" cy="126" r="4"/><circle cx="124" cy="151" r="4"/></g>
+<use href="#light" x="157" y="111"/><use href="#tile" x="216" y="143"/><use href="#light" x="276" y="111"/><use href="#tile" x="216" y="78"/><use href="#tile" x="216" y="48"/>
+<g transform="matrix(.96 .51 -.96 .51 268 48)" stroke="#fff" stroke-width="4" fill="none"><path d="M-9-10-19 0l10 10M9-10 19 0 9 10M4-14-4 14"/></g>
+<g transform="translate(363 53) scale(.45)"><use href="#light"/></g><g transform="translate(119 52) scale(.33)"><use href="#tile"/></g></svg>`;
+    const rows = [
+      [
+        "数仓血缘查询",
+        "lineage",
+        "MCP",
+        "1.4.2",
+        "查询数据表的上下游依赖、字段来源和负责人，评估变更影响。",
+        "元数据组",
+        "db",
+        "#087968",
+        1286,
+        "列出 orders 表的直接上游，并标出所属团队。",
+        "data",
+        "stdio",
+      ],
+      [
+        "SQL 代码审查",
+        "sql-review",
+        "Skill",
+        "2.1.0",
+        "检查 SQL 规范、分区过滤与潜在性能问题，给出修改建议。",
+        "查询引擎组",
+        "code",
+        "#535bc3",
+        975,
+        "按团队规范审查这段 SQL，列出最值得优化的三处。",
+        "data",
+      ],
+      [
+        "Gitea 仓库助手",
+        "gitea",
+        "MCP",
+        "1.2.1",
+        "检索代码仓库、合并请求与评审意见，快速了解分支变化。",
+        "研发工具组",
+        "branch",
+        "#ce611f",
+        862,
+        "汇总这个仓库最近合并的五个请求。",
+        "dev",
+        "http",
+      ],
+      [
+        "技术文档撰写",
+        "tech-doc",
+        "Skill",
+        "1.8.0",
+        "按团队模板生成技术方案，补全接口约定、风险和验收清单。",
+        "工程实践组",
+        "book",
+        "#9250b4",
+        746,
+        "依据当前改动，起草一份技术评审文档。",
+        "dev",
+      ],
+      [
+        "指标口径检索",
+        "metrics",
+        "MCP",
+        "1.1.3",
+        "按业务关键词查找指标定义、计算口径与常用分析维度。",
+        "数据产品组",
+        "chart",
+        "#2173ab",
+        618,
+        "查找日活指标的定义，说明去重方式。",
+        "data",
+        "http",
+      ],
+      [
+        "任务异常排查",
+        "job-debug",
+        "Skill",
+        "1.3.0",
+        "阅读脱敏任务日志，定位调度失败原因并整理排查步骤。",
+        "平台稳定性组",
+        "pulse",
+        "#bf5361",
+        539,
+        "从本次报错中提取异常时间和首个失败步骤。",
+        "data",
+      ],
+      [
+        "接口测试用例",
+        "api-test",
+        "Skill",
+        "1.0.2",
+        "根据接口定义补全边界条件与异常用例。",
+        "测试平台组",
+        "code",
+        "#397b91",
+        323,
+        "根据接口定义生成最小回归集。",
+        "dev",
+      ],
+    ].map(([name, slug, type, ver, desc, by, ico, color, n, example, owner, mode], id) => ({
+      name,
+      slug,
+      type,
+      ver,
+      desc,
+      by,
+      ico,
+      color,
+      n,
+      example,
+      owner,
+      mode,
+      id,
+    }));
+    const agents = ["ZCode", "Codex", "Claude Code", "Gemini CLI", "ChatGPT"],
+      keys = ["zcode", "codex", "claude", "gemini", "chatgpt"];
+    let team = "data",
+      page = 0,
+      kind = "全部",
+      query = "",
+      agent = "",
+      order = "热门优先",
+      saved = new Set(),
+      view = 0,
+      scope = "user",
+      target = "",
+      selected = [],
+      env = "test",
+      credential = false,
+      days = 7;
+    const teamName = () => $("tenant").selectedOptions[0].text;
+    const visible = () => rows.filter((r) => r.owner === team || (team === "data" && [2, 3].includes(r.id)));
+    const options = (arr, current) =>
+      arr.map((x) => `<option ${x === current ? "selected" : ""}>${x}</option>`).join("");
+    const mark = (r) =>
+      `<div class="mark" style="background:${r.color}14;color:${r.color}">${icon(r.ico, 25)}</div>`;
+    const tag = (r) => `<span class="tag ${r.mode ? "ok" : "skill"}">${r.type}</span>`;
+    function switchTeam(v) {
+      team = v;
+      go(0);
+    }
+    function go(i) {
+      page = i;
+      query = "";
+      kind = "全部";
+      agent = "";
+      order = "热门优先";
+      $("nav").innerHTML = ["插件市场", "我的收藏", "数据看板", "租户管理"]
+        .map((x, j) => `<button onclick="go(${j})" class="${j === page ? "active" : ""}">${x}</button>`)
+        .join("");
+      if (i === 2) return dashboard();
+      if (i === 3) return admin();
+      $("main").innerHTML =
+        i === 0
+          ? `<div class="hero">${art}<h1>发现团队插件</h1><p>为你的 Agent 添加团队共享的技能和工具。</p><div class="search">${icon("search", 20)}<input id="search" aria-label="搜索插件" placeholder="搜索插件、用途或团队，如「血缘」" oninput="query=this.value;render()"><kbd>/</kbd></div></div>
+ <div class="filters"><div id="kinds" class="row"></div><div class="row"><select aria-label="适配 Agent" onchange="agent=this.value;render()"><option value="">全部 Agent</option>${options(agents)}</select><select aria-label="排序" onchange="order=this.value;render()"><option>热门优先</option><option>名称排序</option></select></div></div><div class="grid" id="grid"></div>`
+          : `<div class="title"><h1>我的收藏</h1><button onclick="go(0)">浏览市场</button></div><div id="grid" class="grid"></div>`;
+      render();
+    }
+    function render() {
+      let list = visible().filter(
+        (r) =>
+          (!page || saved.has(team + r.id)) &&
+          [r.name, r.desc, r.by, r.slug, r.type]
+            .join(" ")
+            .toLowerCase()
+            .includes(query.trim().toLowerCase()) &&
+          !(agent === "ChatGPT" && r.mode === "stdio"),
+      );
+      if (!page)
+        $("kinds").innerHTML = ["全部", "Skill", "MCP"]
+          .map(
+            (x) =>
+              `<button class="pill ${kind === x ? "active" : ""}" onclick="kind='${x}';render()">${x} ${list.filter((r) => x === "全部" || r.type === x).length}</button>`,
+          )
+          .join("");
+      if (order === "名称排序") list.sort((a, b) => a.name.localeCompare(b.name, "zh"));
+      $("grid").innerHTML =
+        list
+          .filter((r) => kind === "全部" || r.type === kind)
+          .map(
+            (r) =>
+              `<article tabindex="0" onclick="detail(${r.id})" onkeydown="if(event.key==='Enter'&&event.target===this)detail(${r.id})"><div class="cardhead">${mark(r)}<div><h3>${r.name}</h3><small>${r.by} · v${r.ver}</small></div><button aria-label="收藏${r.name}" aria-pressed="${saved.has(team + r.id)}" class="${saved.has(team + r.id) ? "saved" : ""}" onclick="event.stopPropagation();save(${r.id})">${icon("star", 19, saved.has(team + r.id) ? "currentColor" : "none")}</button></div><p>${r.desc}</p><div class="row tags">${tag(r)}<span class="tag">${r.mode === "stdio" ? "本地进程" : r.mode ? "远程 HTTP" : "工作流"}</span><span class="tag">${agent === "ChatGPT" ? "引导接入" : r.owner !== team ? "跨团队共享" : "团队审核"}</span></div><div class="btm"><span>${icon("down", 15)} ${r.n.toLocaleString()} 人安装 · 近 30 天</span><button class="link">查看详情 →</button></div></article>`,
+          )
+          .join("") ||
+        `<div class="blank panel"><h2>${page ? "还没有收藏" : "没有找到匹配的插件"}</h2><p>${page ? "点击插件右上角的书签即可收藏。" : "试试减少关键词，或清除 Agent 筛选。"}</p><button onclick="go(0)">全部插件</button></div>`;
+    }
+    function save(i) {
+      let k = team + i;
+      saved.has(k) ? saved.delete(k) : saved.add(k);
+      render();
+    }
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "/" && !$("sheet").open && $("search") && document.activeElement !== $("search")) {
+        e.preventDefault();
+        $("search").focus();
+      }
+    });
+    function openPanel(title, body) {
+      $("drawer").innerHTML =
+        `<div class="row spread" style="margin-bottom:24px"><h2>${title}</h2><button aria-label="关闭" onclick="$('sheet').close()">${icon("close")}</button></div>${body}`;
+      if (!$("sheet").open) $("sheet").showModal();
+      $("sheet").scrollTop = 0;
+    }
+    $("sheet").onclick = (e) => {
+      if (e.target === $("sheet") && e.clientX < $("sheet").getBoundingClientRect().left) $("sheet").close();
+    };
+    function detail(i) {
+      view = i;
+      target = agent;
+      scope = "user";
+      const r = rows[i];
+      openPanel(
+        "插件详情",
+        `<div class="row">${mark(r)}<div><h2>${r.name} ${tag(r)}</h2><small>${r.by} · v${r.ver} · 已审核</small></div></div><p class="stack">${r.desc}</p><div class="hint">试着问　${r.example}</div>
+ <div class="section"><h3>来源与权限</h3><p>${r.owner}/${r.slug} · ${r.mode === "http" ? "远程连接定义" : r.id === 1 ? "上传归档" : "Gitea 仓库快照"}</p><p>${r.mode === "stdio" ? "在本机启动进程，读取所选环境的元数据。需只读令牌，支持 macOS。" : r.mode ? "查询内容发送至团队服务，需通过 OAuth 授权读取。" : "包含工作流说明，无附带脚本。实际工具访问取决于 Agent 授权。"}</p></div>
+ <h3>安装到 Agent</h3><div class="section" style="border:0;margin:0;padding-top:10px"><select id="target" aria-label="目标 Agent" onchange="target=this.value;renderCommand()"><option value="">运行命令时选择</option>${options(agents, target)}</select><div id="command"></div></div>`,
+      );
+      renderCommand();
+    }
+    function renderCommand() {
+      const r = rows[view],
+        i = agents.indexOf(target);
+      if (i === 4) {
+        $("command").innerHTML =
+          `<div class="hint">${r.mode === "stdio" ? "该插件仅提供本地进程，无法直接连接 ChatGPT。请联系维护者发布远程版本。" : r.mode ? "请确认工作区允许自定义 MCP，管理员核对远程地址、授权范围和可达性后，在 ChatGPT 插件设置中测试并发布。" : "请在支持 Skill 的 ChatGPT 客户端按官方入口导入，团队分发请联系工作区管理员。"}</div><a href="${r.mode ? "https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt" : "https://learn.chatgpt.com/docs/build-skills"}" target="_blank" rel="noopener">查看官方说明 ↗</a>`;
+        return;
+      }
+      $("command").innerHTML =
+        `<div class="row">${["user", "project"].map((x, j) => `<button class="pill ${scope === x ? "active" : ""}" onclick="scope='${x}';renderCommand()">${j ? "当前项目" : "个人全局"}</button>`).join("")}</div><div class="code" id="cmd">agpm install ${r.owner}/${r.slug}@${r.ver} --tenant ${team}${i < 0 ? "" : " --agent " + keys[i]} --scope ${scope}</div><div class="row spread"><button onclick="copyCmd(this)">复制命令</button><button class="primary" onclick="start()">模拟客户端安装 →</button></div><p class="small">设计预览，命令尚不可执行。首次使用需登录公司 SSO。${r.mode === "stdio" ? "令牌仅在本机填写。" : ""}</p>`;
+    }
+    async function copyCmd(btn) {
+      try {
+        await navigator.clipboard.writeText($("cmd").textContent);
+        btn.textContent = "已复制";
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents($("cmd"));
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        btn.textContent = "已选中，请手动复制";
+      }
+    }
+    function start() {
+      selected = target ? [target] : [];
+      env = "test";
+      credential = false;
+      wizard();
+    }
+    function wizard() {
+      const r = rows[view],
+        codex = selected.includes("Codex") && !r.mode;
+      const loc = [
+        [".zcode/cli/config.json", ".codex/config.toml", "Claude Code 用户配置", ".gemini/settings.json"],
+        [".zcode/config.json", ".codex/config.toml", ".mcp.json", ".gemini/settings.json"],
+      ][+(scope === "project")];
+      openPanel(
+        "模拟客户端安装",
+        `<div class="row">${mark(r)}<div><h3>${r.name} · ${r.ver}</h3><small>模拟设备 · macOS · 已登录 ${teamName()}</small></div></div>
+ <div class="section"><h3>1　选择本机 Agent</h3><div class="row">${agents
+   .slice(0, 4)
+   .map(
+     (x) =>
+       `<label class="check"><input type="checkbox" ${selected.includes(x) ? "checked" : ""} onchange="this.checked?selected.push('${x}'):selected=selected.filter(a=>a!=='${x}');wizard()"> ${x}</label>`,
+   )
+   .join("")}</div><small>示例检测结果，可多选 · ${scope === "user" ? "个人全局" : "当前项目"}</small>
+ ${codex ? '<div class="warn hint">Codex 使用 .agents/skills，ZCode 和 Gemini CLI 也可能读取这里的 Skill。</div>' : ""}
+ ${r.mode === "stdio" ? `<div class="section"><h3>2　配置连接</h3><p>服务环境</p><select aria-label="服务环境" onchange="env=this.value;credential=false;wizard()"><option value="test">测试</option><option value="prod" ${env === "prod" ? "selected" : ""}>生产</option></select><p>访问令牌 · 必填</p><small>在元数据平台申请${env === "prod" ? "生产" : "测试"}只读令牌。原型不接收真实凭据。</small><button class="full" onclick="credential=!credential;wizard()">${credential ? "✓ 已选用模拟凭据 · 点击移除" : "使用模拟令牌"}</button></div>` : r.mode ? '<div class="hint">写入后需要在 Agent 中完成 OAuth 授权。</div>' : ""}
+ <h3>变更预览</h3><div class="code">${
+   selected
+     .map((x) => {
+       let j = agents.indexOf(x);
+       return (
+         "+ " +
+         x +
+         "　" +
+         (r.mode && j === 2 && scope === "user"
+           ? loc[j]
+           : (scope === "user" ? "~/" : "./") +
+             (r.mode ? loc[j] : [".zcode", ".agents", ".claude", ".gemini"][j] + "/skills/" + r.slug))
+       );
+     })
+     .join("<br>") || "请选择安装目标"
+ }</div>
+ <button class="primary full" ${!selected.length || (r.mode === "stdio" && !credential) ? "disabled" : ""} onclick="result()">确认模拟写入</button><button class="full" onclick="detail(view)">返回详情</button></div>`,
+      );
+    }
+    function result(done = false) {
+      let r = rows[view],
+        pending = !done && r.mode && (r.mode === "http" || scope === "project");
+      openPanel(
+        "模拟结果",
+        `<h2>${pending ? "已写入，等待授权" : "验证通过"}</h2><p>本次演示未修改本机文件，也没有连接服务。</p>${selected.map((x) => `<div class="row spread line">${x}<span class="tag ok">${pending ? "待授权" : r.mode ? "握手通过" : "目录校验通过"}</span></div>`).join("")}${pending ? `<p class="stack">请到 Agent 中确认${r.mode === "http" ? " OAuth 授权" : "项目信任"}。</p><button class="full primary" onclick="result(true)">模拟授权并验证</button>` : `<div class="hint">试着问　${r.example}</div>`}<button class="full" onclick="$('sheet').close()">完成</button>`,
+      );
+    }
+    let chosenSource = "Gitea",
+      submitted = new Set();
+    function publish(reset = true) {
+      if (reset) chosenSource = "Gitea";
+      const git = ["Gitea", "GitHub"].includes(chosenSource);
+      openPanel(
+        "发布插件",
+        `<p>发布到 ${teamName()} · 模拟导入</p><div class="section"><h3>1　选择来源</h3><div class="row">${["Gitea", "GitHub", "上传压缩包", "服务器目录", "远程 MCP"].map((x) => `<button class="pill ${chosenSource === x ? "active" : ""}" onclick="chosenSource='${x}';publish(false)">${x}</button>`).join("")}</div>
+ <div class="hint">${git ? chosenSource + " / tools / glossary · main<br>子目录 skills/glossary · 固定到 7c1a034" : chosenSource === "上传压缩包" ? "glossary.zip · 48 KB" : chosenSource === "服务器目录" ? "只读源 team-releases / glossary.tar.gz" : "https://glossary.example.org/mcp · OAuth"}</div><small>使用预置样例，无需提供真实仓库或文件。</small></div>
+ <button class="primary full" onclick="review()">模拟导入并检查</button>`,
+      );
+    }
+    function review() {
+      const remote = chosenSource === "远程 MCP";
+      openPanel(
+        "发布插件",
+        `<h3>2　检查候选版本</h3><div class="section"><h2>业务术语表 <span class="tag ok">${remote ? "MCP" : "Skill"}</span></h2><p>${team}/glossary@1.0.0 · ${chosenSource}</p><div class="hint">✓ ${remote ? "远程服务地址与授权字段校验通过" : "SKILL.md 格式正确 · 未发现脚本或凭据"}</div><p>按业务关键词查询团队常用术语。</p><p>可见范围　仅${teamName()}</p><small>发布需另一名审核者批准。此处仅演示送审流程。</small></div><button class="full primary" onclick="submitted.add(team);$('sheet').close();go(3)" ${submitted.has(team) ? "disabled" : ""}>${submitted.has(team) ? "已提交审核" : "提交模拟审核"}</button><button class="full" onclick="publish(false)">返回修改</button>`,
+      );
+    }
+    function dashboard() {
+      const data = team === "data",
+        n = (data ? 1 : 0.5) * (days === 7 ? 1 : 4),
+        trend = [152, 202, 183, 270, 235, 320, 258].map((x) => Math.round(x * n)),
+        fail = 20 * n;
+      const labels =
+        days === 7
+          ? ["12/06", "12/07", "12/08", "12/09", "12/10", "12/11", "12/12"]
+          : ["11/13", "11/17", "11/21", "11/25", "11/29", "12/03", "12/07"];
+      const total = trend.reduce((a, b) => a + b, 0);
+      $("main").innerHTML =
+        `<div class="title"><div><h1>数据看板</h1><p>${teamName()} · 消费侧示例数据 · 截至 12 月 12 日</p></div><select aria-label="统计时段" onchange="days=+this.value;dashboard()"><option value="7">近 7 天</option><option value="30" ${days === 30 ? "selected" : ""}>近 30 天</option></select></div>
+ <div class="stats">${[
+   ["安装人数", 500 * n, "按成员去重"],
+   ["成功写入", total, "按安装目标计数"],
+   ["安装成功率", ((total / (total + fail)) * 100).toFixed(1) + "%", fail + " 个目标失败"],
+   ["验证通过率", "98.0%", 1176 * n + " / " + 1200 * n + " 已验证目标"],
+ ]
+   .map(([x, y, z]) => `<div class="panel"><p>${x}</p><div class="num">${y}</div><small>${z}</small></div>`)
+   .join("")}</div>
+ <div class="split"><div class="panel"><h3>成功写入趋势</h3><p>${days === 7 ? "每日目标数" : "按区间汇总 · 横轴为区间起始日"}</p><div class="bars">${trend.map((x, j) => `<div class="bar" style="height:${(x / Math.max(...trend)) * 85}%"><b>${x}</b><small>${labels[j]}</small></div>`).join("")}</div></div>
+ <div class="panel"><h3>失败原因</h3><p>点击查看处理建议</p>${["配置冲突", "缺少运行依赖", "下载超时", "摘要校验失败"].map((x, i) => `<div class="row spread"><button class="link" onclick="showError(${i})">${x} ↗</button><b>${[8, 6, 4, 2][i] * n}</b></div><div class="meter"><div style="width:${[40, 30, 20, 10][i]}%"></div></div>`).join("")}</div></div>
+ <div class="panel"><h3>热门插件 · 安装人数</h3>${visible()
+   .slice(0, 3)
+   .map(
+     (r, i) =>
+       `<div class="row line">${mark(r)}<b>${r.name}</b>${tag(r)}<button class="link" onclick="detail(${r.id})">${Math.round(r.n * (days === 30 ? 1 : 0.25))} 人 →</button></div>`,
+   )
+   .join("")}</div>`;
+    }
+    function showError(i) {
+      openPanel(
+        "失败诊断",
+        `<div class="code">${["CONFIG_CONFLICT", "RUNTIME_MISSING", "FETCH_TIMEOUT", "DIGEST_MISMATCH"][i]}</div><p>${["已有同名配置，查看变更预览，确认来源后手动处理。", "使用 agpm doctor 核对运行时版本和架构。", "检查内网连接后重试下载。", "停止安装并联系维护者，核查已签名制品。"][i]}</p>`,
+      );
+    }
+    function admin() {
+      $("main").innerHTML =
+        `<div class="title"><div><h1>租户管理</h1><p>当前以超级管理员身份预览 · ${teamName()}</p></div></div><div class="split"><div class="panel"><h3>成员与权限</h3>${(team ===
+        "data"
+          ? [
+              ["周琪", "租户管理员"],
+              ["许澄", "审核者"],
+              ["陈羽", "发布者"],
+              ["夏林", "成员"],
+            ]
+          : [
+              ["许澄", "租户管理员"],
+              ["方卓", "审核者"],
+              ["周琪", "成员"],
+            ]
+        )
+          .map(
+            ([x, y]) => `<div class="line row spread"><span>${x}</span><span class="tag">${y}</span></div>`,
+          )
+          .join(
+            "",
+          )}<small>角色仅在当前租户内生效。</small></div><div class="panel"><h3>平台租户</h3>${["数据平台", "研发效能"].map((x, i) => `<div class="line row spread">${x}<button class="link" onclick="$('tenant').selectedIndex=${i};team=$('tenant').value;admin()" ${x === teamName() ? "disabled" : ""}>${x === teamName() ? "当前租户" : "切换 →"}</button></div>`).join("")}<div class="hint">认证方式　公司 SSO<br>新用户默认等待加入团队</div></div></div><div class="panel"><h3>审核队列</h3>${submitted.has(team) ? '<div class="line row spread">业务术语表 v1.0.0 <span class="tag">等待他人审核</span></div>' : "<p>暂无待审核版本</p>"}<button onclick="publish()">演示提交版本</button></div>`;
+    }
+    go(0);
+  </script>
+</html>
