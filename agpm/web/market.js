@@ -7,7 +7,7 @@ const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
 
 let user, selectedTenant, page = "market", routeVersion = 0;
 let catalogRevision = 0;
-const roleNames = {admin: "租户管理员", reviewer: "审核者", publisher: "发布者", member: "成员"};
+const roleNames = {admin: "租户管理员", reviewer: "审阅者（只读）", publisher: "发布者", member: "成员"};
 const tenant = () => selectedTenant?.id;
 const tenantAPI = (suffix) => "/t/" + encodeURIComponent(tenant()) + suffix;
 const safe = (value) => encodeURIComponent(value);
@@ -37,6 +37,7 @@ function task(fn) {
     try {
       await fn(event);
     } catch (error) {
+      if ($("sheet").open) $("sheet").scrollTop = 0;
       const target = $("sheet").open ? $("dialogError") : null;
       if (target) target.textContent = error.message;
       else notify(error.message);
@@ -49,32 +50,100 @@ function dialog(title, content) {
     <div class="alert" id="dialogError" role="alert"></div>${content}`;
   $("close").onclick = () => $("sheet").close();
   if (!$("sheet").open) $("sheet").showModal();
+  $("sheet").scrollTop = 0;
+}
+
+function hubMark() {
+  return `<svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32" fill="currentColor">
+    <path d="M1 9 16 1l15 8-15 8zM1 13l13 7v12L1 25z"/><path opacity=".65" d="m18 20 13-7v12l-13 7z"/></svg> Agent Hub`;
+}
+
+function loginArt() {
+  return `<svg class="login-art" viewBox="0 0 600 405" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="glass" x1="0" y1="0" x2="1" y2=".9">
+        <stop stop-color="#8efede"/><stop offset=".55" stop-color="#48cdb1"/><stop offset="1" stop-color="#12786b"/>
+      </linearGradient>
+      <linearGradient id="edge"><stop stop-color="#269783"/><stop offset=".5" stop-color="#66dabe"/><stop offset=".51" stop-color="#137d6e"/><stop offset="1" stop-color="#0f544e"/></linearGradient>
+      <pattern id="mesh" width="100" height="56" patternUnits="userSpaceOnUse"><path d="M0 0 100 56M100 0 0 56" stroke="#a0f8df" stroke-opacity=".12"/></pattern>
+      <g id="module" stroke="#9df8db" stroke-width="1.3" stroke-linejoin="round">
+        <path d="M-120 0v25q0 6 10 12L-12 92q12 7 24 0l98-55q10-6 10-12V0Z" fill="url(#edge)"/>
+        <path d="M-112 -9 -12 -65q12-7 24 0L112 -9q16 9 0 18L12 65q-12 7-24 0L-112 9q-16-9 0-18Z" fill="url(#glass)"/>
+        <path d="M-100 0 0-56 100 0 0 56Z" opacity=".5"/>
+      </g>
+      <g id="point"><circle r="11" fill="#69f5bd" opacity=".18"/><circle r="4" fill="#b9ffe6"/></g>
+    </defs>
+    <path fill="url(#mesh)" d="M0 0h600v405H0z"/>
+    <g stroke="#73d3b5" stroke-width="1.6"><path d="m0 224 78-44 75 42 80-45m140 80 77 42 92-52 58 33M38 352l164-92m181-88 85-48 89 50 43-24M82 48l130 73" stroke-dasharray="6 6"/></g>
+    <use href="#point" x="78" y="180"/><use href="#point" x="450" y="299"/><use href="#point" x="468" y="124"/>
+    <use href="#module" x="300" y="261" opacity=".38"/>
+    <use href="#module" x="300" y="202" opacity=".76"/>
+    <use href="#module" x="300" y="143"/>
+    <g transform="matrix(1 .56 -1 .56 300 142)" stroke="#ebfff6" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
+      <path d="m-19-17-17 17 17 17m38-34 17 17-17 17M5-24-5 24"/></g>
+    <g transform="translate(124 100) scale(.30)"><use href="#module"/></g>
+    <g transform="translate(493 198) scale(.38)"><use href="#module"/></g>
+    <g transform="translate(155 293) scale(.22)"><use href="#module"/></g>
+  </svg>`;
 }
 
 async function showLogin() {
   $("nav").replaceChildren();
   $("tools").replaceChildren();
   const providers = await api("/auth/providers");
-  const passwords = providers.filter((provider) => provider.method === "password");
-  const oauth = providers.filter((provider) => provider.method === "oauth");
-  $("page").innerHTML = `<section class="panel form"><h1>登录团队插件市场</h1>
-    ${passwords.length ? `<form id="login">
-    ${passwords.length === 1 ? `<p>${escape(passwords[0].label)}</p><input type="hidden" name="provider" value="${escape(passwords[0].id)}">`
-      : `<label class="field">登录方式<select name="provider">${passwords.map((adapter) =>
-        `<option value="${escape(adapter.id)}">${escape(adapter.label)}</option>`).join("")}</select></label>`}
-    <label class="field">SSO 账号<input name="username" autocomplete="username" required></label>
-    <label class="field">SSO 密码<input type="password" name="password" autocomplete="current-password" required></label>
-    <button class="primary">登录</button></form>` : ""}
-    ${oauth.map((provider) => `<p class="stack"><a href="/api/auth/${safe(provider.id)}/start?device=${location.hash === "#device"}">
-       使用 ${escape(provider.label)} 登录</a></p>`).join("")}
-    ${providers.length ? "" : "<p>管理员尚未配置登录方式。</p>"}</section>`;
-  if ($("login")) $("login").onsubmit = task(async (event) => {
+  const passwords = providers.filter((p) => p.method === "password");
+  const oauth = providers.filter((p) => p.method === "oauth");
+  document.body.classList.add("signed-out");
+  $("page").innerHTML = `<div class="welcome">
+    <section class="intro">
+      <div class="wordmark">${hubMark()}</div>
+      ${loginArt()}
+      <div class="intro-copy"><h2>团队插件市场</h2><p>在这里发现、发布和维护 Agent 使用的 Skill 与 MCP。</p></div>
+    </section>
+    <section class="access">
+      <div class="access-form"><div class="wordmark">${hubMark()}</div>
+      <h1>${location.hash === "#device" ? "登录并授权设备" : "欢迎回来"}</h1>
+      <p>${location.hash === "#device" ? "登录后，核对终端显示的设备码。" : "登录 Agent Hub，进入你的团队空间。"}</p>
+      <div role="alert" id="loginError"></div>
+      ${passwords.length ? `<form id="login">
+        ${passwords.length === 1 ? `<input type="hidden" name="provider" value="${escape(passwords[0].id)}">`
+          : `<label class="field">登录方式<select name="provider">${passwords.map((p) =>
+              `<option value="${escape(p.id)}">${escape(p.label)}</option>`).join("")}</select></label>`}
+        <label class="field">${passwords[0].id === "sso" ? "SSO 账号" : "账号"}<input name="username" placeholder="请输入账号" autocomplete="username" required></label>
+        <label class="field" for="pass">密码</label>
+        <div class="passbox"><input id="pass" type="password" name="password" placeholder="请输入密码" autocomplete="current-password" required>
+          <button type="button" id="reveal" aria-pressed="false">显示</button></div>
+        <button class="primary full" type="submit">登录</button>
+      </form>` : ""}
+      ${oauth.map((p) => `<a class="oauth" href="/api/auth/${safe(p.id)}/start?device=${location.hash === "#device"}">使用 ${escape(p.label)} 登录</a>`).join("")}
+      ${providers.length ? "" : "<p>管理员尚未配置登录方式。</p>"}
+      <a href="/guide.html" class="manual">文档中心 ↗</a></div>
+    </section></div>`;
+  if (!$("login")) return;
+  $("reveal").onclick = () => {
+    const show = $("pass").type === "password";
+    $("pass").type = show ? "text" : "password";
+    $("reveal").textContent = show ? "隐藏" : "显示";
+    $("reveal").setAttribute("aria-pressed", String(show));
+  };
+  $("login").onsubmit = task(async (event) => {
+    const button = event.currentTarget.querySelector('[type="submit"]');
     const values = Object.fromEntries(new FormData(event.currentTarget));
-    await post("/login", values);
+    button.disabled = true;
+    button.textContent = "登录中…";
+    $("loginError").textContent = "";
+    try {
+      await post("/login", values);
+    } catch (error) {
+      $("loginError").textContent = error.message;
+      return;
+    } finally {
+      button.disabled = false;
+      button.textContent = "登录";
+    }
     await start();
   });
 }
-
 async function start() {
   try {
     user = await api("/me");
@@ -83,6 +152,8 @@ async function start() {
     await showLogin();
     return;
   }
+  document.body.classList.remove("signed-out");
+  document.querySelector(".brand").innerHTML = hubMark();
   selectedTenant = user.tenants.find((item) => item.id === sessionStorage.getItem("agpmTenant")) || user.tenants[0];
   await show(user.superAdmin && !selectedTenant ? "admin" : "market");
   if (location.hash === "#device") device();
@@ -101,10 +172,11 @@ async function show(next) {
   for (const button of $("nav").querySelectorAll("button")) {
     button.onclick = task(() => show(button.dataset.route));
   }
+  $("nav").insertAdjacentHTML("beforeend", '<a class="nav-doc" href="/guide.html" target="_blank" rel="noopener">文档</a>');
   $("tools").innerHTML = `<span class="muted">${escape(user.username)}</span>
     ${selectedTenant ? `<select id="tenant" aria-label="租户">${user.tenants.map((item) =>
       `<option value="${escape(item.id)}" ${tenant() === item.id ? "selected" : ""}>${escape(item.label)}</option>`).join("")}</select>` : ""}
-    <button id="device">设备授权</button><button id="logout">退出</button>`;
+    <button id="device">授权 CLI</button><button id="logout">退出</button>`;
   if ($("tenant")) $("tenant").onchange = task(async (event) => {
     selectedTenant = user.tenants.find((item) => item.id === event.target.value);
     sessionStorage.setItem("agpmTenant", tenant());
@@ -124,24 +196,45 @@ function market() {
     $("page").innerHTML = "<section class='panel'><h1>等待加入团队</h1><p>请让租户管理员按 SSO 用户名添加你。</p></section>";
     return;
   }
-  $("page").innerHTML = `<section class="hero"><h1>发现团队插件</h1><p>安装 ${escape(selectedTenant.label)} 分享的 Skill 和 MCP。</p>
+  $("page").innerHTML = `<section class="hero">${loginArt()}<h1>发现团队插件</h1><p>安装 ${escape(selectedTenant.label)} 分享的 Skill 和 MCP。</p>
     <label class="search"><input id="query" placeholder="搜索名称或用途" aria-label="搜索插件"></label>
-    </section><div class="filters"><select id="filter" aria-label="插件类型">
-    <option value="">全部类型</option><option value="skill">Skill</option><option value="mcp">MCP</option></select>
+    </section><div class="filters"><div id="filter" role="tablist" aria-label="插件类型">
+      <button role="tab" aria-selected="true" data-kind="" aria-controls="cards">全部</button>
+      <button role="tab" aria-selected="false" data-kind="skill" tabindex="-1" aria-controls="cards">Skill</button>
+      <button role="tab" aria-selected="false" data-kind="mcp" tabindex="-1" aria-controls="cards">MCP</button>
+    </div>
     <div class="row"><select id="sort" aria-label="排序">
       <option value="popular">最受欢迎</option><option value="recent">最新提交</option><option value="name">名称</option>
     </select><button id="client">客户端</button>${["admin","publisher"].includes(selectedTenant.role)
-      ? '<button id="publish" class="primary">发布插件</button>' : ""}</div></div><div class="grid" id="cards"></div>`;
+      ? '<button id="publish" class="primary">发布插件</button>' : ""}</div></div><div class="grid" id="cards" role="tabpanel" aria-live="polite"></div>`;
   $("query").oninput = task(catalog);
-  $("filter").onchange = $("sort").onchange = task(catalog);
+  const tabs = Array.from($("filter").children);
+  tabs.forEach((tab, index) => {
+    tab.onclick = task(async () => {
+      for (const option of tabs) {
+        option.setAttribute("aria-selected", String(option === tab));
+        option.tabIndex = option === tab ? 0 : -1;
+      }
+      await catalog();
+    });
+    tab.onkeydown = (event) => {
+      const direction = {ArrowLeft:-1, ArrowRight:1}[event.key];
+      if (!direction) return;
+      event.preventDefault();
+      const target = tabs[(index + direction + tabs.length) % tabs.length];
+      target.focus();
+      target.click();
+    };
+  });
+  $("sort").onchange = task(catalog);
   $("client").onclick = client;
-  if ($("publish")) $("publish").onclick = task(publish);
+  if ($("publish")) $("publish").onclick = task(() => publish());
   return catalog();
 }
 
 function catalogPath() {
   return tenantAPI("/plugins") + "?" + new URLSearchParams({
-    q:$("query").value, kind:$("filter").value, order:$("sort").value,
+    q:$("query").value, kind:$("filter").querySelector('[aria-selected="true"]').dataset.kind, order:$("sort").value,
   });
 }
 
@@ -151,7 +244,9 @@ async function catalog() {
   const items = await api(path);
   if (rev !== catalogRevision || !$("cards") || path !== catalogPath()) return;
   if (!items.length) {
-    $("cards").innerHTML = '<div class="panel blank"><h2>没有找到插件</h2><p>换一个关键词，或清除类型筛选。</p></div>';
+    $("cards").innerHTML = $("query").value || $("filter").querySelector('[aria-selected="true"]').dataset.kind
+      ? '<div class="panel blank"><h2>没有匹配的插件</h2><p>换一个关键词，或切换到「全部」。</p></div>'
+      : '<div class="panel blank"><h2>团队还没有发布插件</h2><p>可以从 Git 仓库导入，也可以上传 ZIP。</p><a href="/guide.html#start">查看首次发布示例 →</a></div>';
     return;
   }
   $("cards").innerHTML = items.map(({manifest, installs30d, comments}, index) => `<article><div class="cardhead">
@@ -175,14 +270,15 @@ function detail(item) {
     <label class="field">安装范围<select id="scope"><option value="user">个人全局</option><option value="project">当前项目</option></select></label>
     <p id="pathTip"></p><div class="code" id="command"></div><button class="primary" id="copy">复制命令</button></div>
     ${item.owned ? `<div class="section"><h3>提交新版本</h3><p>递增清单版本号后，通过客户端提交 ZIP 等待审核。</p>
-    <div class="code">agpm push ${escape(item.tenant)}/${escape(manifest.name)} --manifest plugin.json --bundle plugin.zip</div></div>` : ""}
+    <div class="code">agpm push ${escape(item.tenant)}/${escape(manifest.name)} --market ${escape(location.origin)} --manifest plugin.json --bundle plugin.zip</div></div>` : ""}
+    ${item.owned ? '<button id="newVersion" class="full">从此版本更新</button>' : ""}
     <section class="section"><h3>评论</h3><form id="comment-form">
       <label class="field">写评论<textarea name="body" maxlength="2000" required></textarea></label>
       <button type="submit" class="primary">发表评论</button></form>
       <div id="comment-list" aria-live="polite"></div></section>`);
   const renderCommand = () => {
     const target = $("target").value;
-    $("command").textContent = `agpm install ${item.tenant}/${manifest.name}@${manifest.version} --tenant ${item.tenant}`
+    $("command").textContent = `agpm install ${item.tenant}/${manifest.name}@${manifest.version} --tenant ${item.tenant} --market ${location.origin}`
       + (target ? " --agent " + target : "") + " --scope " + $("scope").value;
     $("pathTip").textContent = manifest.type === "skill" && target !== "zcode" ?
       "Codex 写入 .agents/skills，其他兼容 Agent 也可能发现该 Skill。" : "";
@@ -201,6 +297,7 @@ function detail(item) {
     }
   });
   renderCommand();
+  if ($("newVersion")) $("newVersion").onclick = task(() => publish(item));
   attachComments(item);
 }
 
@@ -253,14 +350,24 @@ function attachComments(item) {
 }
 
 function client() {
-  dialog("客户端", `<p>在 macOS 或 Linux 上安装 Node.js 18+ 和 Python 3.11+。从 <a href="https://github.com/DeanWanghewei/agent-plugin-market/releases/tag/v0.1.0" target="_blank" rel="noopener">GitHub Releases</a> 下载客户端包，在下载目录执行命令。</p>
+  const alias = location.hostname.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "team";
+  const tailnet = location.protocol === "http:" && location.hostname.startsWith("100.");
+  dialog("连接本市场", `<p>需要 Node.js 18+ 与 Python 3.11+。<a href="/agent-plugin-market-0.2.0.tgz" download>下载客户端包</a>，在下载目录执行以下命令。</p>
     <div class="code" id="clientCommand"></div>
-    <p>登录时在市场打开「设备授权」核对设备码。安装插件前将管理员提供的公钥设置为 AGPM_SIGNING_KEY。</p>`);
-  $("clientCommand").textContent = "npm install -g ./agent-plugin-market-0.1.0.tgz\nexport AGPM_ORIGIN=" + location.origin + "\nagpm login\nagpm doctor";
+    <p>注册时核对管理员提供的公钥，登录后确认终端里的设备码。已注册的地址可直接使用。</p>
+    <a href="/guide.html#markets" target="_blank" rel="noopener">多市场配置与登录说明 ↗</a>`);
+  $("clientCommand").textContent = [
+    "npm install -g ./agent-plugin-market-0.2.0.tgz",
+    `agpm market add ${alias} ${location.origin} --tenant ${tenant()}${tailnet ? " --tailnet" : ""}`,
+    `agpm login --market ${alias}`,
+    `agpm whoami --market ${alias}`,
+  ].join("\n");
 }
 
 function device() {
-  dialog("设备授权", `<form id="approve"><label class="field">终端显示的设备码
+  dialog("授权命令行客户端", `<p>在终端执行 <code>agpm login</code> 后，把显示的 8 位设备码填到这里。确认后，这台设备上的 CLI 就能以你的身份安装插件。</p>
+    <a href="/guide.html#device" target="_blank" rel="noopener">查看权限和退出方式 ↗</a>
+    <form id="approve"><label class="field">设备码 · 5 分钟有效
     <input name="code" autocomplete="off" required minlength="8" maxlength="8"></label>
     <button class="primary">检查设备</button></form><div id="deviceInfo"></div>`);
   $("approve").onsubmit = task(async (event) => {
@@ -268,6 +375,7 @@ function device() {
     const entry = await post("/device/approve", {code, action:"inspect"});
     $("deviceInfo").innerHTML = `<div class="hint">设备 ${escape(entry.name)} · 允许读取和安装本人有权限的插件${entry.publish ? "，以及提交本人插件的新版本" : ""}</div>
       <button id="accept" class="primary">确认授权</button>`;
+    $("approve").elements.code.oninput = () => $("deviceInfo").replaceChildren();
     $("accept").onclick = task(async () => {
       await post("/device/approve", {code, action:"approve"});
       $("deviceInfo").textContent = "已授权，请返回终端";
@@ -275,39 +383,125 @@ function device() {
   });
 }
 
-async function publish() {
-  const sources = await api(tenantAPI("/sources"));
-  dialog("提交插件版本", `<form id="upload" class="section">
-    <label class="field">来源<select name="source"><option value="">上传 ZIP</option>
-      ${sources.map((source) => `<option>${escape(source)}</option>`).join("")}</select></label>
-    <label class="field" id="archiveField">ZIP 制品<input name="bundle" type="file" accept=".zip,application/zip" required></label>
-    <label class="field">插件清单<textarea name="manifest" required spellcheck="false"></textarea></label>
-    <button class="primary">校验并送审</button>
+async function publish(previous = null) {
+  const prior = previous?.source;
+  const currentTenant = tenant();
+  const admin = selectedTenant.role === "admin";
+  const sources = ["admin", "publisher"].includes(selectedTenant.role) ? await api(tenantAPI("/sources")) : [];
+  if (currentTenant !== tenant()) return;
+  const mode = prior?.kind === "zip" ? "zip" : prior?.kind === "git" && sources.includes(prior.name) ? "mirror" : "remote";
+  dialog(previous ? "更新插件" : "发布插件", `<div class="row spread">
+    <span class="muted">${escape(selectedTenant.label)}</span><a href="/guide.html#start" target="_blank" rel="noopener">发布与维护指南 ↗</a>
+    </div><form id="importForm" class="section">
+    <h3>选择插件来源</h3>
+    <div class="choices">${[["remote","Git / GitHub"],["zip","上传 ZIP"],["mirror","登记源"]].map(([key,label]) =>
+      `<label><input type="radio" name="mode" value="${key}" ${mode === key ? "checked" : ""}>${label}</label>`).join("")}</div>
+    <fieldset id="remote"><label class="field">公开仓库地址<input type="url" required name="repository" placeholder="https://github.com/owner/repo"
+      value="${escape(prior?.kind === "remote" ? prior.name : "")}"></label>
+      <label class="field">分支、标签或提交号<input name="ref" placeholder="留空使用默认分支" value="${escape(prior?.ref)}"></label>
+      <p>支持 GitHub、GitLab 和管理员允许的 Git 主机。粘贴仓库首页链接，下一步选择插件目录。</p></fieldset>
+    <fieldset id="zip"><label class="field">选择 ZIP 文件<input name="bundle" type="file" accept=".zip,application/zip" required></label>
+      <p>可包含一层或多层文件夹。Skill 需要 SKILL.md，MCP 需要 plugin.json 和可运行文件。最大 32 MiB。</p></fieldset>
+    <fieldset id="mirror">${sources.length ? `<label class="field">登记的 Git 仓库<select name="source">${sources.map((source) =>
+      `<option ${source === prior?.name ? "selected" : ""}>${escape(source)}</option>`).join("")}</select></label>` :
+      '<p>本团队还没有可用的登记源。私有 GitHub 或 Gitea 仓库请联系管理员登记只读镜像，也可以上传 ZIP。</p>'}</fieldset>
+    <button class="primary full" id="readSource">读取插件</button></form>
+    <form id="upload" class="section" hidden>
+      <div class="row spread"><h3>确认插件信息</h3><button class="link" id="back" type="button">重新选择来源</button></div>
+      <p id="revision" class="source"></p>
+      <label class="field">插件目录<select name="folder"></select></label>
+      <div class="row"><label class="field">插件标识<input name="slug" readonly></label>
+      <label class="field">版本号<input name="version" required pattern="[0-9]+[.][0-9]+[.][0-9]+" placeholder="1.0.0"></label></div>
+      <small id="versionHint"></small>
+      <label class="field">显示名称<input name="title" maxlength="1000" required></label>
+      <label class="field">功能说明<textarea name="description" maxlength="1000" required></textarea></label>
+      <details><summary id="fileCount"></summary><ul id="fileList"></ul></details>
+      <p id="permissions" class="source"></p>
+      <button class="primary full" id="submitVersion">${admin ? "校验并发布" : "校验并送审"}</button>
+      <p>${admin ? "以管理员身份确认以上文件和权限，发布后团队成员即可安装。" : "提交后可在版本管理中跟踪管理员的审核结果。"}</p>
     </form>`);
-  const form = $("upload");
-  form.elements.manifest.value = JSON.stringify({
-    schemaVersion: 1, name: "", version: "1.0.0", type: "skill", title: "", description: "",
-  }, null, 2);
-  form.elements.source.onchange = () => {
-    const archive = !form.elements.source.value;
-    $("archiveField").hidden = !archive;
-    form.elements.bundle.required = archive;
-    form.elements.bundle.disabled = !archive;
+  const sourceForm = $("importForm"), form = $("upload"), fields = form.elements;
+  let preview;
+  const updateMode = () => {
+    const choice = sourceForm.elements.mode.value;
+    for (const group of sourceForm.querySelectorAll("fieldset")) {
+      group.disabled = group.hidden = group.id !== choice;
+    }
+    $("readSource").disabled = choice === "mirror" && !sources.length;
   };
-  form.onsubmit = task(async () => {
-    const button = form.querySelector("button");
+  updateMode();
+  sourceForm.onchange = updateMode;
+  const current = () => preview.choices[fields.folder.selectedIndex];
+  const fill = () => {
+    const item = current(), meta = item.manifest;
+    fields.slug.value = meta.name || "";
+    fields.title.value = previous?.manifest.title || meta.title || meta.name || "";
+    fields.description.value = meta.description || "";
+    fields.version.value = item.suggestion || meta.version || "1.0.0";
+    if (item.suggestion && /^\d+\.\d+\.\d+$/.test(meta.version)) {
+      const parts = meta.version.split(".").map(Number);
+      const suggested = item.suggestion.split(".").map(Number);
+      const different = parts.findIndex((v,i) => v !== suggested[i]);
+      if (different >= 0 && parts[different] > suggested[different]) fields.version.value = meta.version;
+    }
+    $("versionHint").textContent = item.suggestion ? "已建议下一个补丁版本，可手动调整。" : "首次发布可从 1.0.0 开始。";
+    $("fileCount").textContent = "检查将要分发的 " + item.files.length + " 个文件";
+    $("fileList").innerHTML = item.files.map((file) => `<li>${escape(file)}</li>`).join("");
+    $("permissions").textContent = meta.type === "mcp" ?
+      "权限声明 " + JSON.stringify(meta.permissions || {}) + " · 变量 " + (meta.inputs || []).map(i => i.label || i.id).join("、") : "";
+  };
+  fields.folder.onchange = fill;
+  $("back").onclick = () => {
+    form.hidden = true;
+    sourceForm.hidden = false;
+    $("dialogError").textContent = "";
+  };
+  sourceForm.onsubmit = task(async () => {
+    const button = $("readSource");
+    if (button.disabled || sourceForm.dataset.busy) return;
+    sourceForm.dataset.busy = "true";
+    const payload = new FormData(sourceForm);
     button.disabled = true;
+    button.textContent = "正在读取文件和版本信息…";
     try {
-      await api(tenantAPI("/releases"), {method:"POST", body:new FormData(form)});
+      preview = await api(tenantAPI("/preview"), {method:"POST",body:payload});
+      if (!sourceForm.isConnected) return;
+      if (previous) {
+        preview.choices = preview.choices.filter((c) => c.manifest.name === previous.manifest.name);
+        if (!preview.choices.length) throw new Error("未找到同名插件，请确认插件标识和分支。");
+      }
+      fields.folder.innerHTML = preview.choices.map(({folder,manifest}) =>
+        `<option value="${escape(folder)}" ${folder === prior?.folder ? "selected" : ""}>${escape(folder || "根目录")} · ${escape(manifest.name)} (${escape(manifest.type)})</option>`).join("");
+      $("revision").textContent = preview.origin.commit ? "已固定提交 " + preview.origin.commit.slice(0,12) : "已读取 ZIP";
+      fill();
+      sourceForm.hidden = true;
+      form.hidden = false;
+    } finally {
+      delete sourceForm.dataset.busy;
+      button.disabled = false;
+      button.textContent = "读取插件";
+    }
+  });
+  form.onsubmit = task(async () => {
+    const button = $("submitVersion");
+    button.disabled = true;
+    const manifest = {...current().manifest, version:fields.version.value.trim(),
+                      title:fields.title.value.trim(), description:fields.description.value.trim()};
+    const payload = new FormData();
+    payload.set("preview_token", preview.token);
+    payload.set("folder", fields.folder.value);
+    payload.set("manifest", JSON.stringify(manifest));
+    if (admin) payload.set("publish_now", "true");
+    try {
+      const result = await api(tenantAPI("/releases"), {method:"POST", body:payload});
       $("sheet").close();
       await show("releases");
-      notify("版本已送审");
+      notify(result.status === "published" ? manifest.title + " v" + manifest.version + " 已发布" : "版本已送审");
     } finally {
       button.disabled = false;
     }
   });
 }
-
 async function releases(revision) {
   const items = await api(tenantAPI("/reviews"));
   if (revision !== routeVersion) return;
@@ -319,8 +513,12 @@ async function releases(revision) {
       · v${escape(descriptor.manifest.version)} · ${escape(submitter)}
       ${review_note ? "<br>" + escape(review_note) : ""}</span>
       <span class="tag">${({pending:"待审核", published:"已发布", rejected:"已驳回", withdrawn:"已下架", revoked:"已撤销"})[status]}</span>
+      ${submitter === user.username ? `<button data-update="${index}">更新版本</button>` : ""}
       <button data-review="${index}">查看</button></div>`).join("") || "<p>暂无版本</p>"}</section>`;
-  if ($("publish")) $("publish").onclick = task(publish);
+  if ($("publish")) $("publish").onclick = task(() => publish());
+  for (const button of $("page").querySelectorAll("[data-update]")) {
+    button.onclick = task(() => publish(items[button.dataset.update].descriptor));
+  }
   for (const button of $("page").querySelectorAll("[data-review]")) {
     button.onclick = () => review(items[button.dataset.review]);
   }
@@ -329,11 +527,12 @@ async function releases(revision) {
 function review(item) {
   const data = item.descriptor, meta = data.manifest;
   const path = "/releases/" + safe(meta.name) + "/" + safe(meta.version);
-  const canReview = item.submitter !== user.username && ["admin","reviewer"].includes(selectedTenant.role) && item.status === "pending";
+  const canReview = selectedTenant.role === "admin" && item.status === "pending";
   const canRemove = selectedTenant.role === "admin" && item.status === "published";
   const actions = canReview ? {publish:"批准发布", reject:"驳回"} : canRemove ? {withdraw:"下架", revoke:"撤销"} : {};
   dialog("审查版本", `<h3>${escape(meta.title)} · v${escape(meta.version)}</h3>
     <p>${escape(meta.description)}</p><p class="source">制品摘要 ${escape(data.sha256)}</p>
+    <p class="source">来源 · ${data.source.kind === "zip" ? "ZIP" : escape(data.source.name) + " · " + escape(data.source.commit)} ${escape(data.source.folder)}</p>
     <p>清单声明 ${escape(JSON.stringify(meta.permissions || {}))}</p>
     <a href="/api${tenantAPI(path + "/review-artifact")}">下载待审归档</a>
     <details class="section"><summary>查看制品文件清单（${data.files.length}）</summary>

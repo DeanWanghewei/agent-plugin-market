@@ -6,21 +6,40 @@
 
 支持 macOS 和 Linux，需要 Node.js 18+、Python 3.11+、venv 和 pip。首次运行时会从 PyPI 安装客户端依赖，后续命令复用独立环境。可设置 `AGPM_PYTHON` 指定 Python 解释器。
 
-从 [GitHub Releases](https://github.com/DeanWanghewei/agent-plugin-market/releases/tag/v0.1.0) 下载客户端包，在下载目录执行以下命令。把市场地址和签名公钥替换为管理员提供的值。
+从团队市场的「客户端」入口下载客户端包，在下载目录执行以下命令。把市场地址和签名公钥替换为管理员提供的值。
 
 ```sh
-npm install -g ./agent-plugin-market-0.1.0.tgz
+npm install -g ./agent-plugin-market-0.2.0.tgz
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
 agpm doctor
 agpm login
 ```
 
-已配置 GitHub SSH 访问的成员也可以直接安装指定版本。
+也可以通过 GitHub 安装主分支版本。
 
 ```sh
-npm install -g 'git+ssh://git@github.com/DeanWanghewei/agent-plugin-market.git#v0.1.0'
+npm install -g 'git+https://github.com/DeanWanghewei/agent-plugin-market.git#main'
 ```
+
+部署源码时，将匹配的客户端安装包放在 `agpm/web/` 静态目录。部署后的在线文档位于 `/guide.html`。
+
+## 多市场与在线文档
+
+登录前后均可从「文档」打开在线文档中心，路径为市场地址加 `/guide.html`。使用「授权 CLI」核对当前终端的登录码。以下命令按市场独立保存登录会话和公钥，使用 `--market` 临时切换。已设置 AGPM_ORIGIN 时，取消该变量后才使用默认市场。
+
+```sh
+agpm market add work https://market.example.org --tenant default
+agpm market add lab https://lab.example.org --tenant data
+agpm market list
+agpm market use work
+agpm login --market work
+agpm whoami --market work
+agpm search SQL --market work
+agpm list --all
+```
+
+
 
 ## 启动本地试点
 
@@ -36,7 +55,7 @@ export AGPM_DATA=.var
 python -m uvicorn agpm.server:app --host 127.0.0.1 --port 8000
 ```
 
-打开 [市场](http://127.0.0.1:8000)，分别用两个账号登录一次。用 alice 创建 `data` 租户，填写自己为首位管理员，将 reviewer 添加为审核者。alice 上传 ZIP 并提交审核，reviewer 在「版本管理」下载检查并批准。已发布条目会出现在市场。
+打开 [市场](http://127.0.0.1:8000)，分别用两个账号登录一次。用 alice 创建 `data` 租户，填写自己为首位管理员，将 reviewer 添加为发布者。alice 可直接发布，也可由 reviewer 送审、alice 在「版本管理」检查并批准。已发布条目会出现在市场。
 
 ZIP 根目录应包含 `SKILL.md`。其 frontmatter 中的 name 对应插件清单的 name。
 
@@ -103,7 +122,13 @@ agpm push data/glossary@1.1.0 --manifest plugin.json --bundle glossary-1.1.0.zip
 - 部署时关闭本机试用账号，通过 HTTPS 反向代理访问。配置 `AGPM_SUPER_ADMINS` 为逗号分隔的本地账号标识。先让首位管理员登录，再创建租户。用 `uvicorn agpm.server:app --no-access-log` 启动，反向代理同样关闭 OAuth 回调的查询参数日志。
 - 单机部署用一个应用进程和持久化 `AGPM_DATA`。数据库含私有制品、账号会话和签名私钥，备份与访问控制应覆盖整个数据目录。
 
+## 图形化发布与维护
+
+登录页和市场首页都可打开[发布与维护指南](agpm/web/guide.html)。在市场点击「发布插件」，选择 Git / GitHub、上传 ZIP 或登记源，读取后选插件目录。Skill 从 SKILL.md 自动填写，MCP 从 plugin.json 读取。租户管理员可直接发布，其他发布者和 CLI 提交由管理员审核。更新时从版本管理复用来源，调整版本号后重新提交。
+
 ## 配置 Git 导入源
+
+- 公开仓库使用 HTTPS 地址，默认支持 github.com 和 gitlab.com。可用 `AGPM_GIT_HOSTS` 增加受信任的 Git 主机，逗号分隔，按需包含端口。仅登记由运维控制的地址。服务端需安装 Git，使用浅拉取并固定提交，导入超时 120 秒。
 
 - 用管理员维护的只读镜像同步 GitHub 或 Gitea，或者登记服务器已有仓库。示例 `AGPM_SOURCES='{"data-skills":{"tenant":"data","repo":"/srv/agpm/data-skills.git","ref":"refs/heads/main","path":"skills/glossary"}}'`。导入时把 ref 固定到 commit，归档选定目录。发布者通过浏览器提交制品清单。服务器上的 ZIP 可从管理机器上传。
 

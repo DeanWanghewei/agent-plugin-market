@@ -8,6 +8,8 @@ from urllib.parse import urlencode
 
 import httpx
 
+from .network import tailnet_origin
+
 
 class CredentialsRejected(Exception):
     pass
@@ -125,8 +127,8 @@ def providers(origin):
         passwords["sso"] = CompanySSO(host)
     dev = json.loads(os.getenv("AGPM_DEV_USERS", "{}"))
     if dev:
-        if host or origin not in ("http://127.0.0.1:8000", "http://localhost:8000"):
-            raise RuntimeError("Development accounts only support the local origin")
+        if host or (origin not in ("http://127.0.0.1:8000", "http://localhost:8000") and not tailnet_origin(origin)):
+            raise RuntimeError("Local accounts require localhost or an explicitly configured tailnet origin")
         if not isinstance(dev, dict) or any(not valid_legacy_name(k) or not isinstance(v, str) or not v for k, v in dev.items()):
             raise RuntimeError("Invalid development accounts")
         passwords["local"] = LocalAccounts(dev)

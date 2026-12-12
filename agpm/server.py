@@ -1,5 +1,6 @@
 """Single-node market API and same-origin web application."""
 import base64
+import io
 from collections import defaultdict, deque
 from contextlib import closing
 from contextlib import contextmanager
@@ -20,7 +21,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
 from .auth import CredentialsRejected, ProviderUnavailable, providers
 
-from .package import MAX_ARCHIVE, SLUG, canonical, digest, inspect_bundle
+from .imports import candidates, remote_snapshot, select_folder
+from .package import archive, MAX_ARCHIVE, SLUG, canonical, digest, inspect_bundle
 
 ROOT = Path(os.getenv("AGPM_DATA", ".var")).resolve()
 ROOT.mkdir(mode=0o700, exist_ok=True, parents=True)
@@ -80,6 +82,9 @@ with database() as db:
           FOREIGN KEY (tenant,name) REFERENCES plugin_owners(tenant,name));
         CREATE INDEX IF NOT EXISTS comment_plugin ON comments(tenant,name,id);
         CREATE INDEX IF NOT EXISTS events_popularity ON events(tenant,stage,at,name,user);
+        CREATE TABLE IF NOT EXISTS previews (
+          tenant TEXT, user TEXT, token TEXT, origin TEXT, content BLOB, expires REAL,
+          PRIMARY KEY (tenant,user));
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value BLOB);
     """)
 
@@ -391,6 +396,22 @@ def device_token(body: dict):
         return {"status": "approved", "token": issue(db, row["user"], kind)}
 
 
+@app.get("/api/examples/issue-summary.zip")
+def sample_skill():
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as bundle:
+        bundle.writestr("SKILL.md", """---
+name: issue-summary
+description: 将工单记录整理为便于跟进的问题摘要。
+---
+
+按现象、影响、下一步三个小标题整理用户给出的工单。
+缺失的信息请标注“待确认”，保留原文中的时间与编号。
+""")
+    return Response(data.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=issue-summary.zip"})
+
+
 @app.get("/api/signing-key")
 def public_key():
     return {"ed25519": signing_key.public_key().public_bytes_raw().hex()}
@@ -441,7 +462,50 @@ def authorize_submission(db, request, tenant, name, device):
     return user
 
 
-def submit(tenant, request, manifest, bundle, source, device):
+@app.post("/api/t/{tenant}/preview")
+def preview(tenant: str, request: Request, repository: str = Form(""), ref: str = Form(""),
+            source: str = Form(""), bundle: UploadFile | None = File(None)):
+    with database() as db:
+        user = actor(db, request, web=True)
+        membership = role(db, tenant, user)
+        if membership not in ("admin", "publisher") and not db.execute(
+            "SELECT 1 FROM plugin_owners WHERE tenant=? AND owner=?", (tenant, user)
+        ).fetchone():
+            raise HTTPException(403, "需要发布权限")
+    rate(request, ("preview", user), 12)
+    if sum(map(bool, (repository, source, bundle))) != 1:
+        raise HTTPException(422, "请选择一种插件来源")
+    try:
+        if repository:
+            data, origin = remote_snapshot(repository, ref)
+        elif source:
+            data, origin = source_archive(tenant, source)
+        else:
+            data, origin = bundle.file.read(MAX_ARCHIVE + 1), {"kind": "zip"}
+        choices = candidates(archive(data))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (zipfile.BadZipFile, RuntimeError, OSError, subprocess.SubprocessError):
+        raise HTTPException(422, "读取失败。检查 ZIP 或仓库地址、分支、网络和访问权限。私有仓库可使用登记源。") from None
+    token = secrets.token_urlsafe(24)
+    with database(write=True) as db:
+        role(db, tenant, user)
+        db.execute("DELETE FROM previews WHERE expires<=?", (time.time(),))
+        db.execute("INSERT OR REPLACE INTO previews VALUES (?,?,?,?,?,?)",
+                   (tenant, user, token, json.dumps(origin), data, time.time() + 900))
+        versions = {}
+        for row in db.execute("SELECT name,version FROM releases WHERE tenant=? AND submitter=?", (tenant, user)):
+            key = version_key(row["version"])
+            versions[row["name"]] = max(versions.get(row["name"], key), key)
+        for choice in choices:
+            current = versions.get(str(choice["manifest"].get("name", "")))
+            if current:
+                major, minor, patch = current
+                choice["suggestion"] = f"{major}.{minor}.{patch+1}"
+    return {"token": token, "origin": origin, "choices": choices}
+
+
+def submit(tenant, request, manifest, bundle, source, device, preview_token="", folder="", publish_now=False):
     if len(manifest) > 65536:
         raise HTTPException(422, "清单过大")
     try:
@@ -454,7 +518,16 @@ def submit(tenant, request, manifest, bundle, source, device):
     with database() as db:
         authorize_submission(db, request, tenant, name, device)
     try:
-        if source:
+        if preview_token:
+            with database() as db:
+                user = actor(db, request, web=True)
+                pending = db.execute("SELECT * FROM previews WHERE tenant=? AND user=? AND token=? AND expires>?",
+                                     (tenant, user, preview_token, time.time())).fetchone()
+            if not pending:
+                raise HTTPException(409, "预览已过期或被另一次导入替换，请重新读取")
+            content = select_folder(pending["content"], folder)
+            origin = dict(json.loads(pending["origin"]), folder=folder)
+        elif source:
             content, origin = source_archive(tenant, source)
         elif bundle:
             content, origin = bundle.file.read(MAX_ARCHIVE + 1), {"kind": "zip"}
@@ -464,12 +537,18 @@ def submit(tenant, request, manifest, bundle, source, device):
         descriptor = {"manifest": metadata, "tenant": tenant, "sha256": digest(content), "source": origin,
                       "files": sorted(files)}
         payload = canonical(descriptor)
-    except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError,
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError,
             zipfile.BadZipFile, NotImplementedError, RuntimeError):
         raise HTTPException(422, "导入失败。请检查来源、归档结构和插件清单") from None
     version = metadata["version"]
     with database(write=True) as db:
         user = authorize_submission(db, request, tenant, name, device)
+        if publish_now:
+            role(db, tenant, user, ("admin",))
+        status = "published" if publish_now else "pending"
+        signature = base64.b64encode(signing_key.sign(payload)).decode() if publish_now else ""
         existing = db.execute(
             "SELECT manifest,version,signature FROM releases WHERE tenant=? AND name=?", (tenant, name)
         ).fetchall()
@@ -480,17 +559,21 @@ def submit(tenant, request, manifest, bundle, source, device):
         try:
             db.execute("INSERT OR IGNORE INTO plugin_owners VALUES (?,?,?)", (tenant, name, user))
             db.execute("INSERT INTO releases VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                       (tenant, name, version, manifest, payload.decode(), "", content, user, "pending", "", time.time()))
+                       (tenant, name, version, manifest, payload.decode(), signature, content, user, status, "管理员确认发布" if publish_now else "", time.time()))
         except sqlite3.IntegrityError:
             raise HTTPException(409, "版本已存在，请使用新的版本号") from None
+        if preview_token:
+            db.execute("DELETE FROM previews WHERE tenant=? AND user=? AND token=?", (tenant, user, preview_token))
         log(db, tenant, user, "push" if device else "submit", name + "@" + version)
-    return {"name": name, "version": version, "status": "pending"}
+        if publish_now:
+            log(db, tenant, user, "publish", name + "@" + version)
+    return {"name": name, "version": version, "status": status}
 
 
 @app.post("/api/t/{tenant}/releases")
 def upload(tenant: str, request: Request, manifest: str = Form(...), bundle: UploadFile | None = File(None),
-           source: str = Form("")):
-    return submit(tenant, request, manifest, bundle, source, device=False)
+           source: str = Form(""), preview_token: str = Form(""), folder: str = Form(""), publish_now: bool = Form(False)):
+    return submit(tenant, request, manifest, bundle, source, False, preview_token, folder, publish_now)
 
 
 @app.post("/api/t/{tenant}/push")
@@ -530,10 +613,10 @@ def review(tenant: str, name: str, version: str, request: Request, body: dict):
     expected, status = transitions[decision]
     with database(write=True) as db:
         user = actor(db, request, web=True)
-        role(db, tenant, user, ("admin",) if decision in ("withdraw", "revoke") else ("admin", "reviewer"))
+        role(db, tenant, user, ("admin",))
         item = release(db, tenant, name, version)
-        if item["status"] != expected or (decision in ("publish", "reject") and item["submitter"] == user):
-            raise HTTPException(409, "状态已改变，或提交人不能审核自己的版本")
+        if item["status"] != expected:
+            raise HTTPException(409, "版本状态已改变，请刷新列表")
         if field(body, "sha256") != json.loads(item["descriptor"])["sha256"]:
             raise HTTPException(409, "待审摘要已改变")
         signature = item["signature"]

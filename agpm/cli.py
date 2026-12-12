@@ -27,11 +27,13 @@ import zipfile
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from .network import tailnet_origin
 from .package import MAX_ARCHIVE, SLUG, VERSION, digest, inspect_bundle
 
 STATE = Path(os.getenv("AGPM_STATE_DIR", Path.home() / ".local/state/agpm")).resolve()
 SERVER = os.getenv("AGPM_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
 AGENTS = ("zcode", "codex")
+PROFILE = {}
 
 
 class ClientError(Exception):
@@ -43,7 +45,13 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def use_tailnet():
+    return tailnet_origin(SERVER, PROFILE.get("tailnet"))
+
+
 def secure_origin():
+    if use_tailnet():
+        return
     url = urlsplit(SERVER)
     if (url.username or url.password or url.query or url.fragment or url.path
             or not url.hostname
@@ -55,7 +63,7 @@ def api(path, body=None, authenticated=True, binary=False, content_type="applica
     secure_origin()
     headers = {}
     if authenticated:
-        session = read_json(STATE / "session.json", {})
+        session = session_for(SERVER)
         if session.get("origin") != SERVER:
             raise ClientError("请先运行 agpm login")
         headers["Authorization"] = "Bearer " + session["token"]
@@ -65,7 +73,12 @@ def api(path, body=None, authenticated=True, binary=False, content_type="applica
             body = json.dumps(body).encode()
     request = Request(SERVER + "/api" + path, body, headers)
     try:
-        with build_opener(NoRedirect()).open(request, timeout=20) as response:
+        if use_tailnet():
+            from urllib.request import ProxyHandler
+            opener = build_opener(ProxyHandler({}), NoRedirect())
+        else:
+            opener = build_opener(NoRedirect())
+        with opener.open(request, timeout=20) as response:
             data = response.read(MAX_ARCHIVE + 1 if binary else 2 * 1024 * 1024)
             return data if binary else json.loads(data)
     except HTTPError as exc:
@@ -110,6 +123,101 @@ def lock():
         yield
 
 
+def session_path(origin):
+    return STATE / "sessions" / (digest(origin.encode()) + ".json")
+
+
+def session_for(origin):
+    saved = read_json(session_path(origin), None)
+    if saved is not None:
+        return saved
+    old = read_json(STATE / "session.json", {})
+    return old if old.get("origin") == origin else {}
+
+
+def forget_legacy(origin):
+    old = STATE / "session.json"
+    if read_json(old, {}).get("origin") == origin:
+        old.unlink(missing_ok=True)
+
+
+def registry():
+    return read_json(STATE / "markets.json", {"default": None, "markets": {}})
+
+
+def select_market(name=None):
+    global PROFILE, SERVER
+    config = registry()
+    items = config["markets"]
+    selector = name or os.getenv("AGPM_MARKET")
+    if selector is None:
+        selector = os.getenv("AGPM_ORIGIN") or config["default"]
+    PROFILE = {}
+    if selector in items:
+        PROFILE = items[selector]
+    elif selector:
+        origin = selector.rstrip("/")
+        PROFILE = next((item for item in items.values() if item["origin"] == origin), {})
+        if not PROFILE and (name or os.getenv("AGPM_MARKET")):
+            raise ClientError("市场未注册，请先运行 agpm market add")
+    SERVER = PROFILE.get("origin") or os.getenv("AGPM_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
+    secure_origin()
+
+
+def market_command(args):
+    global SERVER, PROFILE
+    with lock():
+        config = registry()
+        items = config["markets"]
+        if args.operation == "list":
+            for name, item in items.items():
+                active = "*" if config["default"] == name else " "
+                state = "有会话" if session_for(item["origin"]) else "未登录"
+                print(f"{active} {name}  {item['origin']}  {item.get('tenant') or '-'}  {state}")
+            if not items:
+                print("尚未注册市场。使用 agpm market add --help 查看用法。")
+            return
+        name = args.name
+        if args.operation == "add":
+            SERVER = args.url.rstrip("/")
+            if not SLUG.fullmatch(name) or args.tenant and not SLUG.fullmatch(args.tenant):
+                raise ClientError("市场别名和租户仅支持小写字母、数字与连字符")
+            if name in items or any(item["origin"] == SERVER for item in items.values()):
+                raise ClientError("别名或地址已注册，请查看 agpm market list")
+            PROFILE = {"origin": SERVER, "tenant": args.tenant, "tailnet": args.tailnet}
+            secure_origin()
+            if args.tailnet and not use_tailnet():
+                raise ClientError("--tailnet 仅适用于 Tailscale 内网 HTTP 地址")
+            if args.key:
+                key = args.key
+            else:
+                key = api("/signing-key", authenticated=False)["ed25519"]
+                print(f"市场 {SERVER} 的签名公钥：{key}")
+                if not confirm("请与管理员核对。确认信任该公钥？"):
+                    raise ClientError("注册已取消，也可以用 --key 指定可信公钥")
+            if len(key) != 64 or len(bytes.fromhex(key)) != 32:
+                raise ClientError("请提供 64 位十六进制 Ed25519 公钥")
+            PROFILE["key"] = key
+            items[name] = PROFILE
+            if not config["default"]:
+                config["default"] = name
+        elif name not in items:
+            raise ClientError("找不到该市场")
+        elif args.operation == "use":
+            config["default"] = name
+        elif args.operation == "remove":
+            origin = items[name]["origin"]
+            if any(item["origin"] == origin for item in read_json(index_file(), {}).values()):
+                raise ClientError("仍有本机安装，请先按市场卸载插件")
+            session_path(origin).unlink(missing_ok=True)
+            forget_legacy(origin)
+            del items[name]
+            if config["default"] == name:
+                config["default"] = next(iter(items), None)
+        save_json(STATE / "markets.json", config)
+        print("默认市场 · " + (config["default"] or "未设置"))
+
+
 def login(publish=False):
     info = api("/device/start", {"name": socket.gethostname()[:100], "publish": publish}, authenticated=False)
     url = SERVER + "/#device"
@@ -123,7 +231,8 @@ def login(publish=False):
         reply = api("/device/token", {"device_code": info["device_code"]}, authenticated=False)
         if reply["status"] == "approved":
             with lock():
-                save_json(STATE / "session.json", {"origin": SERVER, "token": reply["token"]})
+                save_json(session_path(SERVER), {"origin": SERVER, "token": reply["token"]})
+                forget_legacy(SERVER)
             print("已登录市场")
             return
         if reply["status"] == "slow_down":
@@ -178,7 +287,7 @@ def resolve(tenant, name, version):
             raise ClientError("未找到可安装的版本")
     result = api(release_path(tenant, name, version))
     try:
-        key = bytes.fromhex(os.environ["AGPM_SIGNING_KEY"])
+        key = bytes.fromhex(PROFILE["key"] if PROFILE else os.environ["AGPM_SIGNING_KEY"])
         payload = result["descriptor"].encode()
         Ed25519PublicKey.from_public_bytes(key).verify(base64.b64decode(result["signature"], validate=True), payload)
         data = json.loads(payload)
@@ -355,7 +464,7 @@ def install(args):
     paths = {agent: location(agent, meta["type"], args.scope, name) for agent in targets}
     for agent, path in paths.items():
         validate_path(path)
-        print(f"{agent} · {path}")
+        print(f"{SERVER} · {agent} · {path}")
     if meta["type"] == "skill" and "codex" in targets:
         print("ZCode 或 Gemini CLI 也可能发现 .agents/skills 中的 Skill")
     print(f"{meta['title']} · {args.tenant}/{name}@{version} · {json.dumps(meta.get('permissions', {}), ensure_ascii=False)}")
@@ -573,23 +682,38 @@ def push(args):
 
 def main():
     parser = argparse.ArgumentParser(prog="agpm")
+    selector = argparse.ArgumentParser(add_help=False)
+    selector.add_argument("--market", default=argparse.SUPPRESS, help="使用已注册的市场别名或地址")
+    parser.add_argument("--market", help="使用已注册的市场别名或地址")
+    parser.add_argument("--version", action="version", version="agpm 0.2.0")
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("login").add_argument("--publish", action="store_true", help="请求本人插件的版本提交权限")
-    upload = commands.add_parser("push", help="提交本人插件的新版本以供审核")
+    markets = commands.add_parser("market").add_subparsers(dest="operation", required=True)
+    markets.add_parser("list")
+    for operation in ("use", "remove"):
+        markets.add_parser(operation).add_argument("name")
+    add = markets.add_parser("add")
+    add.add_argument("name")
+    add.add_argument("url")
+    add.add_argument("--tenant")
+    add.add_argument("--key", help="可信 Ed25519 公钥")
+    add.add_argument("--tailnet", action="store_true", help="允许该 Tailscale 内网地址使用 HTTP")
+    commands.add_parser("login", parents=[selector]).add_argument("--publish", action="store_true", help="请求本人插件的版本提交权限")
+    upload = commands.add_parser("push", parents=[selector], help="提交本人插件的新版本以供审核")
     upload.add_argument("plugin", metavar="tenant/name[@version]")
     upload.add_argument("--manifest", required=True, metavar="plugin.json")
     upload.add_argument("--bundle", required=True, metavar="plugin.zip")
-    for command in ("logout", "doctor", "list"):
-        commands.add_parser(command)
+    for command in ("logout", "doctor", "whoami"):
+        commands.add_parser(command, parents=[selector])
+    commands.add_parser("list", parents=[selector]).add_argument("--all", action="store_true")
     launcher = commands.add_parser("run")
     launcher.add_argument("binding")
-    search = commands.add_parser("search")
+    search = commands.add_parser("search", parents=[selector])
     search.add_argument("query", nargs="?", default="")
-    search.add_argument("--tenant", required=True)
+    search.add_argument("--tenant")
     for command in ("install", "update", "verify", "uninstall", "configure", "rollback"):
-        sub = commands.add_parser(command)
+        sub = commands.add_parser(command, parents=[selector])
         sub.add_argument("plugin")
-        sub.add_argument("--tenant", required=True)
+        sub.add_argument("--tenant")
         sub.add_argument("--agent")
         sub.add_argument("--scope", choices=("user", "project"), default="user" if command in ("install", "update") else None)
         sub.add_argument("--yes", action="store_true")
@@ -597,22 +721,42 @@ def main():
             sub.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     try:
+        if args.action == "market":
+            market_command(args)
+            return 0
+        if args.action == "run":
+            run(args.binding)
+            return 0
+        select_market(args.market)
+        if hasattr(args, "tenant") and not args.tenant:
+            args.tenant = PROFILE.get("tenant") or getattr(args, "plugin", "").partition("/")[0]
+            if not args.tenant:
+                raise ClientError("请指定 --tenant 或为该市场设置默认租户")
         if args.action == "login":
             login(args.publish)
         elif args.action == "push":
             push(args)
         elif args.action == "logout":
-            api("/logout", {})
-            (STATE / "session.json").unlink(missing_ok=True)
+            with lock():
+                try:
+                    api("/logout", {})
+                finally:
+                    session_path(SERVER).unlink(missing_ok=True)
+                    forget_legacy(SERVER)
+        elif args.action == "whoami":
+            user = api("/me")
+            print(SERVER, user["username"])
+            for tenant in user["tenants"]:
+                print(tenant["id"], tenant["label"], tenant["role"])
         elif args.action == "doctor":
             print("市场 · " + SERVER)
             for agent in AGENTS:
                 print(agent + (" · 已发现" if detect(agent) else " · 未发现"))
-        elif args.action == "run":
-            run(args.binding)
         elif args.action == "list":
             for entry in read_json(index_file(), {}).values():
-                print(f"{entry['tenant']}/{entry['name']}@{entry['version']} · {entry['agent']} · {entry['scope']} · {entry['path']}")
+                if not args.all and entry["origin"] != SERVER:
+                    continue
+                print(f"{entry['origin']} · {entry['tenant']}/{entry['name']}@{entry['version']} · {entry['agent']} · {entry['scope']} · {entry['path']}")
         elif args.action == "search":
             from urllib.parse import quote
             if not SLUG.fullmatch(args.tenant):

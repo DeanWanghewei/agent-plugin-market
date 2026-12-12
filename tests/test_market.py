@@ -52,6 +52,30 @@ class MarketFlow(unittest.TestCase):
                 self.assertEqual(bob.put(root + "/members", json={"username": "alice", "role": "publisher"}).status_code, 200)
                 self.assertEqual(eve.get(root + "/plugins").status_code, 404)
 
+                sample = bob.get("/api/examples/issue-summary.zip").content
+                preview = bob.post(root + "/preview", files={"bundle": ("sample.zip", sample)}).json()
+                choice = preview["choices"][0]
+                self.assertEqual(choice["manifest"]["name"], "issue-summary")
+                payload = {"manifest": json.dumps(choice["manifest"]), "preview_token": preview["token"],
+                           "publish_now": "true"}
+                self.assertEqual(alice.post(root + "/releases", data=payload).status_code, 409)
+                self.assertEqual(bob.post(root + "/releases", data=payload).json()["status"], "published")
+                self.assertEqual(bob.post(root + "/releases", data=payload).status_code, 409)
+                path = root + "/releases/issue-summary/1.0.0"
+                sha = json.loads(bob.get(path).json()["descriptor"])["sha256"]
+                self.assertEqual(bob.post(path + "/review", json={"decision":"withdraw", "note":"test",
+                                                                  "sha256":sha}).status_code, 200)
+                remote = root + "/preview"
+                self.assertEqual(bob.post(remote, data={"repository":"https://localhost/repo/example"}).status_code, 422)
+                preview = alice.post(remote, files={"bundle": ("sample.zip", sample)}).json()
+                metadata = dict(preview["choices"][0]["manifest"], name="another")
+                self.assertEqual(alice.post(root + "/releases", files={"bundle": ("skill.zip", sample)},
+                                            data={"manifest": json.dumps(metadata), "publish_now": "true"}).status_code, 422)
+                preview = alice.post(remote, data={"source":"mirror"}).json()
+                self.assertEqual(alice.post(root + "/releases",
+                    data={"manifest":json.dumps(preview["choices"][0]["manifest"]), "preview_token":preview["token"],
+                          "publish_now":"true"}).status_code, 404)
+
                 device = TestClient(app, base_url=ORIGIN)
                 auth = device.post("/api/device/start", json={"name": "test terminal"}).json()
                 self.assertEqual(bob.post("/api/device/approve", json={"code": auth["user_code"], "action": "approve"}).status_code, 200)
@@ -86,7 +110,7 @@ class MarketFlow(unittest.TestCase):
                     "source": "mirror", "manifest": json.dumps({**base, "version": "0.9.0"}),
                 })
                 self.assertEqual(imported.status_code, 200, imported.text)
-                imported_source = bob.get(root + "/reviews").json()[0]["descriptor"]["source"]
+                imported_source = next(row["descriptor"]["source"] for row in bob.get(root + "/reviews").json() if row["descriptor"]["manifest"]["name"] == "glossary")
                 self.assertEqual(imported_source["kind"], "git")
                 self.assertEqual(len(imported_source["commit"]), 40)
                 skill = "---\nname: glossary\ndescription: Team glossary\n---\n"

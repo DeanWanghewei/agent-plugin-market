@@ -1,0 +1,90 @@
+"""Read a release snapshot without checking out or running repository contents."""
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+from urllib.parse import urlsplit
+import zipfile
+
+from .package import archive, MAX_ARCHIVE
+
+
+def remote_snapshot(url, ref):
+    parsed = urlsplit(url.strip().removesuffix("/"))
+    hosts = {"github.com", "gitlab.com"}
+    hosts.update(h.strip() for h in os.getenv("AGPM_GIT_HOSTS", "").split(",") if h.strip())
+    if (parsed.scheme != "https" or parsed.netloc not in hosts or parsed.query or parsed.fragment
+            or not re.fullmatch(r"(/[A-Za-z0-9_-][A-Za-z0-9._-]*){2,8}", parsed.path)):
+        raise ValueError("请使用受支持的 HTTPS 仓库根地址，私有仓库请选择登记源")
+    repository = parsed.path.removesuffix(".git")
+    branch = ref.strip() or "HEAD"
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._/-]{0,180}", branch) or ".." in branch:
+        raise ValueError("请填写有效的分支、标签或提交号")
+    remote = f"https://{parsed.netloc}{repository}.git"
+    with tempfile.TemporaryDirectory() as directory:
+        env = {"HOME": directory, "PATH": os.defpath, "GIT_TERMINAL_PROMPT": "0",
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "https", "GIT_LFS_SKIP_SMUDGE": "1"}
+
+        def git(*args):
+            # Limit each pack and archive file, including on servers without cgroups.
+            command = ["/bin/sh", "-c", 'ulimit -f 131072; exec "$@"', "snapshot", "git",
+                       "-c", "http.followRedirects=false", "-c", "http.version=HTTP/1.1",
+                       "-c", "fetch.unpackLimit=1", *args]
+            return subprocess.run(command, cwd=directory, env=env, check=True, timeout=120,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+
+        git("init", "--bare", "--quiet")
+        git("fetch", "--quiet", "--no-tags", "--depth=1", remote, branch)
+        commit = git("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
+        git("archive", "--format=zip", "--output=snapshot.zip", commit)
+        with (Path(directory) / "snapshot.zip").open("rb") as stream:
+            data = stream.read(MAX_ARCHIVE + 1)
+    return data, {"kind": "remote", "name": remote, "commit": commit, "ref": ref.strip()}
+
+
+def candidates(files):
+    folders = sorted({key.rpartition("/")[0] for key in files
+                      if key.rsplit("/", 1)[-1] in ("SKILL.md", "plugin.json")})
+    if not folders:
+        raise ValueError("未发现 SKILL.md 或 plugin.json，请检查仓库分支或 ZIP 文件")
+    choices = []
+    for folder in folders:
+        prefix = folder + "/" if folder else ""
+        manifest = files.get(prefix + "plugin.json")
+        meta = None
+        if manifest and len(manifest) <= 65536:
+            try:
+                meta = json.loads(manifest)
+            except ValueError:
+                pass
+        if not isinstance(meta, dict) or meta.get("type") not in ("skill", "mcp"):
+            skill = files.get(prefix + "SKILL.md")
+            if not skill:
+                continue
+            header = skill[:16384].decode(errors="replace").split("---", 2)
+            values = dict(re.findall(r"^(name|description):[ \t]*(.*)$", header[1] if len(header) == 3 else "", re.M))
+            name = values.get("name", "").strip().strip("\"'")
+            description = values.get("description", "").strip().strip("\"'")
+            meta = {"schemaVersion": 1, "type": "skill", "name": name, "title": name,
+                    "description": description if description not in ("|", ">") else "", "version": "1.0.0"}
+        choices.append({"folder": folder, "manifest": meta,
+                        "files": [key[len(prefix):] for key in files if key.startswith(prefix)]})
+    if not choices:
+        raise ValueError("请检查 plugin.json 的 JSON 格式及 type（skill 或 mcp）")
+    return choices
+
+
+def select_folder(data, folder):
+    files = archive(data)
+    prefix = folder + "/" if folder else ""
+    if prefix + "SKILL.md" not in files and prefix + "plugin.json" not in files:
+        raise ValueError("插件目录无效")
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for path, content in files.items():
+            if path.startswith(prefix):
+                bundle.writestr(path[len(prefix):], content)
+    return output.getvalue()
