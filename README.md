@@ -9,7 +9,7 @@
 从团队市场的「客户端」入口下载客户端包，在下载目录执行以下命令。把市场地址和签名公钥替换为管理员提供的值。
 
 ```sh
-npm install -g ./agent-plugin-market-0.2.0.tgz
+npm install -g ./agent-plugin-market-0.2.1.tgz
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
 agpm doctor

@@ -28,7 +28,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .network import tailnet_origin
-from .package import MAX_ARCHIVE, SLUG, VERSION, digest, inspect_bundle
+from .package import archive, MAX_ARCHIVE, SLUG, VERSION, digest, inspect_bundle
 
 STATE = Path(os.getenv("AGPM_STATE_DIR", Path.home() / ".local/state/agpm")).resolve()
 SERVER = os.getenv("AGPM_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
@@ -53,7 +53,12 @@ def secure_origin():
     if use_tailnet():
         return
     url = urlsplit(SERVER)
-    if (url.username or url.password or url.query or url.fragment or url.path
+    try:
+        port = url.port
+    except ValueError:
+        raise ClientError("市场端口无效") from None
+    if (url.username is not None or port == 0 or url.netloc.endswith(":")
+            or any(c.isspace() for c in SERVER) or any(c in SERVER for c in "?#\\") or url.path
             or not url.hostname
             or (url.scheme != "https" and not (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1")))):
         raise ClientError("市场地址须使用 HTTPS，本机测试可用 HTTP")
@@ -339,7 +344,8 @@ def config_write(path, agent, key, old, new):
 
 
 def files_match(path, files):
-    if not path.is_dir() or path.is_symlink():
+    validate_path(path)
+    if not path.is_dir():
         return False
     for entry in path.rglob("*"):
         if entry.is_symlink():
@@ -407,7 +413,7 @@ def input_values(meta, binding):
             choices = [option["value"] for option in field.get("choices", [])]
             default = field.get("default", "")
             value = input(f"{label} " + ("/".join(choices) + " " if choices else "") + f"[{default}] ").strip() or default
-            if (field.get("required") and not value) or (choices and value not in choices):
+            if (field.get("required") and not value) or (choices and value and value not in choices):
                 raise ClientError(f"请输入有效的 {label}")
             values[field["id"]] = value
     if secrets_by_id:
@@ -445,7 +451,7 @@ def report(tenant, name, version, agent, stage, reason="", event_id=None):
     try:
         api(f"/t/{tenant}/events", {"id": event_id or uuid.uuid4().hex, "name": name, "version": version,
                                     "agent": agent, "stage": stage, "reason": reason})
-    except ClientError as exc:
+    except (ClientError, OSError, ValueError) as exc:
         print(f"统计未上报 · {exc}", file=sys.stderr)
 
 
@@ -526,8 +532,7 @@ def prepare_run(entry):
     payload = Path(entry["bundle"]).read_bytes()
     if digest(payload) != entry["digest"]:
         raise ClientError("本地 MCP 制品摘要已改变")
-    with zipfile.ZipFile(Path(entry["bundle"])) as bundle:
-        expected = {file.filename: digest(bundle.read(file)) for file in bundle.infolist() if not file.is_dir()}
+    expected = {name: digest(data) for name, data in archive(payload).items()}
     if not files_match(runtime, expected):
         raise ClientError("本地 MCP 文件已改变")
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TMPDIR") if key in os.environ}
@@ -590,12 +595,13 @@ def verify_local(handle, entry, handshake):
 
 
 def existing(index, args):
-    name, _ = coordinates(args.plugin, args.tenant)
+    name, version = coordinates(args.plugin, args.tenant)
     return [(handle, entry) for handle, entry in index.items() if
             entry["origin"] == SERVER and entry["name"] == name and entry["tenant"] == args.tenant
+            and (not version or entry["version"] == version)
             and (not args.agent or args.agent == entry["agent"])
             and (not args.scope or args.scope == entry["scope"])
-            and (entry["scope"] != "project" or Path(entry["path"]).is_relative_to(Path.cwd()))]
+            and (entry["scope"] != "project" or Path(entry["path"]) == location(entry["agent"], entry["kind"], "project", name))]
 
 
 def maintain(args):
@@ -685,7 +691,7 @@ def main():
     selector = argparse.ArgumentParser(add_help=False)
     selector.add_argument("--market", default=argparse.SUPPRESS, help="使用已注册的市场别名或地址")
     parser.add_argument("--market", help="使用已注册的市场别名或地址")
-    parser.add_argument("--version", action="version", version="agpm 0.2.0")
+    parser.add_argument("--version", action="version", version="agpm 0.2.1")
     commands = parser.add_subparsers(dest="action", required=True)
     markets = commands.add_parser("market").add_subparsers(dest="operation", required=True)
     markets.add_parser("list")
@@ -729,7 +735,7 @@ def main():
             return 0
         select_market(args.market)
         if hasattr(args, "tenant") and not args.tenant:
-            args.tenant = PROFILE.get("tenant") or getattr(args, "plugin", "").partition("/")[0]
+            args.tenant = getattr(args, "plugin", "").partition("/")[0] or PROFILE.get("tenant")
             if not args.tenant:
                 raise ClientError("请指定 --tenant 或为该市场设置默认租户")
         if args.action == "login":

@@ -23,6 +23,9 @@ class MarketSelection(unittest.TestCase):
             command("market", "add", "one", first, "--tenant", "team", "--key", "ab"*32)
             command("market", "add", "two", second, "--key", "cd"*32)
             self.assertIn(first, command("doctor"))
+            with patch.object(cli, "install") as install:
+                command("install", "another/demo")
+                self.assertEqual(install.call_args.args[0].tenant, "another")
             self.assertEqual(cli.session_for(first)["token"], "original")
             self.assertFalse(cli.session_for(second))
             command("market", "use", "two")

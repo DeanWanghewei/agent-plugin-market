@@ -9,7 +9,7 @@ import tempfile
 from urllib.parse import urlsplit
 import zipfile
 
-from .package import archive, MAX_ARCHIVE
+from .package import archive, canonical, MAX_ARCHIVE, validate_inputs
 
 
 def remote_snapshot(url, ref):
@@ -58,8 +58,9 @@ def candidates(files):
         if manifest and len(manifest) <= 65536:
             try:
                 meta = json.loads(manifest)
-            except ValueError:
-                pass
+                canonical(meta)
+            except (ValueError, RecursionError):
+                meta = None
         if not isinstance(meta, dict) or meta.get("type") not in ("skill", "mcp"):
             skill = files.get(prefix + "SKILL.md")
             if not skill:
@@ -70,6 +71,7 @@ def candidates(files):
             description = values.get("description", "").strip().strip("\"'")
             meta = {"schemaVersion": 1, "type": "skill", "name": name, "title": name,
                     "description": description if description not in ("|", ">") else "", "version": "1.0.0"}
+        validate_inputs(meta)
         choices.append({"folder": folder, "manifest": meta,
                         "files": [key[len(prefix):] for key in files if key.startswith(prefix)]})
     if not choices:

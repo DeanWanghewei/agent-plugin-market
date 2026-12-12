@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body class="guide">
-<div class="top"><header class="wide spread"><a class="brand" href="/">Agent Hub</a><div class="row"><select class="theme-picker" aria-label="主题"></select><a href="/">返回市场 →</a></div></header></div>
+<div class="top"><header class="wide spread"><a class="brand" href="/">Agent Hub</a><div class="row"><details class="menu theme-picker"></details><a href="/">返回市场 →</a></div></header></div>
 <main class="wide handbook">
 <aside><b>文档中心</b>
 <a href="#install">安装客户端</a>
@@ -25,8 +25,8 @@
 <div class="paper">
 <h1>Agent Hub 文档中心</h1>
 <section id="install"><h2>安装客户端</h2>
-<p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。下载<a href="/agent-plugin-market-0.2.0.tgz" download>客户端安装包</a>，在下载目录执行以下命令。首次运行会自动安装 Python 依赖。</p>
-<pre>npm install -g ./agent-plugin-market-0.2.0.tgz
+<p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。下载<a href="/agent-plugin-market-0.2.1.tgz" download>客户端安装包</a>，在下载目录执行以下命令。首次运行会自动安装 Python 依赖。</p>
+<pre>npm install -g ./agent-plugin-market-0.2.1.tgz
 agpm --version
 agpm doctor</pre></section>
 <section id="markets"><h2>多市场管理</h2>
@@ -42,7 +42,7 @@ agpm list --all</pre>
 <p>第一项自动成为默认市场。单次命令用 <code>--market</code> 指定别名或已注册地址，优先于 AGPM_MARKET、AGPM_ORIGIN 和默认选择。旧版设置过 AGPM_ORIGIN 的用户可先执行 <code>unset AGPM_ORIGIN</code>。Tailscale 的 HTTP 地址需显式加 <code>--tailnet</code>。</p>
 <p>移除前先卸载这个市场的插件，再依次运行 <code>agpm logout --market lab</code> 和 <code>agpm market remove lab</code>。同名插件如果写入同一 Agent 目录会提示冲突，可换项目范围或先卸载旧来源。</p></section>
 <section id="device"><h2>设备授权与登录</h2>
-<p>设备授权用于让命令行客户端以你的市场账号访问插件。仅浏览网页无需授权。执行 <code>agpm login --market work</code>，浏览器打开登录页后输入终端里的 8 位设备码，核对设备名和申请权限，点击确认。设备码 5 分钟有效，授权会话有效期为 8 小时。</p>
+<p>设备授权用于让命令行客户端以你的市场账号访问插件。仅浏览网页无需授权。执行 <code>agpm login --market work</code>，登录后输入终端里的 8 位设备码（也可以点击右上角头像 → 授权 CLI），核对设备名和申请权限，点击确认。设备码 5 分钟有效，授权会话有效期为 8 小时。</p>
 <p>普通授权可搜索、下载和上报安装结果。插件所有者使用 <code>agpm login --market work --publish</code> 申请额外的提交权限。每个市场单独登录和退出。只确认自己发起的登录。</p></section>
 <section id="use"><h2>查找与安装插件</h2>
 <p>在市场页切换 Skill 或 MCP，打开详情后复制安装命令。以下命令使用示例市场和插件，替换为实际名称。需要变量时按客户端提示操作。</p>
@@ -56,7 +56,7 @@ agpm verify default/issue-summary --market work --agent codex --scope project</p
 <p>想先走一遍流程？下载一个只包含 SKILL.md 的示例。它会指导 Agent 用“现象、影响、下一步”整理问题。</p>
 <a class="download" href="/api/examples/issue-summary.zip" download>下载示例 Skill · ZIP ↓</a>
 <ol>
-<li>登录市场，确认右上角的团队，点击<b>发布插件 → 上传 ZIP</b>。选择刚下载的文件，点击<b>读取插件</b>。</li>
+<li>登录市场，点击右上角头像确认团队，点击<b>发布插件 → 上传 ZIP</b>。选择刚下载的文件，点击<b>读取插件</b>。</li>
 <li>查看插件目录，确认标识为 <code>issue-summary</code>。将显示名称改为“问题摘要”，版本保留 <code>1.0.0</code>。展开文件清单，应只有 SKILL.md。</li>
 <li>租户管理员点击<b>校验并发布</b>，团队成员随即可见。发布者点击<b>校验并送审</b>，等待租户管理员在<b>版本管理 → 查看</b>里批准。</li>
 <li>回到市场搜索“问题摘要”。进入详情，选择目标 Agent 和当前项目，复制安装命令并在项目目录执行。首次使用先从市场的<b>客户端</b>入口安装 agpm 并登录。</li>

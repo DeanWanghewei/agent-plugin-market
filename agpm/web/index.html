@@ -9,12 +9,14 @@
   <script src="/market.js" defer></script>
 </head>
 <body>
-  <select class="theme-picker login-theme" aria-label="主题"></select>
+  <details class="menu theme-picker login-theme"></details>
   <div class="top"><header class="wide">
     <div class="brand">Agent Hub</div>
     <nav id="nav" aria-label="主导航"></nav>
-    <div class="tools" id="tools"></div>
-    <select class="theme-picker" aria-label="主题"></select>
+    <div class="tools">
+      <details class="menu theme-picker"></details>
+      <div id="tools"></div>
+    </div>
   </header></div>
   <main class="wide">
     <div id="notice" role="status" hidden></div>

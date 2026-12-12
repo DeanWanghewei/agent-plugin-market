@@ -513,7 +513,7 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
         name = metadata["name"]
         if not SLUG.fullmatch(name) or len(name) > 64:
             raise ValueError
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         raise HTTPException(422, "请检查清单名称") from None
     with database() as db:
         authorize_submission(db, request, tenant, name, device)
@@ -653,7 +653,7 @@ def plugins(tenant: str, request: Request, q: str = "", kind: str = "", order: s
             if row["name"] in seen:
                 continue
             seen.add(row["name"])
-            if (not kind or meta["type"] == kind) and q.casefold() in " ".join(
+            if (not kind or meta["type"] == kind) and q.strip().casefold() in " ".join(
                 meta[k] for k in ("name", "title", "description")
             ).casefold():
                 info.update(installs30d=installs.get(row["name"], 0), comments=comments.get(row["name"], 0),
