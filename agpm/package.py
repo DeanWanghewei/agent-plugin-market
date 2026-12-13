@@ -10,6 +10,48 @@ from pathlib import PurePosixPath
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 MAX_ARCHIVE = 32 * 1024 * 1024
+COMPOSITES = ("agent", "workflow", "team")
+DOCUMENTS = {kind: kind.upper() + ".md" for kind in ("role", "prompt", "rule", *COMPOSITES)}
+RESOURCE_TYPES = ("skill", "mcp", *DOCUMENTS)
+
+
+def document_text(files, kind):
+    filename = DOCUMENTS[kind]
+    data = files.get(filename, b"")
+    if not data or len(data) > 256 * 1024:
+        raise ValueError(f"根目录需要非空的 {filename}，最大 256 KiB")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError(f"{filename} 必须使用 UTF-8 编码") from None
+    if not text.strip() or "\x00" in text:
+        raise ValueError(f"{filename} 需要有效的文本内容")
+    return text
+
+
+def document_bundle(manifest, text):
+    """Export only the reviewed text and the final metadata."""
+    filename = DOCUMENTS[manifest["type"]]
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("plugin.json", canonical(manifest))
+        bundle.writestr(filename, text.encode())
+    return data.getvalue()
+
+
+def validate_references(manifest):
+    references = manifest.get("references", [])
+    if not isinstance(references, list) or len(references) > 50:
+        raise ValueError("references 必须为数组，最多引用 50 个资源")
+    if references and manifest["type"] not in COMPOSITES:
+        raise ValueError("只有智能体、工作流和智能体团队可引用资源")
+    seen = {manifest["name"]}
+    for ref in references:
+        name, _, version = ref.partition("@") if isinstance(ref, str) else ("", "", "")
+        if (not SLUG.fullmatch(name) or len(name) > 64 or name in seen
+                or not VERSION.fullmatch(version) or len(version) > 48):
+            raise ValueError("引用格式为 name@1.2.3，不能重复或引用自身")
+        seen.add(name)
 
 
 def digest(data):
@@ -18,6 +60,40 @@ def digest(data):
 
 def canonical(data):
     return json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
+
+
+def executables(data, prefix=""):
+    modes = set()
+    with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+        for item in bundle.infolist():
+            if item.is_dir():
+                continue
+            if item.create_system == 3 and item.external_attr >> 16 & stat.S_IXUSR:
+                modes.add(item.filename)
+            elif item.filename.startswith((prefix + "scripts/", prefix + "bin/")):
+                with bundle.open(item) as stream:
+                    if stream.read(2) == b"#!":
+                        modes.add(item.filename)
+    return modes
+
+
+def skill_header(data):
+    try:
+        front = data.decode("utf-8-sig").split("---", 2)
+    except UnicodeDecodeError:
+        raise ValueError("SKILL.md 必须使用 UTF-8 编码") from None
+    if len(front) != 3 or front[0].strip():
+        raise ValueError("SKILL.md 缺少 frontmatter")
+    fields = re.findall(r"^(name|description):[ \t]*([^\r\n]*)", front[1], re.M)
+    values = {key: value.strip().strip("\"'") for key, value in fields}
+    if len(fields) != 2 or not values.get("description") or not values.get("name"):
+        raise ValueError("SKILL.md 需要唯一且非空的 name 和 description")
+    return values
+
+
+def validate_name(name):
+    if not isinstance(name, str) or not SLUG.fullmatch(name) or len(name) > 64:
+        raise ValueError("插件名称须为小写字母、数字和连字符，最长 64 字符，例如 my-skill")
 
 
 def archive(data):
@@ -55,6 +131,8 @@ def validate_inputs(manifest):
     inputs = manifest.get("inputs", [])
     if not isinstance(inputs, list):
         raise ValueError("inputs 必须是数组")
+    if manifest.get("type") == "skill" and inputs:
+        raise ValueError("Skill 不支持运行时 inputs")
     fields = {}
     for field in inputs:
         if not isinstance(field, dict):
@@ -86,21 +164,15 @@ def inspect_bundle(data, manifest):
     files = archive(data)
     if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 1:
         raise ValueError("清单 schemaVersion 必须为 1")
-    if (not SLUG.fullmatch(manifest["name"]) or len(manifest["name"]) > 64
-            or not VERSION.fullmatch(manifest["version"]) or len(manifest["version"]) > 48):
+    validate_name(manifest.get("name"))
+    if not VERSION.fullmatch(manifest["version"]) or len(manifest["version"]) > 48:
         raise ValueError("名称需使用小写字母、数字和连字符，版本格式为 1.2.3")
     for key in ("title", "description"):
         if not isinstance(manifest[key], str) or not 1 <= len(manifest[key].strip()) <= 1000:
             raise ValueError(f"请填写 {key}")
     fields = validate_inputs(manifest)
     if manifest["type"] == "skill":
-        skill = files.get("SKILL.md", b"").decode()
-        front = skill.split("---", 2)
-        if len(front) != 3 or front[0].strip() or not all(
-            re.search(rf"(?m)^{key}:\s*\S", front[1]) for key in ("name", "description")
-        ):
-            raise ValueError("根目录 SKILL.md 需要 name 和 description")
-        name = re.search(r"(?m)^name:\s*([^\r\n]+)", front[1])[1].strip().strip("\"'")
+        name = skill_header(files.get("SKILL.md", b""))["name"]
         if name != manifest["name"]:
             raise ValueError("SKILL.md 的 name 必须与清单名称一致")
     elif manifest["type"] == "mcp":
@@ -115,6 +187,11 @@ def inspect_bundle(data, manifest):
             if (not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or name.startswith(("LD_", "DYLD_", "PYTHON"))
                     or name in ("PATH", "HOME", "AGPM_TOKEN") or ref["input"] not in fields):
                 raise ValueError("变量名或输入引用无效")
+    elif manifest["type"] in DOCUMENTS:
+        if fields or "mcp" in manifest:
+            raise ValueError("文档资源不支持运行时输入或 MCP 配置")
+        validate_references(manifest)
+        document_text(files, manifest["type"])
     else:
-        raise ValueError("插件类型必须为 skill 或 mcp")
+        raise ValueError("资源类型必须为 " + "、".join(RESOURCE_TYPES))
     return files

@@ -1,6 +1,35 @@
 # Agent Hub
 
-团队内部的 Skill 与 MCP 市场。当前版本可单机运行，包含 Web 市场、公司 SSO 适配、租户及成员管理、ZIP 与登记 Git 源提交、所有者 CLI 推送、人工审批、签名分发、热门排序、评论和安装看板，以及面向 Codex 和 ZCode 的 `agpm` 客户端。
+团队内部的 Agent 资源市场，支持 Skill、MCP、角色、提示词、规则、智能体、工作流和智能体团队。当前版本可单机运行，包含 Web 市场、公司 SSO 适配、租户及成员管理、ZIP 与登记 Git 源提交、所有者 CLI 推送、人工审批、签名分发、热门排序、评论和安装看板，以及面向 Codex 和 ZCode 的 `agpm` 客户端。
+
+## 分享和使用资源
+
+在「资源市场 → 发布资源 → 在线编辑」选择类型，填写标识、版本、标题和说明。可以直接粘贴正文、插入示例或从本地文本文件填入。详情页的分享链接固定到具体版本，仅该团队有权限的成员可打开。正文可直接复制、导出 Markdown 或下载带清单的 ZIP。使用 `agpm export data/demo-role@1.0.0` 可将校验过签名和摘要的正文输出到标准输出。只有 Skill 和 MCP 使用 `agpm install` 安装。
+
+| 资源 | 清单 type | 正文文件 | 在市场中使用 |
+| --- | --- | --- | --- |
+| 角色 | role | ROLE.md | 复制角色设定和沟通方式 |
+| 提示词 | prompt | PROMPT.md | 填写 `{{读者}}` 等参数后复制或导出 |
+| 规则 | rule | RULE.md | 查看和导出团队约定 |
+| 智能体 | agent | AGENT.md | 组合角色、技能和工具 |
+| 工作流 | workflow | WORKFLOW.md | 分享步骤、输入输出和引用资源 |
+| 智能体团队 | team | TEAM.md | 说明成员分工、交接和验收方式 |
+
+这六类资源也支持 Git 或 ZIP 导入。把 UTF-8 正文（最大 256 KiB）和 `plugin.json` 放在同一目录，市场仅分发这两个文件。以智能体为例，若当前团队已发布 `reviewer@1.0.0`，可以使用下列清单，另写 `AGENT.md` 描述职责。
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "review-assistant",
+  "version": "1.0.0",
+  "type": "agent",
+  "title": "代码审查助手",
+  "description": "按团队审查规范给出修改建议",
+  "references": ["reviewer@1.0.0"]
+}
+```
+
+智能体、工作流和智能体团队可选填 `references`，最多引用 50 个本团队已发布的资源，每个标识只能选择一个版本。平台在提交和批准时检查引用。ZIP 保存引用清单，引用的内容需单独获取。平台不执行工作流或自动部署智能体。
 
 ## 通过 npm 安装客户端
 
@@ -9,20 +38,20 @@
 从团队市场的「客户端」入口下载客户端包，在下载目录执行以下命令。把市场地址和签名公钥替换为管理员提供的值。
 
 ```sh
-npm install -g ./agent-plugin-market-0.2.1.tgz
+client="$HOME/.local/share/agent-hub/client"
+mkdir -p "$client"
+cp ./agent-plugin-market-0.2.4.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.4.tgz"
+export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
 agpm doctor
 agpm login
 ```
 
-也可以通过 GitHub 安装主分支版本。
+保留安装目录和包。新终端需重新执行上面的 `export PATH`，也可将该行加入 `~/.zshrc` 或 `~/.bashrc`。首次运行可通过 `PIP_INDEX_URL` 指定可信镜像。离线环境请预备当前系统和 Python 版本所需的全部依赖包，设置 `PIP_NO_INDEX=1` 和 `PIP_FIND_LINKS` 指向依赖目录。
 
-```sh
-npm install -g 'git+https://github.com/DeanWanghewei/agent-plugin-market.git#main'
-```
-
-部署源码时，将匹配的客户端安装包放在 `agpm/web/` 静态目录。部署后的在线文档位于 `/guide.html`。
+Wheel 内置同版本客户端。源码部署优先使用 `agpm/web/` 或 `dist/` 内的同版本包，缺失时按 package.json 的文件清单自动打包，重启后刷新。可用 `AGPM_CLIENT_TARBALL` 指定同版本文件。服务端可通过 `AGPM_PIP_INDEX_URL` 向用户公开无凭据的 HTTPS 镜像地址，请勿在路径中包含令牌。部署后的在线文档位于 `/guide.html`。
 
 ## 多市场与在线文档
 
@@ -87,6 +116,14 @@ python -m zipfile -c /tmp/agpm-glossary.zip /tmp/agpm-glossary/SKILL.md
 
 ## 安装与验证
 
+在 Skill 或 MCP 详情中点击「复制 Agent 安装提示语」，粘贴到正在使用的 Codex 或 ZCode 对话里。默认给当前 Agent 安装，范围为「个人全局」。仅限项目使用时，复制前选「当前项目」，在目标项目里发起对话。提示语会固定市场、租户和版本，指导 Agent 预演安装、扫描插件中的绝对路径和失效引用、核实本机位置并验证修复。也可展开「手动安装」，指定目标 Agent 或留到终端里选择，再复制命令。
+
+无需手动全局安装。Agent 可在用户目录准备客户端，MCP 启动时会继续使用它。安装提示语需要 agpm 0.2.4 或更高版本。规则、智能体、工作流和智能体团队详情支持「复制 Agent 接入提示语」，包含正文及直接引用的指定版本。已下架或撤销的引用会阻止生成接入提示语。
+
+- **Skill** 优先使用本地配置。必须改动现有文件时，在原目录修复并审阅全部差异，执行 `agpm adapt data/glossary` 登记本机摘要，再执行 `agpm verify data/glossary`。适配后的验证只确认本机内容符合已登记状态，原始签名不覆盖本机修改。更新或回退前先自行保留差异，再用 `agpm adapt data/glossary --reset` 恢复原件。更新后重新适配。旧版创建的 `-local` 副本不受管理，迁移后请单独检查和清理。
+- **MCP** 使用 `agpm install data/catalog --agent codex --dry-run` 核对输入定义。安装、更新和配置支持重复传入非敏感的 `--set folder=/tmp` 等参数。非交互安装可用 `--yes` 接受默认值。缺必填值或含秘密字段时需补足参数或使用交互终端。已安装的 MCP 使用 `agpm configure data/catalog --set folder=/tmp --yes` 可保留密钥，只更新非敏感配置。不传 `--set` 时交互重配。通过 `agpm inspect data/catalog` 查看入口、权限和脱敏变量。确认信任后再验证，随后重载 Agent。
+- **npm 客户端** Python 升级后先执行 `agpm doctor` 刷新稳定启动入口。旧版安装的 MCP 可用 `agpm configure data/catalog` 重新填写变量并更新启动路径。注册市场时由用户在终端核对公钥，登录时在浏览器确认设备码。
+
 在另一终端激活虚拟环境。下面从本机测试实例取得公钥。真实部署时，由管理员通过可信渠道提供公钥，客户端将其固定为 `AGPM_SIGNING_KEY`。
 
 ```sh
@@ -120,11 +157,13 @@ agpm push data/glossary@1.1.0 --manifest plugin.json --bundle glossary-1.1.0.zip
 - Linux DO Connect 通过 `AGPM_LINUXDO_CLIENT_ID` 和 `AGPM_LINUXDO_CLIENT_SECRET` 启用。在 [Linux DO Connect](https://wiki.linux.do/Community/LinuxDoConnect) 注册回调 `https://<市场域名>/api/auth/linuxdo/callback`，并设置同一 HTTPS `AGPM_ORIGIN`。可与公司 SSO 并用。管理员以 Linux DO 的稳定账号标识 `linuxdo:<id>` 添加成员，市场顶部会显示该标识。
 - 各登录适配器返回 `Identity(provider, subject, handle, label)`。`provider + subject` 在 `identities` 表中映射到本地用户，显示名仅用于展示。适配器实现账号密码校验，或 OAuth 跳转和回调校验，再注册到 [agpm/auth.py](agpm/auth.py)。会话、市场权限和 CLI 设备授权由市场统一管理，同名账号不会自动合并。
 - 部署时关闭本机试用账号，通过 HTTPS 反向代理访问。配置 `AGPM_SUPER_ADMINS` 为逗号分隔的本地账号标识。先让首位管理员登录，再创建租户。用 `uvicorn agpm.server:app --no-access-log` 启动，反向代理同样关闭 OAuth 回调的查询参数日志。
-- 单机部署用一个应用进程和持久化 `AGPM_DATA`。数据库含私有制品、账号会话和签名私钥，备份与访问控制应覆盖整个数据目录。
+- 单机部署用一个应用进程和持久化 `AGPM_DATA`。数据库含私有制品和账号会话。签名私钥默认保存在 `AGPM_DATA/signing.key`，以运行用户身份单独保管和备份。正式部署可通过 `AGPM_SIGNING_KEY_FILE` 指向当前用户独占的 32 字节 Ed25519 原始私钥文件，权限 0600 或 0400。首次升级自动迁移旧库密钥，公钥不变。历史备份和日志文件仍可能包含旧密钥，仍须保护。恢复数据库时一并恢复匹配的密钥。
+- 反代部署时，在 Uvicorn 用 `--proxy-headers --forwarded-allow-ips` 指定实际可信反代地址，并让代理覆盖客户端地址头。普通 JSON 请求上限 64 KiB，归档最大 32 MiB。每账号每分钟最多提交 30 次、上报 120 次，每租户最多保留 50 个待审版本。
+- 租户管理员可在「版本管理 → 查看」转让资源给本租户管理员或发布者。超管可在「平台租户」填写原因补充管理员。两种操作均记录审计。个人菜单可撤销已授权的 CLI 设备。
 
 ## 图形化发布与维护
 
-登录页和市场首页都可打开[发布与维护指南](agpm/web/guide.html)。在市场点击「发布插件」，选择 Git / GitHub、上传 ZIP 或登记源，读取后选插件目录。Skill 从 SKILL.md 自动填写，MCP 从 plugin.json 读取。租户管理员可直接发布，其他发布者和 CLI 提交由管理员审核。更新时从版本管理复用来源，调整版本号后重新提交。
+登录页和市场首页都可打开[发布与维护指南](agpm/web/guide.html)。在市场点击「发布资源」，选择 Git 仓库、上传 ZIP 或登记源，读取后选资源目录。Skill 从 SKILL.md 自动填写，MCP 从 plugin.json 读取。租户管理员可直接发布，其他发布者和 CLI 提交由管理员审核。更新时从版本管理复用来源，调整版本号后重新提交。
 
 ## 配置 Git 导入源
 
@@ -134,7 +173,7 @@ agpm push data/glossary@1.1.0 --manifest plugin.json --bundle glossary-1.1.0.zip
 
 ## 构建与测试
 
-已提供 [GitHub Actions 测试工作流](.github/workflows/ci.yml)，安装包可用 `python -m pip wheel --no-deps --wheel-dir dist .` 构建。使用 `npm pack --pack-destination .` 在仓库根目录构建客户端包。把实例数据库、私有制品、公司配置及 OAuth 密钥留在部署环境。
+已提供 [GitHub Actions 测试工作流](.github/workflows/ci.yml)，安装包可用 `python -m pip wheel --no-deps --wheel-dir dist .` 构建。使用 `mkdir -p dist && npm pack --pack-destination dist` 在 dist 目录构建客户端包。把实例数据库、私有制品、公司配置及 OAuth 密钥留在部署环境。
 
 ## 范围与验证
 

@@ -1,0 +1,129 @@
+"""Playwright smoke test for resource editing, sharing and reuse with mocked API data."""
+import json
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_smoke import fixture
+
+prompt = dict(name="summarize", version="1.0.0", title="总结", description="简短摘要", type="prompt")
+item = dict(manifest=prompt, source={"kind": "editor"}, tenant="one", owned=True, comments=0, sha256="abc")
+body = "给{{读者}}写摘要。{{读者}}需要建议。<script>alert(1)</script>"
+
+
+def market(route):
+    url = urlsplit(route.request.url)
+    if url.path.endswith("/plugins"):
+        kind = parse_qs(url.query).get("kind", ["prompt"])[0]
+        if kind in ("team", "workflow", "rule", "agent", "role"):
+            meta = dict(prompt, name=kind, type=kind, references=[] if kind in ("rule", "role") else ["sdk@2.0.0"])
+            return route.fulfill(json=[dict(item, manifest=meta)])
+        return route.fulfill(json=[item] if kind == "prompt" else [])
+    if url.path.endswith("/comments"):
+        return route.fulfill(json={"items": []})
+    if url.path.endswith("/document"):
+        status = "revoked" if "/workflow/" in url.path else "published"
+        return route.fulfill(json={"text": body, "suggestion": "1.3.4",
+                                   "references": [{"ref": "sdk@2.0.0", "type": "role" if "/agent/" in url.path else "mcp", "status": status}]})
+    if url.path.endswith("/releases/summarize/1.0.0"):
+        return route.fulfill(json={"descriptor": json.dumps(dict(item, owned=False, tenant="two")), "owned": True})
+    if url.path.endswith("/releases"):
+        return route.fulfill(json={"status": "published"})
+    return fixture(route)
+
+
+def check(page):
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", market)
+    page.goto("https://hub.test/")
+    expect(page.locator("#filter button")).to_have_count(9)
+    page.click('[data-kind="prompt"]')
+    page.click("[data-detail]")
+    expect(page.locator("#target")).to_have_count(0)
+    page.fill("#parameters textarea", "工程师")
+    expect(page.locator("#documentBody")).to_have_text(body.replace("{{读者}}", "工程师"))
+    page.click("#toggleComments")
+    page.click("#toggleComments")
+    expect(page.locator("#parameters textarea")).to_have_value("工程师")
+    page.click("#resourceMenu summary")
+    with page.expect_download() as download:
+        page.click("#saveDocument")
+    assert download.value.path().read_text() == body.replace("{{读者}}", "工程师")
+    page.click("#resourceMenu summary")
+    page.click("#newVersion")
+    expect(page.locator('[name="document"]')).to_have_value(body)
+    expect(page.locator('[name="version"]')).to_have_value("1.3.4")
+    page.click("#close")
+    page.click('[data-kind="team"]')
+    page.click("#publish")
+    page.click("#readSource")
+    expect(page.locator('[name="kind"]')).to_have_value("team")
+    page.fill('[name="slug"]', "team-demo")
+    page.fill('[name="title"]', "编辑组")
+    page.fill('[name="description"]', "团队写作")
+    page.click("#insertTemplate")
+    page.select_option("#pickRef", "summarize@1.0.0")
+    expect(page.locator("#selectedRefs")).to_contain_text("summarize@1.0.0")
+    assert page.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth")
+    with page.expect_request("**/releases") as request:
+        page.click("#submitVersion")
+    payload = request.value.post_data_buffer.decode()
+    assert '"references":["summarize@1.0.0"]' in payload and 'name="document"' in payload
+    expect(page.locator("#notice")).to_contain_text("已发布")
+    page.click('[data-route="market"]')
+    page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text } }")
+    for kind in ("team", "workflow", "rule", "agent", "role"):
+        page.click(f'[data-kind="{kind}"]')
+        expect(page.locator("article .tag")).to_have_class("tag " + kind)
+        page.click("[data-detail]")
+        box = page.locator("#sheet").bounding_box()
+        assert abs(box["x"] * 2 + box["width"] - page.viewport_size["width"]) < 2
+        if kind == "role":
+            page.click("#copyDocument")
+            assert page.evaluate("window.copied") == body
+            page.click("#close")
+            continue
+        expect(page.locator("#copyIntegration")).to_be_in_viewport()
+        assert page.locator("#drawer").evaluate("e => e.scrollWidth <= e.clientWidth")
+        if kind == "workflow":
+            expect(page.locator("#refStates")).to_contain_text("已撤销")
+            expect(page.locator("#copyIntegration")).to_be_disabled()
+        else:
+            page.click("#copyIntegration")
+            copied = page.evaluate("window.copied")
+            assert kind.upper() + ".md" in copied
+            if kind == "agent":
+                assert "agpm export one/sdk@2.0.0" in copied and "agpm whoami" in copied
+            if kind == "team":
+                assert "--agent AGENT --yes" in copied
+                assert "agpm install one/sdk@2.0.0" in copied and "明确回复同意" in copied
+                assert "默认安装到你当前所在的 Agent" in copied and "--agent codex 或 --agent zcode" in copied
+        page.click("#close")
+    page.goto("https://hub.test/?resource=two%2Fsummarize%401.0.0")
+    expect(page.locator("#documentBody")).to_have_text(body)
+    expect(page.locator("#newVersion")).to_be_hidden()
+    page.click("#resourceMenu summary")
+    expect(page.locator("#newVersion")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#newVersion")).to_be_hidden()
+    expect(page.locator("#sheet")).to_be_visible()
+    assert page.evaluate("sessionStorage.getItem('agpmTenant')") == "two"
+    width = page.viewport_size["width"]
+    assert page.locator("#sheet").bounding_box()["width"] >= min(900, width)
+    page.locator("#detailScroll").evaluate("e => e.scrollTop = e.scrollHeight")
+    expect(page.locator("#close")).to_be_in_viewport()
+    page.keyboard.press("Escape")
+    expect(page.locator("#sheet")).to_be_hidden()
+    assert not errors, errors
+
+
+if __name__ == "__main__":
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        for width in (320, 1280):
+            page = browser.new_page(viewport={"width": width, "height": 800})
+            page.set_default_timeout(4000)
+            check(page)
+            page.close()
+        browser.close()

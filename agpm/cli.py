@@ -27,6 +27,8 @@ import zipfile
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from . import __version__
+from .package import DOCUMENTS, document_text, executables, skill_header
 from .network import tailnet_origin
 from .package import archive, MAX_ARCHIVE, SLUG, VERSION, digest, inspect_bundle
 
@@ -163,7 +165,7 @@ def select_market(name=None):
     elif selector:
         origin = selector.rstrip("/")
         PROFILE = next((item for item in items.values() if item["origin"] == origin), {})
-        if not PROFILE and (name or os.getenv("AGPM_MARKET")):
+        if not PROFILE and (not origin or origin != os.getenv("AGPM_ORIGIN", "").rstrip("/")):
             raise ClientError("市场未注册，请先运行 agpm market add")
     SERVER = PROFILE.get("origin") or os.getenv("AGPM_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
     secure_origin()
@@ -196,6 +198,8 @@ def market_command(args):
             if args.key:
                 key = args.key
             else:
+                if not sys.stdin.isatty():
+                    raise ClientError("非交互注册市场须指定 --key")
                 key = api("/signing-key", authenticated=False)["ed25519"]
                 print(f"市场 {SERVER} 的签名公钥：{key}")
                 if not confirm("请与管理员核对。确认信任该公钥？"):
@@ -242,20 +246,26 @@ def login(publish=False):
             return
         if reply["status"] == "slow_down":
             interval += 5
+        if reply["status"] == "denied":
+            raise ClientError("设备授权已被拒绝")
         if reply["status"] == "expired":
             break
     raise ClientError("设备码已过期")
 
 
 def detect(agent):
-    home = Path.home()
-    return bool(shutil.which(agent) or (
-        (home / f".{agent}").exists() or agent == "zcode" and Path("/Applications/ZCode.app").exists()
-    ))
+    try:
+        home = Path.home()
+        return bool(shutil.which(agent) or (home / f".{agent}").exists()
+                    or agent == "zcode" and Path("/Applications/ZCode.app").exists())
+    except OSError:
+        return False
 
 
 def confirm(prompt):
-    return sys.stdin.isatty() and input(prompt + " [y/N] ").strip().lower() == "y"
+    if not sys.stdin.isatty():
+        raise ClientError("非交互模式请显式指定 --yes 确认操作")
+    return input(prompt + " [y/N] ").strip().lower() == "y"
 
 
 def select_targets(args):
@@ -268,13 +278,15 @@ def select_targets(args):
         raise ClientError("非交互模式须明确指定 --agent")
     print("本机候选 · " + ", ".join(available))
     choice = input("输入目标，多个用逗号分隔 [" + available[0] + "] ").strip()
-    return list(dict.fromkeys(choice.split(","))) if choice else available[:1]
+    return list(dict.fromkeys(item.strip() for item in choice.split(",") if item.strip())) or available[:1]
 
 
 def coordinates(value, tenant):
     owner, slash, rest = value.partition("/")
+    if not slash and tenant:
+        owner, rest = tenant, value
     name, at, version = rest.partition("@")
-    if (not slash or owner != tenant or not SLUG.fullmatch(owner) or not SLUG.fullmatch(name)
+    if (owner != tenant or not SLUG.fullmatch(owner) or not SLUG.fullmatch(name)
             or at and not VERSION.fullmatch(version)):
         raise ClientError("请使用当前租户的 owner/name[@version]")
     return name, version
@@ -286,10 +298,7 @@ def release_path(tenant, name, version):
 
 def resolve(tenant, name, version):
     if not version:
-        items = api(f"/t/{tenant}/plugins")
-        version = next((x["manifest"]["version"] for x in items if x["manifest"]["name"] == name), "")
-        if not version:
-            raise ClientError("未找到可安装的版本")
+        version = api(f"/t/{tenant}/plugins/{name}/latest")["version"]
     result = api(release_path(tenant, name, version))
     try:
         key = bytes.fromhex(PROFILE["key"] if PROFILE else os.environ["AGPM_SIGNING_KEY"])
@@ -343,15 +352,21 @@ def config_write(path, agent, key, old, new):
     atomic_write(path, serialize(doc).encode())
 
 
-def files_match(path, files):
+def file_hashes(path):
     validate_path(path)
     if not path.is_dir():
-        return False
+        return None
+    actual = {}
     for entry in path.rglob("*"):
-        if entry.is_symlink():
-            return False
-    actual = {str(entry.relative_to(path)): digest(entry.read_bytes()) for entry in path.rglob("*") if entry.is_file()}
-    return actual == files
+        if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+            raise ClientError(f"目录包含链接或特殊文件 · {entry}")
+        if entry.is_file():
+            actual[str(entry.relative_to(path))] = digest(entry.read_bytes())
+    return actual
+
+
+def files_match(path, files):
+    return file_hashes(path) == files
 
 
 def publish_files(files, destination, modes, old=None):
@@ -388,13 +403,67 @@ def keyring_backend():
     return Keyring()
 
 
-def input_values(meta, binding):
+def permission_message(exc):
+    path = f" · {exc.filename}" if exc.filename else ""
+    return f"访问权限不足{path}，请检查沙箱对状态目录 {STATE}、目标目录和市场网络的授权"
+
+
+def describe_inputs(meta):
+    for field in meta.get("inputs", []):
+        key = field["id"]
+        info = {k: field.get(k, default) for k, default in (
+            ("id", key), ("label", key), ("type", ""), ("required", False))}
+        if field["type"] == "secret":
+            info["提示"] = "仅限本机交互终端输入"
+        else:
+            info["default"] = field.get("default", "")
+            if "choices" in field:
+                info["choices"] = [choice["value"] for choice in field["choices"]]
+        print(json.dumps(info, ensure_ascii=False))
+
+
+def input_settings(meta, settings, *, preview=False, existing_env=None):
+    fields = {field["id"]: field for field in meta.get("inputs", [])}
+    values = {}
+    if existing_env:
+        for name, ref in meta["mcp"].get("env", {}).items():
+            value = existing_env.get(name)
+            if isinstance(value, str) and fields[ref["input"]]["type"] != "secret":
+                values[ref["input"]] = value
+    seen = set()
+    for setting in settings or []:
+        key, sep, value = setting.partition("=")
+        if not sep or key not in fields or key in seen:
+            raise ClientError("--set 需要已声明且不重复的输入项 KEY=VALUE")
+        if fields[key]["type"] == "secret":
+            raise ClientError("秘密字段不能通过命令行传入，请在本机交互终端输入")
+        seen.add(key)
+        values[key] = value
+    for key, field in fields.items():
+        if field["type"] == "secret":
+            if existing_env is None and not preview and not sys.stdin.isatty():
+                raise ClientError(f"{key} 为秘密字段，请在本机交互终端运行")
+            continue
+        if key not in values and (preview or sys.stdin.isatty()):
+            continue
+        value = values.setdefault(key, field.get("default", ""))
+        if field.get("required") and not value:
+            raise ClientError(f"缺少必填项 {key}，请用 --set {key}=VALUE 或在本机交互终端输入")
+        if value and field["type"] == "enum" and value not in [c["value"] for c in field["choices"]]:
+            raise ClientError(f"输入项 {key} 不在可选范围")
+    return values
+
+
+def input_values(meta, binding, saved=None, settings=None):
     values, secrets_by_id = {}, {}
     service = "agpm:" + binding
+    if settings is None:
+        settings = input_settings(meta, [])
     for field in meta.get("inputs", []):
         label = field.get("label", field["id"])
-        if not sys.stdin.isatty():
-            raise ClientError(f"需要在终端交互提供 {label}")
+        if field["id"] in settings:
+            values[field["id"]] = settings[field["id"]]
+            continue
         if field.get("help"):
             print(field["help"])
         if field["type"] == "secret":
@@ -420,6 +489,8 @@ def input_values(meta, binding):
         backend = keyring_backend()
         for key, value in secrets_by_id.items():
             backend.set_password(service, key, value)
+            if saved is not None:
+                saved.append(key)
     return {name: values[ref["input"]] for name, ref in meta["mcp"].get("env", {}).items() if ref["input"] in values}
 
 
@@ -438,7 +509,14 @@ def target_entry(old, meta, agent, destination, handle, bundle):
         executable = os.environ.get("AGPM_NPM_LAUNCHER") or shutil.which("agpm")
         if not executable:
             raise ClientError("请先从当前环境安装 agpm 命令并加入 PATH")
-        out["config"] = {"command": executable, "args": ["run", handle]}
+        if os.environ.get("AGPM_NPM_LAUNCHER"):
+            root = str(Path(__file__).resolve().parent.parent)
+            bootstrap = ("import os,sys; sys.path.insert(0, sys.argv.pop(1)); "
+                         "os.environ['AGPM_STATE_DIR']=sys.argv.pop(1); from agpm.cli import main; sys.exit(main())")
+            out["config"] = {"command": str(STATE / "python/current/bin/python"),
+                             "args": ["-I", "-c", bootstrap, root, str(STATE), "run", handle]}
+        else:
+            out["config"] = {"command": executable, "args": ["run", handle]}
         arch = {"aarch64": "arm64", "x86_64": "amd64"}.get(platform.machine(), platform.machine())
         tag = platform.system().lower() + "-" + arch
         out["entrypoint"] = meta["mcp"]["executables"].get(tag)
@@ -459,36 +537,118 @@ def index_file():
     return STATE / "installations.json"
 
 
-def install(args):
+def cleanup(index, *obsolete):
+    """Reclaim only unreferenced artifacts from the changed binding."""
+    live = [item for entry in index.values() for item in (entry, entry.get("previous", {}))]
+    for entry in obsolete:
+        scope = entry.get("secret_scope")
+        if scope and not any(item.get("secret_scope") == scope for item in live):
+            keys = entry.get("secret_keys", [v["secret"] for v in entry.get("env", {}).values()
+                                             if isinstance(v, dict) and "secret" in v])
+            for key in keys:
+                try:
+                    keyring_backend().delete_password("agpm:" + scope, key)
+                except Exception:
+                    print("请在系统密钥库检查旧凭据", file=sys.stderr)
+        sha = entry.get("digest")
+        if not sha or any(item.get("digest") == sha for item in live):
+            continue
+        if len(sha) != 64 or any(ch not in "0123456789abcdef" for ch in sha):
+            continue
+        for path in (STATE / "archives" / (sha + ".zip"), STATE / "runtime" / sha):
+            try:
+                validate_path(path)
+                if path.suffix == ".zip":
+                    path.unlink(missing_ok=True)
+                elif path.exists():
+                    shutil.rmtree(path)
+            except (OSError, ClientError):
+                print(f"无法清理缓存 · {path}", file=sys.stderr)
+
+
+def update(args):
+    name, _ = coordinates(args.plugin, args.tenant)
+    lookup = argparse.Namespace(**vars(args))
+    lookup.plugin = f"{args.tenant}/{name}"
+    items = existing(read_json(index_file(), {}), lookup)
+    if len(items) != 1:
+        raise ClientError("未找到唯一的已安装目标，请核对项目目录、--agent 和 --scope")
+    handle, old = items[0]
+    args.agent, args.scope = old["agent"], old["scope"]
+    install(args, (handle, old))
+
+
+def verified_bundle(tenant, descriptor):
+    meta = descriptor["manifest"]
+    data = api(release_path(tenant, meta["name"], meta["version"]) + "/artifact", binary=True)
+    if digest(data) != descriptor["sha256"]:
+        raise ClientError("制品摘要与签名描述不一致")
+    return data, inspect_bundle(data, meta)
+
+
+def export_document(args):
+    name, version = coordinates(args.plugin, args.tenant)
+    descriptor = resolve(args.tenant, name, version)
+    kind = descriptor["manifest"]["type"]
+    if kind not in DOCUMENTS:
+        raise ClientError("仅支持导出文档资源")
+    _, files = verified_bundle(args.tenant, descriptor)
+    print(document_text(files, kind), end="")
+
+
+def install(args, updating=None):
     name, version = coordinates(args.plugin, args.tenant)
     descriptor = resolve(args.tenant, name, version)
     meta = descriptor["manifest"]
+    if meta["type"] not in ("skill", "mcp"):
+        raise ClientError("此资源请在市场详情中复制或导出，安装仅支持 Skill 和 MCP")
     version = meta["version"]
     targets = select_targets(args)
     if not set(targets) <= set(AGENTS):
         raise ClientError("试点支持 zcode 和 codex")
     paths = {agent: location(agent, meta["type"], args.scope, name) for agent in targets}
+    installed = read_json(index_file(), {})
+    needs_inputs = False
     for agent, path in paths.items():
         validate_path(path)
+        old = installed.get(binding_id(args.tenant, name, agent, path))
+        if not old or old["version"] != version:
+            needs_inputs = True
+            if old and old.get("adapted_files"):
+                raise ClientError("已有本地适配，请先保留差异并用 agpm adapt --reset 恢复原件，升级后重新适配")
+        if updating:
+            handle, current = updating
+            if binding_id(args.tenant, name, agent, path) != handle:
+                raise ClientError("更新目标路径已改变")
+            if tuple(map(int, version.split("."))) < tuple(map(int, current["version"].split("."))):
+                print(f"注意：将从 {current['version']} 降级到 {version}")
         print(f"{SERVER} · {agent} · {path}")
     if meta["type"] == "skill" and "codex" in targets:
         print("ZCode 或 Gemini CLI 也可能发现 .agents/skills 中的 Skill")
     print(f"{meta['title']} · {args.tenant}/{name}@{version} · {json.dumps(meta.get('permissions', {}), ensure_ascii=False)}")
+    describe_inputs(meta)
+    settings = input_settings(meta, getattr(args, "settings", None), preview=args.dry_run or not needs_inputs)
+    if not needs_inputs and getattr(args, "settings", None) and not args.dry_run:
+        raise ClientError("已安装相同版本，请用 agpm configure --set 修改输入项")
     if args.dry_run or not args.yes and not confirm("确认安装以上目标？"):
         return
-    data = api(release_path(args.tenant, name, version) + "/artifact", binary=True)
-    if digest(data) != descriptor["sha256"]:
-        raise ClientError("制品摘要与签名描述不一致")
-    contents = inspect_bundle(data, meta)
+    data, contents = verified_bundle(args.tenant, descriptor)
     bundle = STATE / "archives" / (descriptor["sha256"] + ".zip")
     failed = False
     with lock():
-        atomic_write(bundle, data)
         index = read_json(index_file(), {})
+        if updating and index.get(updating[0]) != updating[1]:
+            raise ClientError("安装记录已改变，请重新执行更新")
+        for agent, path in paths.items():
+            handle = binding_id(args.tenant, name, agent, path)
+            if index.get(handle) != installed.get(handle):
+                raise ClientError("安装记录已改变，请重新执行安装")
+        atomic_write(bundle, data)
         for agent, destination in paths.items():
             event = uuid.uuid4().hex
             handle = binding_id(args.tenant, name, agent, destination)
             old = index.get(handle)
+            entry = {}
             try:
                 if old and old["version"] == version:
                     verify_local(handle, old, handshake=False)
@@ -498,7 +658,7 @@ def install(args):
                 entry.update(tenant=args.tenant, scope=args.scope, digest=descriptor["sha256"], event=event)
                 if meta["type"] == "skill":
                     entry["files"] = {key: digest(value) for key, value in contents.items()}
-                    publish_files(contents, destination, (), old and old.get("files"))
+                    publish_files(contents, destination, executables(data), old and old.get("files"))
                 else:
                     if agent == "zcode":
                         shared = (Path.home() if args.scope == "user" else Path.cwd()) / ".agents/mcp.json"
@@ -506,7 +666,11 @@ def install(args):
                         if shared.exists() and not entries:
                             raise ClientError("新增 ZCode 配置可能遮蔽共享 MCP 配置，请先整理 .agents/mcp.json")
                     entry["secret_scope"] = handle + "-" + uuid.uuid4().hex
-                    entry["env"] = input_values(meta, entry["secret_scope"])
+                    entry["secret_keys"] = []
+                    entry["inputs"] = meta.get("inputs", [])
+                    entry["permissions"] = meta.get("permissions", {})
+                    entry["source"] = descriptor.get("source", {})
+                    entry["env"] = input_values(meta, entry["secret_scope"], entry["secret_keys"], settings)
                     entry["runtime"] = str(STATE / "runtime" / descriptor["sha256"])
                     runtime = Path(entry["runtime"])
                     expected = {key: digest(value) for key, value in contents.items()}
@@ -515,15 +679,43 @@ def install(args):
                     config_write(destination, agent, name, old and old["config"], entry["config"])
                 index[handle] = entry
                 save_json(index_file(), index)
+                if old:
+                    cleanup(index, old.get("previous", {}))
                 print(f"{agent} · 已写入。请在 Agent 中确认信任后运行 agpm verify")
             except Exception as exc:
+                if entry.get("secret_scope") and index.get(handle) is not entry:
+                    cleanup(index, {k: entry[k] for k in ("secret_scope", "secret_keys") if k in entry})
                 failed = True
-                print(f"{agent} · {exc if isinstance(exc, ClientError) else '无法写入配置或保存凭据'}", file=sys.stderr)
+                reason = permission_message(exc) if isinstance(exc, PermissionError) else (
+                    exc if isinstance(exc, ClientError) else "无法写入配置或保存凭据")
+                print(f"{agent} · {reason}", file=sys.stderr)
                 report(args.tenant, name, version, agent, "failed", "configuration", event)
             else:
                 report(args.tenant, name, version, agent, "updated" if old else "installed", event_id=event)
     if failed:
         raise ClientError("有目标安装失败")
+
+
+def restore_runtime(entry, files):
+    path = Path(entry["runtime"])
+    expected = {key: digest(data) for key, data in files.items()}
+    if not path.exists():
+        publish_files(files, path, (entry["entrypoint"],))
+        return
+    validate_path(path)
+    # Only repair missing managed files. Refuse to replace user edits or links.
+    present = {}
+    for item in path.rglob("*"):
+        if item.is_symlink() or not (item.is_dir() or item.is_file()):
+            raise ClientError("运行目录包含非受管文件")
+        if item.is_file():
+            key = str(item.relative_to(path))
+            if key not in expected or digest(item.read_bytes()) != expected[key]:
+                raise ClientError("运行目录已被修改，请先检查")
+            present[key] = expected[key]
+    for key in expected.keys() - present.keys():
+        atomic_write(path / key, files[key], 0o700 if key == entry["entrypoint"] else 0o600)
+    (path / entry["entrypoint"]).chmod(0o700)
 
 
 def prepare_run(entry):
@@ -556,7 +748,7 @@ def run(handle):
 def verify_local(handle, entry, handshake):
     path = Path(entry["path"])
     if entry["kind"] == "skill":
-        if not files_match(path, entry["files"]):
+        if not files_match(path, entry.get("adapted_files", entry["files"])):
             raise ClientError("Skill 目录不存在或内容与制品不符")
         return
     _, entries, _ = config(path, entry["agent"])
@@ -564,10 +756,12 @@ def verify_local(handle, entry, handshake):
         raise ClientError("MCP 配置不存在或已修改")
     if not handshake:
         return
-    exe, env = prepare_run(entry)
+    launcher = entry["config"]
+    if not os.path.isfile(launcher["command"]) or not os.access(launcher["command"], os.X_OK):
+        raise ClientError(f"MCP 启动器不可用 · {launcher['command']}，请修复客户端后重新配置")
     initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "agpm", "version": "0.1.0"}}}
-    with subprocess.Popen([exe], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "agpm", "version": __version__}}}
+    with subprocess.Popen([launcher["command"], *launcher["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as process, selectors.DefaultSelector() as selector:
         try:
             process.stdin.write(json.dumps(initialize).encode() + b"\n")
@@ -575,17 +769,25 @@ def verify_local(handle, entry, handshake):
             selector.register(process.stdout, selectors.EVENT_READ)
             deadline = time.monotonic() + 6
             output = b""
-            while time.monotonic() < deadline and len(output) <= 65536:
+            total = 0
+            while time.monotonic() < deadline and total < 65536:
                 if not selector.select(max(0, deadline - time.monotonic())):
                     break
                 chunk = os.read(process.stdout.fileno(), 4096)
                 if not chunk:
                     break
+                total += len(chunk)
                 output += chunk
-                for line in output.splitlines(keepends=True):
-                    if not line.endswith(b"\n"):
+                while b"\n" in output:
+                    line, _, output = output.partition(b"\n")
+                    try:
+                        reply = json.loads(line)
+                    except ValueError:
                         continue
-                    reply = json.loads(line)
+                    if not isinstance(reply, dict):
+                        continue
+                    if reply.get("id") == 1 and "error" in reply:
+                        raise ClientError("MCP 拒绝初始化")
                     if reply.get("id") == 1 and isinstance(reply.get("result"), dict) and reply["result"].get("protocolVersion"):
                         return
             raise ClientError("MCP 握手失败或超时")
@@ -604,6 +806,54 @@ def existing(index, args):
             and (entry["scope"] != "project" or Path(entry["path"]) == location(entry["agent"], entry["kind"], "project", name))]
 
 
+def adapt_skill(entry, args):
+    if entry["kind"] != "skill":
+        raise ClientError("仅 Skill 支持 adapt")
+    path = Path(entry["path"])
+    if args.reset:
+        if "adapted_files" not in entry:
+            raise ClientError("没有已登记的本地适配")
+        data = Path(entry["bundle"]).read_bytes()
+        if digest(data) != entry["digest"]:
+            raise ClientError("本地制品摘要不符")
+        if args.yes or confirm(f"丢弃已登记的适配并恢复原件 · {path}？"):
+            publish_files(archive(data), path, executables(data), entry["adapted_files"])
+            del entry["adapted_files"]
+            print("已恢复 Skill 原件")
+        return
+    actual = file_hashes(path)
+    if not actual or actual.keys() != entry["files"].keys():
+        raise ClientError("本地适配不能新增或删除文件")
+    if skill_header((path / "SKILL.md").read_bytes())["name"] != entry["name"]:
+        raise ClientError("本地适配不能改变 Skill 名称")
+    changed = [key for key, value in actual.items() if entry["files"][key] != value]
+    print("与签名原件不同的文件", json.dumps(changed, ensure_ascii=False))
+    if args.yes or confirm("确认已审阅全部差异并登记为本地适配？"):
+        if changed:
+            entry["adapted_files"] = actual
+        else:
+            entry.pop("adapted_files", None)
+        print("已登记 Skill 本地状态")
+
+
+def inspect_entry(entry):
+    print(entry["kind"], entry["path"])
+    if entry["kind"] == "skill":
+        print("已登记本机适配" if entry.get("adapted_files") else "受管原件")
+        return
+    if "inputs" in entry:
+        meta, source = entry, entry["source"]
+    else:
+        descriptor = resolve(entry["tenant"], entry["name"], entry["version"])
+        meta, source = descriptor["manifest"], descriptor.get("source", {})
+    print("来源", entry["origin"], json.dumps(source, ensure_ascii=False))
+    print("入口", Path(entry["runtime"]) / entry["entrypoint"])
+    print("权限", json.dumps(meta.get("permissions", {}), ensure_ascii=False))
+    describe_inputs(meta)
+    variables = {key: "[已隐藏]" if isinstance(value, dict) else value for key, value in entry["env"].items()}
+    print("变量", json.dumps(variables, ensure_ascii=False))
+
+
 def maintain(args):
     with lock():
         index = read_json(index_file(), {})
@@ -613,6 +863,13 @@ def maintain(args):
         handle, entry = items[0]
         tenant, name, version, agent = (entry[k] for k in ("tenant", "name", "version", "agent"))
         path = Path(entry["path"])
+        if args.action == "inspect":
+            inspect_entry(entry)
+            return
+        if args.action == "adapt":
+            adapt_skill(entry, args)
+            save_json(index_file(), index)
+            return
         if args.action == "verify":
             if entry["kind"] == "mcp" and not args.yes and not confirm("启动已安装 MCP 进行握手验证？"):
                 return
@@ -622,11 +879,13 @@ def maintain(args):
                 report(tenant, name, version, agent, "verify_failed", "verification", entry["event"])
                 raise
             report(tenant, name, version, agent, "verified", event_id=entry["event"])
-            print("握手通过" if entry["kind"] == "mcp" else "Skill 目录验证通过")
+            print("握手通过" if entry["kind"] == "mcp" else "Skill 目录验证通过" +
+                  ("（含本机路径适配）" if entry.get("adapted_files") else ""))
             return
         verify_local(handle, entry, handshake=False)
         if not args.yes and not confirm(f"确认变更 {agent} · {path}？"):
             return
+        obsolete = [entry, entry.get("previous", {})]
         if args.action == "uninstall":
             if entry["kind"] == "skill":
                 shutil.rmtree(path)
@@ -634,6 +893,8 @@ def maintain(args):
                 config_write(path, agent, name, entry["config"], None)
             del index[handle]
         elif args.action == "rollback":
+            if entry.get("adapted_files"):
+                raise ClientError("请先保留本地差异并用 agpm adapt --reset 恢复原件，回退后重新适配")
             previous = entry.get("previous")
             if not previous:
                 raise ClientError("没有可回退的版本")
@@ -643,7 +904,11 @@ def maintain(args):
                 raise ClientError("历史制品摘要不符")
             files = inspect_bundle(content, descriptor["manifest"])
             if entry["kind"] == "skill":
-                publish_files(files, path, (), entry["files"])
+                publish_files(files, path, executables(content), entry["files"])
+            else:
+                restore_runtime(previous, files)
+                if previous["config"] != entry["config"]:
+                    config_write(path, agent, name, entry["config"], previous["config"])
             previous["event"] = uuid.uuid4().hex
             index[handle] = previous
             report(tenant, name, previous["version"], agent, "rolled_back", event_id=previous["event"])
@@ -651,15 +916,38 @@ def maintain(args):
             if entry["kind"] != "mcp":
                 raise ClientError("仅 MCP 支持变量配置")
             meta = resolve(tenant, name, version)["manifest"]
-            scope = handle + "-" + uuid.uuid4().hex
-            entry["env"] = input_values(meta, scope)
-            entry["secret_scope"] = scope
+            supplied = getattr(args, "settings", None)
+            settings = input_settings(meta, supplied, existing_env=entry["env"] if supplied else None)
+            obsolete = []
+            if supplied:
+                # A partial update never reads, rotates or deletes keyring entries.
+                for var, ref in meta["mcp"].get("env", {}).items():
+                    if ref["input"] in settings:
+                        entry["env"][var] = settings[ref["input"]]
+            else:
+                scope = handle + "-" + uuid.uuid4().hex
+                obsolete = [entry.copy()]
+                entry["secret_keys"] = []
+            try:
+                if not supplied:
+                    entry["env"] = input_values(meta, scope, entry["secret_keys"], settings)
+                refreshed = target_entry(None, meta, agent, path, handle, entry["bundle"])["config"]
+                if refreshed != entry["config"]:
+                    config_write(path, agent, name, entry["config"], refreshed)
+                    entry["config"] = refreshed
+            except BaseException:
+                if not supplied:
+                    cleanup(index, {"secret_scope": scope, "secret_keys": entry["secret_keys"]})
+                raise
+            if not supplied:
+                entry["secret_scope"] = scope
         save_json(index_file(), index)
+        cleanup(index, *obsolete)
         print("本机状态已更新")
 
 
 def push(args):
-    tenant = args.plugin.partition("/")[0]
+    tenant = getattr(args, "tenant", None) or args.plugin.partition("/")[0]
     name, version = coordinates(args.plugin, tenant)
     with Path(args.manifest).open("rb") as manifest_file:
         manifest = manifest_file.read(65537)
@@ -691,7 +979,7 @@ def main():
     selector = argparse.ArgumentParser(add_help=False)
     selector.add_argument("--market", default=argparse.SUPPRESS, help="使用已注册的市场别名或地址")
     parser.add_argument("--market", help="使用已注册的市场别名或地址")
-    parser.add_argument("--version", action="version", version="agpm 0.2.1")
+    parser.add_argument("--version", action="version", version="agpm " + __version__)
     commands = parser.add_subparsers(dest="action", required=True)
     markets = commands.add_parser("market").add_subparsers(dest="operation", required=True)
     markets.add_parser("list")
@@ -705,7 +993,8 @@ def main():
     add.add_argument("--tailnet", action="store_true", help="允许该 Tailscale 内网地址使用 HTTP")
     commands.add_parser("login", parents=[selector]).add_argument("--publish", action="store_true", help="请求本人插件的版本提交权限")
     upload = commands.add_parser("push", parents=[selector], help="提交本人插件的新版本以供审核")
-    upload.add_argument("plugin", metavar="tenant/name[@version]")
+    upload.add_argument("plugin", metavar="[tenant/]name[@version]")
+    upload.add_argument("--tenant")
     upload.add_argument("--manifest", required=True, metavar="plugin.json")
     upload.add_argument("--bundle", required=True, metavar="plugin.zip")
     for command in ("logout", "doctor", "whoami"):
@@ -713,16 +1002,24 @@ def main():
     commands.add_parser("list", parents=[selector]).add_argument("--all", action="store_true")
     launcher = commands.add_parser("run")
     launcher.add_argument("binding")
+    export = commands.add_parser("export", parents=[selector], help="校验并输出文档正文")
+    export.add_argument("plugin")
+    export.add_argument("--tenant")
     search = commands.add_parser("search", parents=[selector])
     search.add_argument("query", nargs="?", default="")
     search.add_argument("--tenant")
-    for command in ("install", "update", "verify", "uninstall", "configure", "rollback"):
+    for command in ("install", "update", "verify", "uninstall", "configure", "rollback", "adapt", "inspect"):
         sub = commands.add_parser(command, parents=[selector])
         sub.add_argument("plugin")
         sub.add_argument("--tenant")
         sub.add_argument("--agent")
-        sub.add_argument("--scope", choices=("user", "project"), default="user" if command in ("install", "update") else None)
+        sub.add_argument("--scope", choices=("user", "project"), default="user" if command == "install" else None)
         sub.add_argument("--yes", action="store_true")
+        if command in ("install", "update", "configure"):
+            sub.add_argument("--set", dest="settings", action="append", metavar="KEY=VALUE",
+                             help="指定非敏感输入项，可重复")
+        if command == "adapt":
+            sub.add_argument("--reset", action="store_true", help="丢弃已登记适配，恢复安装原件")
         if command in ("install", "update"):
             sub.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -735,7 +1032,8 @@ def main():
             return 0
         select_market(args.market)
         if hasattr(args, "tenant") and not args.tenant:
-            args.tenant = getattr(args, "plugin", "").partition("/")[0] or PROFILE.get("tenant")
+            plugin = getattr(args, "plugin", "")
+            args.tenant = plugin.split("/", 1)[0] if "/" in plugin else PROFILE.get("tenant")
             if not args.tenant:
                 raise ClientError("请指定 --tenant 或为该市场设置默认租户")
         if args.action == "login":
@@ -763,17 +1061,30 @@ def main():
                 if not args.all and entry["origin"] != SERVER:
                     continue
                 print(f"{entry['origin']} · {entry['tenant']}/{entry['name']}@{entry['version']} · {entry['agent']} · {entry['scope']} · {entry['path']}")
+        elif args.action == "export":
+            export_document(args)
         elif args.action == "search":
             from urllib.parse import quote
             if not SLUG.fullmatch(args.tenant):
                 raise ClientError("租户标识无效")
-            for item in api(f"/t/{args.tenant}/plugins?q={quote(args.query, safe='')}"):
-                meta = item["manifest"]
-                print(f"{meta['name']}@{meta['version']} · {meta['title']} · {meta['type']}")
-        elif args.action in ("install", "update"):
+            offset = 0
+            while True:
+                items = api(f"/t/{args.tenant}/plugins?q={quote(args.query, safe='')}&offset={offset}&limit=50&brief=true")
+                for item in items:
+                    meta = item["manifest"]
+                    print(f"{meta['name']}@{meta['version']} · {meta['title']} · {meta['type']}")
+                if len(items) < 50:
+                    break
+                offset += len(items)
+        elif args.action == "update":
+            update(args)
+        elif args.action == "install":
             install(args)
         else:
             maintain(args)
+    except PermissionError as exc:
+        print(permission_message(exc), file=sys.stderr)
+        return 1
     except (ClientError, OSError, ValueError, EOFError, zipfile.BadZipFile, RuntimeError) as exc:
         print(str(exc) if isinstance(exc, ClientError) else "操作失败，请检查本地配置、制品和运行环境", file=sys.stderr)
         return 1

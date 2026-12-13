@@ -1,5 +1,6 @@
 """Run with python tests/browser_smoke.py after installing Playwright and Chromium."""
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -7,7 +8,7 @@ WEB = Path(__file__).resolve().parents[1] / "agpm/web"
 
 
 def fixture(route):
-    path = route.request.url.removeprefix("https://hub.test/").partition("?")[0]
+    path = urlsplit(route.request.url).path.lstrip("/")
     if path in ("", "guide.html", "theme.js", "market.js", "style.css"):
         return route.fulfill(path=WEB / (path or "index.html"))
     if path == "api/me":
@@ -15,11 +16,115 @@ def fixture(route):
             {"id": "one", "label": "团队一", "role": "admin"},
             {"id": "two", "label": "团队二", "role": "member"},
         ]})
+    if path == "api/sessions":
+        return route.fulfill(json=[dict(id="test", label="Laptop", expires=1800000000, kind="cli")])
+    if path == "api/device/approve":
+        return route.fulfill(json=dict(name="Laptop", publish=False))
+    if path == "api/client":
+        return route.fulfill(json={"version": "0.2.4", "available": True})
+    if path == "api/t/one/plugins":
+        kind = parse_qs(urlsplit(route.request.url).query).get("kind", [""])[0]
+        if kind in ("skill", "mcp"):
+            manifest = dict(type=kind, name="demo", title="示例", description="说明内容不应进入指令", version="1.2.3")
+            return route.fulfill(json=[dict(tenant="one", manifest=manifest, sha256="a"*64,
+                                            source={"kind": "zip"}, installs30d=0, comments=0)])
+    if path.endswith("/comments"):
+        return route.fulfill(json={"items": []})
     if path.endswith("/metrics"):
         return route.fulfill(json=dict(users=0, counts=[], popular=[], agents=[], trend=[], failures=[]))
     if path == "api/auth/providers":
         return route.fulfill(json=[{"method": "password", "id": "local"}])
     return route.fulfill(json=[])
+
+
+def check_install(page):
+    page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text } }")
+    page.click('[data-kind="skill"]')
+    page.click("[data-detail]")
+    expect(page.locator("#scope")).to_be_visible()
+    expect(page.locator("#manual #target")).to_have_count(1)
+    expect(page.locator("#target")).to_be_hidden()
+    primary = page.locator("#copyInstallPrompt")
+    before = primary.bounding_box()
+    primary.click()
+    expect(primary).to_have_text("已复制")
+    assert primary.bounding_box() == before
+    prompt = page.evaluate("window.copied")
+    assert "curl -fsS" in prompt and "--save --ignore-scripts" in prompt and "--no-save" not in prompt
+    assert 'export PATH="' in prompt and "目录内增删文件" in prompt
+    assert "--scope user" in prompt and "--agent codex 或 --agent zcode" in prompt
+    assert "默认安装到你当前所在的 Agent" in prompt and "无法识别当前 Agent" in prompt
+    assert "说明内容不应进入指令" not in prompt
+    assert "绝对路径" in prompt and "SKILL.md" in prompt and "agpm adapt" in prompt and "-local" not in prompt
+    assert "agpm market add hub-test https://hub.test --tenant one" in prompt and "--tailnet" not in prompt
+    assert "不要在非交互子进程" in prompt and "~/.ssh" in prompt
+    assert "不要把本机绝对路径写进共享文件" in prompt
+    page.check('#scope [value="project"]')
+    expect(page.locator("#copyInstallPrompt")).to_have_text("复制 Agent 安装提示语")
+    box = page.locator("#sheet").bounding_box()
+    assert abs(box["x"] * 2 + box["width"] - page.viewport_size["width"]) < 2
+    expect(page.locator("#close")).to_be_in_viewport()
+    expect(page.locator("#copyInstallPrompt")).to_be_in_viewport()
+    page.click("#installPreview summary")
+    page.click("#copyInstallPrompt")
+    base = "one/demo@1.2.3 --tenant one --market https://hub.test"
+    args = base + " --scope project --agent AGENT"
+    prompt = page.evaluate("window.copied")
+    assert prompt == page.locator("#installPrompt").text_content()
+    assert f"agpm install {args} --dry-run" in prompt and f"agpm verify {args}" in prompt
+    assert "--scope user" not in prompt and "项目根目录" in prompt
+    assert page.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth")
+    expect(page.locator("#copy")).to_be_hidden()
+    page.click("#manual summary")
+    expect(page.locator("#command")).to_have_text("agpm install " + base + " --scope project")
+    page.check('#target [value="codex"]')
+    page.click("#copyInstallPrompt")
+    assert page.evaluate("window.copied") == prompt
+    expect(page.locator("#copyInstallPrompt")).to_be_in_viewport()
+    expect(page.locator("#close")).to_be_in_viewport()
+    page.click("#copy")
+    assert page.evaluate("window.copied") == f"agpm install {base} --agent codex --scope project"
+    position = page.locator("#detailScroll").evaluate("e => e.scrollTop")
+    assert position > 0
+    page.click("#toggleComments")
+    expect(page.locator("#sendComment")).to_be_disabled()
+    assert page.locator("#sheet").bounding_box() == box
+    page.fill("#comment-form textarea", "测试草稿")
+    page.click("#toggleComments")
+    assert abs(page.locator("#detailScroll").evaluate("e => e.scrollTop") - position) < 2
+    expect(page.locator('#scope [value="project"]')).to_be_checked()
+    page.click("#toggleComments")
+    expect(page.locator("#comment-form textarea")).to_have_value("测试草稿")
+    with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/comments")) as request:
+        page.click("#sendComment")
+    assert request.value.post_data_json["body"] == "测试草稿"
+    expect(page.locator("#comment-form textarea")).to_have_value("")
+    page.click("#share")
+    assert page.evaluate("window.copied") == "https://hub.test/?resource=one%2Fdemo%401.2.3"
+    page.click("#close")
+
+    page.click('[data-kind="mcp"]')
+    page.click("[data-detail]")
+    expect(page.locator("#target")).to_be_hidden()
+    page.click("#manual summary")
+    page.check('#target [value="zcode"]')
+    expect(page.locator("#command")).to_have_text(f"agpm install {base} --agent zcode --scope user")
+    page.check('#scope [value="project"]')
+    expect(page.locator("#command")).to_have_text(f"agpm install {base} --agent zcode --scope project")
+    page.check('#scope [value="user"]')
+    page.click("#manual summary")
+    page.evaluate("() => { navigator.clipboard.writeText = async () => { throw Error('denied') } }")
+    page.click("#copyInstallPrompt")
+    expect(page.locator("#installPrompt")).to_be_visible()
+    prompt = page.evaluate("getSelection().toString()")
+    assert prompt == page.locator("#installPrompt").text_content()
+    assert f"agpm configure {base} --scope user" in prompt and "--agent codex 或 --agent zcode" in prompt
+    assert "--agent zcode --scope user" not in prompt
+    assert "握手" in prompt and "agpm inspect" in prompt and "SKILL.md" not in prompt
+    assert "128 KiB" in prompt and "--set" in prompt and "重启会话" in prompt
+    assert prompt.index("明确回复同意") < prompt.index("agpm verify one/demo")
+    page.click("#close")
+    page.evaluate("delete navigator.clipboard.writeText")
 
 
 def check(page):
@@ -46,6 +151,8 @@ def check(page):
         expect(page.locator(".identity")).to_contain_text("租户管理员")
         page.keyboard.press("Escape")
         expect(page.locator("#logout")).to_be_hidden()
+        if width in (320, 1350):
+            check_install(page)
     page.click('[data-route="metrics"]')
     page.click("#account summary")
     page.select_option("#tenant", "two")
@@ -53,6 +160,18 @@ def check(page):
     expect(page.locator("#publish")).to_have_count(0)
     page.click("#account summary")
     page.click("#device")
+    page.fill("#approve input", "12345678")
+    page.click("#approve button")
+    page.click("#deny")
+    expect(page.locator("#deviceInfo")).to_contain_text("已拒绝")
+    page.click("#close")
+    page.click("#account summary")
+    page.click("#sessions")
+    page.click("[data-revoke]")
+    expect(page.locator("#drawer")).to_contain_text("已撤销")
+    page.click("#close")
+    page.click("#client")
+    expect(page.locator("#drawer a[download]")).to_have_attribute("href", "/api/client/download")
     page.click("#close")
     page.click("#account summary")
     page.click("#logout")
@@ -63,6 +182,14 @@ def check(page):
     page.click('[data-theme-mode="system"]')
     page.emulate_media(color_scheme="light")
     expect(page.locator("html")).to_have_attribute("data-theme", "light")
+    page.goto("http://100.64.0.4:18760/")
+    page.click('[data-kind="skill"]')
+    page.click("[data-detail]")
+    page.click("#copyInstallPrompt")
+    expect(page.locator("#copyInstallPrompt")).to_have_text("已复制")
+    assert "http://100.64.0.4:18760 --tenant one --tailnet" in page.locator("#installPrompt").text_content()
+    page.mouse.click(10, 120)
+    expect(page.locator("#sheet")).to_be_hidden()
     assert not errors, errors
 
 

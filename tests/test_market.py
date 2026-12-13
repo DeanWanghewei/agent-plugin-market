@@ -10,6 +10,7 @@ from unittest.mock import patch
 import zipfile
 
 from fastapi.testclient import TestClient
+from fixture_launcher import launcher
 
 
 class MarketFlow(unittest.TestCase):
@@ -167,14 +168,22 @@ class MarketFlow(unittest.TestCase):
                         def set_password(self, service, key, value):
                             storage[service, key] = value
 
+                        def delete_password(self, service, key):
+                            del storage[service, key]
+
                         def get_password(self, service, key):
                             return storage.get((service, key))
 
-                    with (patch.object(cli.shutil, "which", return_value="/usr/local/bin/agpm"),
+                    with (patch.object(cli.shutil, "which", return_value=launcher(state, "test-secret")),
                           patch.object(cli, "keyring_backend", return_value=MemoryKeyring()),
                           patch.object(cli.sys.stdin, "isatty", return_value=True),
                           patch.object(cli.getpass, "getpass", return_value="test-secret")):
                         cli.install(SimpleNamespace(plugin="data/local-demo", **{**cli_args, "agent": "codex,zcode"}))
+                        from contextlib import redirect_stdout
+                        with redirect_stdout(io.StringIO()) as output:
+                            cli.maintain(SimpleNamespace(plugin="data/local-demo", action="inspect", **cli_args))
+                        self.assertIn("[已隐藏]", output.getvalue())
+                        self.assertNotIn("test-secret", output.getvalue())
                         cli.maintain(SimpleNamespace(plugin="data/local-demo", action="verify", **cli_args))
                         zcode_args = {**cli_args, "agent": "zcode"}
                         cli.maintain(SimpleNamespace(plugin="data/local-demo", action="verify", **zcode_args))
@@ -188,7 +197,9 @@ class MarketFlow(unittest.TestCase):
                     action["decision"] = "revoke"
                     self.assertEqual(bob.post(path + "/review", json=action).status_code, 200)
                     self.assertEqual(device.get(path + "/artifact").status_code, 404)
-                    cli.maintain(SimpleNamespace(plugin="data/local-demo", action="uninstall", **cli_args))
+                    with patch.object(cli, "keyring_backend", return_value=MemoryKeyring()):
+                        cli.maintain(SimpleNamespace(plugin="data/local-demo", action="uninstall", **cli_args))
+                    self.assertEqual(len(storage), 1)
                     self.assertNotIn("mcp_servers.local-demo", configuration.read_text())
 
                 def publish_session(browser):
@@ -287,6 +298,39 @@ class MarketFlow(unittest.TestCase):
                 self.assertEqual(result["users"], 2)
                 self.assertEqual(eve.get(root + "/metrics").status_code, 404)
                 self.assertEqual(bob.get("/").status_code, 200)
+                self.assertNotIn("files", listing[0])
+                self.assertEqual(bob.get(root + "/plugins/glossary/latest").json()["version"], "1.2.0")
+                self.assertEqual(len(bob.get(root + "/plugins?limit=1&offset=1").json()), 1)
+                with server.database() as db:
+                    self.assertNotIn("artifact", server.release(db, "data", "glossary", "1.2.0").keys())
+
+                change = root + "/plugins/glossary/owner"
+                self.assertEqual(alice.put(change, json={"username": "bob"}).status_code, 404)
+                self.assertEqual(bob.put(root + "/members", json={"username": "alice", "role": "remove"}).status_code, 200)
+                self.assertEqual(bob.put(change, json={"username": "bob"}).status_code, 200)
+                self.assertTrue(bob.get(root + "/plugins?q=glossary").json()[0]["owned"])
+                grant = "/api/admin/tenants/other/admins"
+                body = {"username": "alice", "reason": "test recovery"}
+                self.assertEqual(alice.post(grant, json=body).status_code, 403)
+                self.assertEqual(bob.post(grant, json=body).status_code, 200)
+                self.assertEqual(alice.get("/api/t/other/members").status_code, 200)
+
+                headers = {"Content-Type": "application/json"}
+                start = bob.post("/api/device/start", headers=headers, content=iter([b'{"name":', b'"test"}']))
+                self.assertEqual(start.status_code, 200)
+                codes = start.json()
+                self.assertEqual(bob.post("/api/device/approve", json={
+                    "action": "deny", "code": codes["user_code"]}).status_code, 200)
+                self.assertEqual(device.post("/api/device/token", json={
+                    "device_code": codes["device_code"]}).json()["status"], "denied")
+                for data in [b" " * 65537, iter([b" " * 65536, b"{}"])]:
+                    self.assertEqual(bob.post("/api/device/start", headers=headers, content=data).status_code, 413)
+                sessions = bob.get("/api/sessions").json()
+                session = next(x for x in sessions if x["label"] == "test terminal")
+                url = "/api/sessions/" + session["id"]
+                self.assertEqual(alice.delete(url).status_code, 404)
+                self.assertEqual(bob.delete(url).status_code, 200)
+                self.assertEqual(device.get("/api/me").status_code, 401)
 
 
 if __name__ == "__main__":

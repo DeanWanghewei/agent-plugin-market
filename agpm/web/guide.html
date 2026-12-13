@@ -11,6 +11,7 @@
 <div class="top"><header class="wide spread"><a class="brand" href="/">Agent Hub</a><div class="row"><details class="menu theme-picker"></details><a href="/">返回市场 →</a></div></header></div>
 <main class="wide handbook">
 <aside><b>文档中心</b>
+<a href="#resources">分享和复用资源</a>
 <a href="#install">安装客户端</a>
 <a href="#markets">多市场管理</a>
 <a href="#device">设备授权与登录</a>
@@ -24,11 +25,28 @@
 <a href="#help">常见问题</a></aside>
 <div class="paper">
 <h1>Agent Hub 文档中心</h1>
+<section id="resources"><h2>分享和复用资源</h2>
+<p>在资源市场打开详情，点击右上角「分享」复制当前版本的链接，发给同一团队的成员。版本下架后链接失效。点击「⋯」可查看导出、下载或更新选项。点击底部「评论」可查看和参与讨论，返回详情后保留原来的阅读位置。</p>
+<ol>
+<li>选择「发布资源 → 在线编辑 → 开始编辑」。填写资源标识、版本、显示名称和功能说明。选择角色、提示词、规则、智能体、工作流或智能体团队。</li>
+<li>点击「插入示例」或从文件填入正文。支持 UTF-8 文本，最大 256 KiB。请删除密钥和私人信息。</li>
+<li>提示词可以写成 <code>请为{{读者}}总结以下材料：{{材料}}</code>。使用者可在详情中填写最多 32 个不同的参数，留空保留占位符。复制正文或导出 Markdown 会使用填好的内容，下载 ZIP 保留原始模板。</li>
+<li>智能体、工作流和智能体团队可选择本团队已发布的资源，固定到具体版本。最多引用 50 个资源。点击已选条目可移除引用。ZIP 包含正文和清单，引用的资源需另行获取。平台不自动运行或部署。</li>
+<li>规则、智能体、工作流和智能体团队详情中的「复制 Agent 接入提示语」会列出直接引用的插件安装命令和文档链接。请先预览正文，确认适合发给目标 Agent。引用下架或撤销后请联系作者更新。</li>
+<li>发布者送审后由管理员查看正文并批准，管理员也能直接发布。后续可从详情页或版本管理更新。</li>
+</ol>
+<p>Git 和 ZIP 导入时，在 <code>plugin.json</code> 同级放置正文。类型与文件名分别为 role / ROLE.md、prompt / PROMPT.md、rule / RULE.md、agent / AGENT.md、workflow / WORKFLOW.md、team / TEAM.md。这六类只分发清单和正文。可先下载一个已发布版本的 ZIP 作为示例。</p>
+</section>
 <section id="install"><h2>安装客户端</h2>
-<p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。下载<a href="/agent-plugin-market-0.2.1.tgz" download>客户端安装包</a>，在下载目录执行以下命令。首次运行会自动安装 Python 依赖。</p>
-<pre>npm install -g ./agent-plugin-market-0.2.1.tgz
+<p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。登录后点击「客户端」下载同版本安装包，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
+<pre>client="$HOME/.local/share/agent-hub/client"
+mkdir -p "$client"
+cp ./agent-plugin-market-0.2.4.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.4.tgz"
+export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
-agpm doctor</pre></section>
+agpm doctor</pre>
+<p>保留客户端目录和包。新终端需重新执行上面的 export PATH，也可以将该行加入 ~/.zshrc 或 ~/.bashrc。接着按<a href="#markets">多市场管理</a>注册并登录。使用安装提示语时，Agent 可以在用户目录准备客户端，无需你提前全局安装。需 agpm 0.2.4 或更高版本。请在自己的终端完成注册和设备码授权，再让 Agent 继续。</p></section>
 <section id="markets"><h2>多市场管理</h2>
 <p>市场是独立的服务地址，租户是该市场中的团队。登录页面后点击「客户端」复制本市场的注册命令。也可手动指定两个不同的服务地址。注册时核对管理员提供的公钥，或用 <code>--key</code> 直接传入已知公钥。</p>
 <pre>agpm market add work https://market.example.org --tenant default
@@ -43,29 +61,34 @@ agpm list --all</pre>
 <p>移除前先卸载这个市场的插件，再依次运行 <code>agpm logout --market lab</code> 和 <code>agpm market remove lab</code>。同名插件如果写入同一 Agent 目录会提示冲突，可换项目范围或先卸载旧来源。</p></section>
 <section id="device"><h2>设备授权与登录</h2>
 <p>设备授权用于让命令行客户端以你的市场账号访问插件。仅浏览网页无需授权。执行 <code>agpm login --market work</code>，登录后输入终端里的 8 位设备码（也可以点击右上角头像 → 授权 CLI），核对设备名和申请权限，点击确认。设备码 5 分钟有效，授权会话有效期为 8 小时。</p>
-<p>普通授权可搜索、下载和上报安装结果。插件所有者使用 <code>agpm login --market work --publish</code> 申请额外的提交权限。每个市场单独登录和退出。只确认自己发起的登录。</p></section>
+<p>普通授权可搜索、下载和上报安装结果。插件所有者使用 <code>agpm login --market work --publish</code> 申请额外的提交权限。每个市场单独登录和退出。只确认自己发起的登录。可拒绝授权，或在个人菜单的「已授权设备」撤销 CLI 会话。</p></section>
 <section id="use"><h2>查找与安装插件</h2>
-<p>在市场页切换 Skill 或 MCP，打开详情后复制安装命令。以下命令使用示例市场和插件，替换为实际名称。需要变量时按客户端提示操作。</p>
+<p>打开 Skill 或 MCP 详情，点击「复制 Agent 安装提示语」，粘贴到正在使用的 Codex 或 ZCode 对话中。默认给当前 Agent 安装，范围为「个人全局」。如果只想在一个项目中使用，复制前切换到「当前项目」，在目标项目里发起对话。提示语会带上市场、团队和版本，也可以先展开预览。</p>
+<p>Agent 会先预演安装，检查插件中写死的开发者路径，再验证安装。例如，脚本引用了作者电脑上的模板，Agent 可以根据脚本位置定位包内模板。找不到对应的外部目录时，需要你提供位置。请在本机终端输入敏感信息。</p>
+<p class="hint">Skill 优先使用本地配置。如需改文件，在原目录修改并审阅差异，运行 <code>agpm adapt default/issue-summary</code> 登记。验证时会明确标注本机适配，作者签名只覆盖原件。更新或回退前请先保留差异，再运行 <code>agpm adapt default/issue-summary --reset</code> 恢复原件。旧版的 <code>-local</code> 副本需自行核对和清理。</p>
+<p>MCP 先用 <code>--dry-run</code> 查看变量。安装、更新和配置时可重复使用 <code>--set 输入项ID=值</code> 指定非敏感参数。非交互安装可用 <code>--yes</code> 接受默认值。涉及秘密字段时，必须在本机交互终端输入。<code>agpm inspect default/catalog</code> 显示可执行入口和脱敏变量。确认信任后再用 <code>agpm verify</code> 启动握手，随后重载 MCP 或重启 Agent 会话。</p>
+<p>使用 npm 客户端时，Python 升级后执行 <code>agpm doctor</code> 刷新启动入口。旧版 MCP 可运行 <code>agpm configure default/catalog</code> 重新填写变量并更新启动路径。请将示例插件替换为实际名称。</p>
+<p>也可以展开「手动安装」，指定目标 Agent 或留到终端里选择，再点击「复制命令」。命令沿用上方的安装范围。以下命令使用示例市场和插件，替换为实际名称。需要变量时按客户端提示操作。</p>
 <pre>agpm search 摘要 --market work
 agpm install default/issue-summary --market work --agent codex --scope project
 agpm list --market work
 agpm verify default/issue-summary --market work --agent codex --scope project</pre></section>
 <h2>发布与维护团队插件</h2>
-<p>有 Git 仓库就粘贴链接，手头有插件目录就压缩成 ZIP。市场会读取文件，帮你填好发布表单。</p>
+<p>有 Git 仓库就粘贴链接，手头有资源目录就压缩成 ZIP。市场会读取文件，帮你填好发布表单。</p>
 <section id="start"><h2>第一次发布</h2>
 <p>想先走一遍流程？下载一个只包含 SKILL.md 的示例。它会指导 Agent 用“现象、影响、下一步”整理问题。</p>
 <a class="download" href="/api/examples/issue-summary.zip" download>下载示例 Skill · ZIP ↓</a>
 <ol>
-<li>登录市场，点击右上角头像确认团队，点击<b>发布插件 → 上传 ZIP</b>。选择刚下载的文件，点击<b>读取插件</b>。</li>
-<li>查看插件目录，确认标识为 <code>issue-summary</code>。将显示名称改为“问题摘要”，版本保留 <code>1.0.0</code>。展开文件清单，应只有 SKILL.md。</li>
+<li>登录市场，点击右上角头像确认团队，点击<b>发布资源 → 上传 ZIP</b>。选择刚下载的文件，点击<b>读取资源</b>。</li>
+<li>查看资源目录，确认标识为 <code>issue-summary</code>。将显示名称改为“问题摘要”，版本保留 <code>1.0.0</code>。展开文件清单，应只有 SKILL.md。</li>
 <li>租户管理员点击<b>校验并发布</b>，团队成员随即可见。发布者点击<b>校验并送审</b>，等待租户管理员在<b>版本管理 → 查看</b>里批准。</li>
-<li>回到市场搜索“问题摘要”。进入详情，选择目标 Agent 和当前项目，复制安装命令并在项目目录执行。首次使用先从市场的<b>客户端</b>入口安装 agpm 并登录。</li>
+<li>回到市场搜索“问题摘要”。进入详情，选择「当前项目」，复制安装提示语发给项目中的 Codex 或 ZCode。也可以展开「手动安装」，复制命令在项目目录执行。首次使用可从市场的<b>客户端</b>入口安装 agpm 并登录。</li>
 <li>在 Agent 中试着说“请用问题摘要整理下面的工单”。演示结束后，可到版本管理下架示例。</li>
 </ol>
-<p class="hint">插件标识决定安装命令。首次提交人是该团队内此插件的所有者。后续更新请继续用同一账号和标识。</p></section>
+<p class="hint">插件标识决定安装命令。首次提交人是该团队内此插件的所有者。租户管理员可在「版本管理 → 查看」转让所有权给本租户管理员或发布者。</p></section>
 <section id="git"><h2>从 Git 导入</h2>
-<p>在<b>发布插件 → Git / GitHub</b>中粘贴仓库首页地址。例如 <code>https://github.com/owner/repo</code> 或以 <code>.git</code> 结尾的 HTTPS 克隆地址。分支留空时读取默认分支，也可指定标签或完整提交号。</p>
-<p>点击<b>读取插件</b>。如果仓库内有多个插件，用<b>插件目录</b>选中要发布的那一个，例如 <code>skills/issue-summary</code>。检查提交号和分发清单，确保目录内只包含该插件需要的文件。预览保留 15 分钟，发布使用预览时的快照。</p>
+<p>在<b>发布资源 → Git 仓库</b>中粘贴仓库首页地址。例如 <code>https://github.com/owner/repo</code> 或以 <code>.git</code> 结尾的 HTTPS 克隆地址。分支留空时读取默认分支，也可指定标签或完整提交号。</p>
+<p>点击<b>读取资源</b>。如果仓库内有多个插件，用<b>资源目录</b>选中要发布的那一个，例如 <code>skills/issue-summary</code>。子目录中的独立插件会自动排除。检查提交号和分发清单，确保目录内只包含该插件需要的文件。预览保留 15 分钟，发布使用预览时的快照。</p>
 <p>公开 GitHub、GitLab 仓库可直接读取。其他 Git 主机由运维登记。私有 GitHub 或 Gitea 仓库可以在<b>登记源</b>中选择已同步的镜像，也可在本地导出 ZIP。请勿在网址中填写令牌或密码。</p>
 </section>
 <section id="skill"><h2>制作自己的 Skill</h2>
@@ -80,7 +103,7 @@ description: 将工单记录整理为便于跟进的问题摘要。
 <p>把引用的模板与脚本放在同一目录下。压缩前移除凭据、个人配置、测试数据和不相关文件。只发布自己有权分发的内容。</p>
 </section>
 <section id="mcp"><h2>准备本地 MCP</h2>
-<p>在插件目录的 <code>plugin.json</code> 中声明 stdio 启动文件和安装变量。可先复制以下 macOS ARM64 示例，将路径替换成实际的预构建程序。程序需支持通过标准输入输出进行 MCP 通信。</p>
+<p>在资源目录的 <code>plugin.json</code> 中声明 stdio 启动文件和安装变量。可先复制以下 macOS ARM64 示例，将路径替换成实际的预构建程序。程序需支持通过标准输入输出进行 MCP 通信。</p>
 <pre>{
   "schemaVersion": 1,
   "name": "catalog",
@@ -100,8 +123,8 @@ description: 将工单记录整理为便于跟进的问题摘要。
 }</pre>
 <p>对应目录应有 <code>plugin.json</code> 和 <code>bin/catalog</code>。按需增加 darwin-amd64、linux-amd64 或 linux-arm64 的入口。访问令牌由安装人在自己的终端输入，秘密字段不能写默认值。发布前检查声明的网络和数据权限。</p></section>
 <section id="update"><h2>更新已有插件</h2>
-<ol><li>先在代码仓库推送修改，或准备新的 ZIP。进入<b>版本管理 → 更新版本</b>。也可以从市场详情点击<b>从此版本更新</b>。</li>
-<li>确认原仓库、分支和目录，或选择新版 ZIP，点击<b>读取插件</b>。保持标识和类型一致，检查文件和说明。市场会建议下一版本，例如从 1.0.0 到 1.0.1。</li>
+<ol><li>先在代码仓库推送修改，或准备新的 ZIP。进入<b>版本管理 → 更新版本</b>。也可以从市场详情右上角点击<b>⋯ → 从此版本更新</b>。</li>
+<li>确认原仓库、分支和目录，或选择新版 ZIP，点击<b>读取资源</b>。保持标识和类型一致，检查文件和说明。市场会建议下一版本，例如从 1.0.0 到 1.0.1。</li>
 <li>发布或送审。到市场详情核对默认版本和提交号。已有安装由使用者主动更新，仓库推送本身不会自动改动市场版本。</li></ol>
 <details><summary>维护者也可用 agpm push 提交 ZIP</summary>
 <p>先在 Web 创建插件。准备好新版 ZIP 和更新版本号后的 plugin.json，替换下面的团队与插件标识。CLI 提交进入待审核，管理员可在版本管理里手动批准。</p>
@@ -112,13 +135,14 @@ agpm push default/issue-summary --manifest plugin.json --bundle issue-summary.zi
 <p>租户管理员在<b>版本管理 → 查看</b>下载待审归档，核对来源、文件、权限和版本，填写理由，选择批准或驳回。被驳回的版本号会保留，请使用新的版本号重新提交。</p>
 <p><b>下架</b>可停止分发指定版本。遇到风险使用<b>撤销</b>。两者都阻止对该版本的新下载。仍有可用版本时，市场回到其中的最高版本。已有本机副本需要通知使用者更新或卸载。</p>
 <p>以下示例适用于默认团队、Codex 和当前项目。在原安装目录执行，按实际情况替换标识、Agent 和范围。回滚需要有可用的上一版本。</p>
+<p>更新沿用已有的安装目标。有多个匹配项时请指定 Agent 和范围。脚本中需要确认的操作须显式传入 <code>--yes</code>。</p>
 <pre>agpm update default/issue-summary --tenant default --agent codex --scope project
 agpm verify default/issue-summary --tenant default --agent codex --scope project
 agpm rollback default/issue-summary --tenant default --agent codex --scope project
 agpm uninstall default/issue-summary --tenant default --agent codex --scope project</pre></section>
 <section id="help"><h2>常见问题</h2>
 <p><b>没有发布按钮？</b> 核对当前租户，首次创建需要发布者或租户管理员角色。已有插件可由所有者从版本管理更新。</p>
-<p><b>仓库读取失败？</b> 使用仓库根地址，去掉 /tree/main 等页面路径。核对仓库权限和分支。整个仓库过大时，仅压缩所需插件目录上传。ZIP 最大 32 MiB，展开最大 64 MiB，最多 1500 个条目。</p>
+<p><b>仓库读取失败？</b> 使用仓库根地址，去掉 /tree/main 等页面路径。核对仓库权限和分支。整个仓库过大时，仅压缩所需资源目录上传。ZIP 最大 32 MiB，展开最大 64 MiB，最多 1500 个条目。</p>
 <p><b>没有识别出插件？</b> 检查大小写和文件名。Skill 顶部必须有两行独立的 <code>---</code> 包围 name 和 description。MCP 需要有效的 plugin.json。</p>
 <p><b>预览过期？</b> 点击“重新选择来源”，再读取一次。同一账号在当前团队仅保留最近一次预览。</p>
 </section>

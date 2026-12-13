@@ -338,19 +338,17 @@
     dialog {
       padding: 0;
       max-width: 100%;
-      width: 520px;
+      width: min(620px, 94vw);
       border: 0;
+      border-radius: 18px;
       color: inherit;
-      margin: 0 0 0 auto;
-      height: 100%;
-      max-height: 100%;
-      box-shadow: -8px 0 40px #10343212;
+      margin: auto;
+      max-height: 92dvh;
+      box-shadow: 0 20px 80px #071f2533;
+      overscroll-behavior: contain;
     }
     dialog::backdrop {
       background: #14272d59;
-    }
-    #drawer {
-      padding: 26px;
     }
     .section {
       padding: 21px 0;
@@ -552,9 +550,6 @@
       .line {
         flex-wrap: wrap;
       }
-      #drawer {
-        padding: 18px;
-      }
       .row {
         gap: 8px;
       }
@@ -708,3 +703,150 @@ html[data-theme=dark]{color-scheme:dark}
 }
 [data-theme=dark] button.primary:hover{background:#8aead2}
 .hero .login-art{pointer-events:none}
+
+/* Resource catalog and document editor */
+#filter{max-width:100%;overflow-x:auto;scrollbar-width:none}
+#filter::-webkit-scrollbar{display:none}
+#filter button{flex:none;white-space:nowrap;padding-inline:12px}
+.tag:is(.role,.prompt,.rule){background:#fff1d8;color:#88500b}
+.tag:is(.agent,.workflow,.team){background:#e7f1ff;color:#2255a4}
+[data-theme=dark] .tag:is(.role,.prompt,.rule){background:#4b3926;color:#ffcf85}
+[data-theme=dark] .tag:is(.agent,.workflow,.team){background:#243951;color:#a6d3ff}
+#editor textarea{min-height:220px;resize:vertical;font:14px/1.65 ui-monospace,monospace}
+#parameters textarea{min-height:65px;resize:vertical}
+#documentBody,#installPrompt,#integrationPrompt{white-space:pre-wrap;max-height:50vh;overflow:auto}
+#drawer .actions,.references{display:flex;gap:10px;flex-wrap:wrap}
+.references button{overflow-wrap:anywhere;text-align:left;max-width:100%}
+#drawer :is(.field,.references,h1,h3,p){overflow-wrap:anywhere}
+@media(max-width:520px){
+  .choices:has(label:nth-child(4)){display:grid;grid-template-columns:1fr 1fr}
+  #upload .row:has([name=slug]){display:block}
+}
+
+/* Centered dialogs */
+body:has(#sheet[open]){overflow:hidden}
+#drawer{--pad:26px;padding:0 var(--pad) var(--pad)}
+.sheet-head{
+  position:sticky;top:0;z-index:3;background:var(--surface);border-bottom:1px solid var(--b);
+  padding:12px var(--pad);margin:0 calc(-1 * var(--pad)) 22px;gap:6px
+}
+.sheet-head h2{font-size:16px;margin-right:auto}
+#close,#share,#toggleComments,.copy-action,#resourceMenu a,#toggleComments>span{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap
+}
+#close,#share,#toggleComments{border:0;background:transparent;padding:0 10px;flex:none}
+#close{width:40px;padding:0}
+#close svg{width:22px;height:22px}
+#close:hover,#share:hover,#toggleComments:hover{
+  background:color-mix(in srgb,var(--g) 8%,var(--surface));color:var(--g)
+}
+#drawer h1{margin-bottom:8px}
+#dialogError:empty{display:none}
+.copy-buffer{position:fixed;top:0;left:0;opacity:0;pointer-events:none}
+
+/* Resource detail: only the reading area scrolls. */
+#sheet.resource{width:min(940px,94vw);height:min(800px,92dvh);overflow:hidden}
+.resource #drawer{
+  --pad:clamp(28px,4.3vw,60px);
+  display:flex;flex-direction:column;height:100%;padding:0
+}
+.resource .sheet-head,.detail-actions{margin:0;flex:none;padding:12px 26px}
+.detail-meta{display:flex;align-items:center;gap:12px;min-width:0;flex:1;color:var(--mut);font-size:13px}
+.detail-meta .tag{font-size:13px;font-weight:600;padding:4px 11px;border-radius:7px}
+.detail-meta span:not(.tag){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.resource-id{padding-left:12px;border-left:1px solid var(--b)}
+#share{font-size:14px;min-width:90px}
+#resourceMenu summary{border-radius:9px;color:inherit}
+#resourceMenu .popup{width:192px}
+#resourceMenu a{justify-content:flex-start;gap:10px;padding:8px 12px;width:100%;min-height:40px;text-decoration:none;color:inherit}
+#resourceMenu a:hover{background:color-mix(in srgb,var(--g) 10%,var(--surface));color:var(--g)}
+#resourceMenu .popup :is(a,button){font-size:14px;font-weight:500;border-radius:8px}
+#resourceMenu a+#newVersion{border-top:1px solid var(--b);border-top-left-radius:0;border-top-right-radius:0}
+#detailScroll{
+  flex:1;padding:28px var(--pad);overflow:auto;overscroll-behavior:contain;
+  overflow-wrap:anywhere;scroll-padding-block:16px
+}
+#detailScroll:focus-visible{outline:2px solid var(--g);outline-offset:-2px}
+#detailScroll h1{font-size:clamp(23px,2.1vw,30px);line-height:1.38}
+.detail-description{font-size:15px;line-height:1.7}
+.resource .document-panel{padding:22px 0 0;margin-top:22px}
+.resource #documentBody{
+  font-family:inherit;font-size:16px;line-height:1.9;max-height:none;overflow:visible;
+  background:transparent;color:inherit;padding:0;margin:0;tab-size:4
+}
+.resource #parameters:not(:empty),.install-config{
+  padding:20px 24px;margin-bottom:22px;background:color-mix(in srgb,var(--g) 5%,var(--surface));
+  border:1px solid color-mix(in srgb,var(--g) 17%,var(--surface));border-radius:14px
+}
+#parameters textarea{font:inherit;padding:10px 12px}
+#parameters label.field:last-child{margin-bottom:0}
+#documentBody+h3{margin:24px 0 10px}
+#refStates>*{overflow-wrap:anywhere}
+#refStates a{padding:6px 10px;border:1px solid var(--b);border-radius:7px;text-decoration:none}
+#refStates a:hover{border-color:var(--g)}
+.detail-source{margin-top:24px;font-size:13px}
+.install-block{margin-top:22px}
+.install-config>p{margin-top:5px;line-height:1.7}
+#drawer #scope{margin-top:18px;max-width:360px}
+#drawer #target{margin-bottom:14px;max-width:490px}
+.install-block legend{float:left;padding:0 18px 0 0;font-weight:550;line-height:44px}
+.segments{display:flex;border:1px solid var(--b);background:var(--surface);border-radius:9px}
+.segments label{flex:1;text-align:center;padding:10px 0;position:relative;white-space:nowrap;cursor:pointer}
+.segments input{position:absolute;opacity:0;inset:0;cursor:pointer;margin:0;width:100%;height:100%}
+.segments label:hover{color:var(--g)}
+.segments label:has(:checked){
+  background:color-mix(in srgb,var(--g) 10%,var(--surface));color:var(--g);
+  outline:1.5px solid var(--g);border-radius:8px;font-weight:600
+}
+.segments label:has(:focus-visible){box-shadow:0 0 0 4px #60c7b45e}
+#pathTip{margin-top:13px;font-size:13px}
+.fold{border-top:1px solid var(--b)}
+.fold[open]{padding-bottom:16px}
+.fold summary{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;font-weight:550;list-style:none;padding:15px 0}
+.fold summary::-webkit-details-marker{display:none}
+.fold summary:hover{color:var(--g)}
+.fold summary::after{content:"";margin-right:6px;width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.fold[open] summary::after{transform:rotate(225deg)}
+.fold p{margin-bottom:8px}
+.fold .code{margin:0 0 8px}
+#integrationPreview{margin-top:24px}
+#installPrompt,#integrationPrompt{font:inherit;line-height:1.75;max-height:none;overflow:visible}
+.detail-actions{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  border-top:1px solid var(--b);background:var(--surface);padding-block:16px
+}
+#useResource{display:flex;gap:10px;align-items:center}
+.detail-actions button{min-height:44px;padding-inline:20px}
+.detail-actions button.primary{font-weight:600}
+.copy-action span::after{content:attr(data-original);display:block;visibility:hidden;height:0}
+.copy-action.copied:not(.primary),#share.copied{color:var(--g)}
+#toggleComments{color:var(--mut)}
+#toggleComments[aria-expanded=false]>span:last-child,#toggleComments[aria-expanded=true]>span:first-child{display:none}
+#commentCount{font-variant-numeric:tabular-nums}
+#comment-list{margin-top:20px}
+@media(max-width:760px){
+  .resource-id{display:none}
+}
+@media(max-width:640px){
+  .install-block legend{float:none;line-height:inherit;padding:0;margin-bottom:8px}
+  #sheet,#sheet.resource{width:100%;height:100dvh;max-height:100dvh;border-radius:0}
+  #sheet #drawer{--pad:18px}
+  #detailScroll{padding-block:22px}
+  .resource .sheet-head,.detail-actions{padding:9px 12px;gap:3px}
+  .detail-meta{gap:8px;padding-left:5px}
+  #share{padding-inline:5px;min-width:74px}
+  .resource #parameters:not(:empty),.install-config{padding:15px}
+  .detail-actions{padding-bottom:calc(9px + env(safe-area-inset-bottom))}
+  .detail-actions button{padding-inline:12px;gap:6px}
+  #useResource{gap:6px}
+  #toggleComments{padding-inline:5px}
+  #drawer h1{font-size:24px}
+}
+@media(max-width:480px){
+  #share{min-width:54px}
+  #share svg,.detail-actions:has(#copyIntegration) .copy-action svg{display:none}
+  .detail-actions:has(#copyIntegration) #toggleComments[aria-expanded=false]>span{font-size:0;gap:0}
+  .detail-actions:has(#copyIntegration) #toggleComments[aria-expanded=false]{width:40px}
+  #toggleComments>span{gap:4px}
+  .detail-actions button{font-size:13px;padding-inline:9px}
+}

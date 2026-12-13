@@ -9,7 +9,8 @@ import tempfile
 from urllib.parse import urlsplit
 import zipfile
 
-from .package import archive, canonical, MAX_ARCHIVE, validate_inputs
+from .package import (archive, canonical, DOCUMENTS, document_text, MAX_ARCHIVE, RESOURCE_TYPES,
+                      validate_inputs, validate_name, skill_header, executables)
 
 
 def remote_snapshot(url, ref):
@@ -45,6 +46,15 @@ def remote_snapshot(url, ref):
     return data, {"kind": "remote", "name": remote, "commit": commit, "ref": ref.strip()}
 
 
+def folder_files(files, folder):
+    prefix = folder + "/" if folder else ""
+    nested = {key.rpartition("/")[0] + "/" for key in files
+              if key.startswith(prefix) and "/" in key[len(prefix):]
+              and key.rsplit("/", 1)[-1] in ("SKILL.md", "plugin.json")}
+    return {key[len(prefix):]: value for key, value in files.items()
+            if key.startswith(prefix) and not key.startswith(tuple(nested))}
+
+
 def candidates(files):
     folders = sorted({key.rpartition("/")[0] for key in files
                       if key.rsplit("/", 1)[-1] in ("SKILL.md", "plugin.json")})
@@ -61,21 +71,27 @@ def candidates(files):
                 canonical(meta)
             except (ValueError, RecursionError):
                 meta = None
-        if not isinstance(meta, dict) or meta.get("type") not in ("skill", "mcp"):
+        if not isinstance(meta, dict) or meta.get("type") not in RESOURCE_TYPES:
             skill = files.get(prefix + "SKILL.md")
             if not skill:
                 continue
-            header = skill[:16384].decode(errors="replace").split("---", 2)
-            values = dict(re.findall(r"^(name|description):[ \t]*(.*)$", header[1] if len(header) == 3 else "", re.M))
-            name = values.get("name", "").strip().strip("\"'")
-            description = values.get("description", "").strip().strip("\"'")
+            values = skill_header(skill)
+            name, description = values["name"], values["description"]
             meta = {"schemaVersion": 1, "type": "skill", "name": name, "title": name,
                     "description": description if description not in ("|", ">") else "", "version": "1.0.0"}
         validate_inputs(meta)
-        choices.append({"folder": folder, "manifest": meta,
-                        "files": [key[len(prefix):] for key in files if key.startswith(prefix)]})
+        validate_name(meta.get("name"))
+        if meta["type"] == "skill" and skill_header(files.get(prefix + "SKILL.md", b""))["name"] != meta["name"]:
+            raise ValueError("SKILL.md 的 name 必须与清单名称一致")
+        selected = folder_files(files, folder)
+        if meta["type"] in DOCUMENTS:
+            document_text(selected, meta["type"])
+            paths = ["plugin.json", DOCUMENTS[meta["type"]]]
+        else:
+            paths = list(selected)
+        choices.append({"folder": folder, "manifest": meta, "files": paths})
     if not choices:
-        raise ValueError("请检查 plugin.json 的 JSON 格式及 type（skill 或 mcp）")
+        raise ValueError("请检查 plugin.json 的 JSON 格式及 type（" + "、".join(RESOURCE_TYPES) + "）")
     return choices
 
 
@@ -86,7 +102,9 @@ def select_folder(data, folder):
         raise ValueError("插件目录无效")
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as bundle:
-        for path, content in files.items():
-            if path.startswith(prefix):
-                bundle.writestr(path[len(prefix):], content)
+        modes = executables(data, prefix)
+        for path, content in folder_files(files, folder).items():
+            info = zipfile.ZipInfo(path)
+            info.external_attr = (0o700 if prefix + path in modes else 0o600) << 16
+            bundle.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED)
     return output.getvalue()
