@@ -1,6 +1,6 @@
 {
   "name": "agent-plugin-market",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Agent Hub CLI for installing and publishing skills and MCP plugins",
   "license": "UNLICENSED",
   "repository": {

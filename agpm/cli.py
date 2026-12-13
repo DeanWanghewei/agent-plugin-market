@@ -30,11 +30,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from . import __version__
 from .package import DOCUMENTS, document_text, executables, skill_header
 from .network import tailnet_origin
-from .package import archive, MAX_ARCHIVE, SLUG, VERSION, digest, inspect_bundle
+from .package import archive, MAX_ARCHIVE, SLUG, VERSION, digest, inspect_bundle, valid_agent
 
 STATE = Path(os.getenv("AGPM_STATE_DIR", Path.home() / ".local/state/agpm")).resolve()
 SERVER = os.getenv("AGPM_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
-AGENTS = ("zcode", "codex")
+BUILTIN_AGENTS = ("zcode", "codex")
 PROFILE = {}
 
 
@@ -269,16 +269,20 @@ def confirm(prompt):
 
 
 def select_targets(args):
-    if args.agent:
-        return list(dict.fromkeys(agent.strip() for agent in args.agent.split(",")))
-    available = [agent for agent in AGENTS if detect(agent)]
-    if not available:
-        raise ClientError("未检测到 ZCode 或 Codex，可安装 Agent 后重试")
-    if not sys.stdin.isatty():
-        raise ClientError("非交互模式须明确指定 --agent")
-    print("本机候选 · " + ", ".join(available))
-    choice = input("输入目标，多个用逗号分隔 [" + available[0] + "] ").strip()
-    return list(dict.fromkeys(item.strip() for item in choice.split(",") if item.strip())) or available[:1]
+    choice = args.agent
+    if choice is None:
+        if not sys.stdin.isatty():
+            raise ClientError("非交互模式须明确指定 --agent")
+        available = [agent for agent in BUILTIN_AGENTS if detect(agent)]
+        if available:
+            print("检测到内置适配 · " + ", ".join(available))
+        default = available[0] if available else ""
+        hint = f" [{default}]" if default else ""
+        choice = input(f"输入任意 Agent 标识，多个用逗号分隔{hint} ").strip() or default
+    targets = list(dict.fromkeys(item.strip() for item in choice.split(",")))
+    if not all(valid_agent(agent) for agent in targets):
+        raise ClientError("Agent 标识须为小写字母或数字，可用连字符分隔，最长 64 字符")
+    return targets
 
 
 def coordinates(value, tenant):
@@ -314,14 +318,24 @@ def resolve(tenant, name, version):
     return data
 
 
-def location(agent, kind, scope, name):
+def location(agent, kind, scope, name, skills_dir=None):
     base = Path.cwd() if scope == "project" else Path.home().resolve()
     if kind == "skill":
-        return base / (".agents" if agent == "codex" else ".zcode") / "skills" / name
-    suffix = ".codex/config.toml" if agent == "codex" else (
-        ".zcode/config.json" if scope == "project" else ".zcode/cli/config.json"
-    )
-    return base / suffix
+        if skills_dir is None:
+            skills_dir = ".zcode/skills" if agent == "zcode" else ".agents/skills"
+        directory = Path(skills_dir)
+        if (directory.is_absolute() or not directory.parts or ".." in directory.parts
+                or skills_dir.startswith(("~", "-")) or "\\" in skills_dir or not skills_dir.isprintable()):
+            raise ClientError("--skills-dir 须为用户主目录或项目根目录下的相对路径，不能包含 ..")
+        return base / directory / name
+    if skills_dir is not None:
+        raise ClientError("--skills-dir 仅适用于 Skill")
+    if agent == "codex":
+        return base / ".codex/config.toml"
+    if agent == "zcode":
+        return base / (".zcode/config.json" if scope == "project" else ".zcode/cli/config.json")
+    # Keep the launcher in agpm's own state. The host owns native registration.
+    return STATE / "launchers" / (scope + "-" + digest(str(base).encode())[:16]) / f"{agent}.json"
 
 
 def validate_path(path):
@@ -338,7 +352,11 @@ def config(path, agent):
         doc = tomlkit.parse(raw)
         return doc, doc.setdefault("mcp_servers", tomlkit.table()), tomlkit.dumps
     doc = json.loads(raw) if raw.strip() else {}
-    return doc, doc.setdefault("mcp", {}).setdefault("servers", {}), lambda value: json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+    if agent == "zcode":
+        entries = doc.setdefault("mcp", {}).setdefault("servers", {})
+    else:
+        entries = doc.setdefault("mcpServers", {})
+    return doc, entries, lambda value: json.dumps(value, indent=2, ensure_ascii=False) + "\n"
 
 
 def config_write(path, agent, key, old, new):
@@ -347,6 +365,9 @@ def config_write(path, agent, key, old, new):
         raise ClientError(f"配置发生冲突 · {path} · {key}")
     if new is None:
         del entries[key]
+        if agent not in BUILTIN_AGENTS and doc == {"mcpServers": {}}:
+            path.unlink()
+            return
     else:
         entries[key] = new
     atomic_write(path, serialize(doc).encode())
@@ -575,6 +596,7 @@ def update(args):
         raise ClientError("未找到唯一的已安装目标，请核对项目目录、--agent 和 --scope")
     handle, old = items[0]
     args.agent, args.scope = old["agent"], old["scope"]
+    args.skills_dir = old.get("skills_dir")
     install(args, (handle, old))
 
 
@@ -596,6 +618,26 @@ def export_document(args):
     print(document_text(files, kind), end="")
 
 
+def matches_target(entry, tenant, name, agent, scope):
+    return (entry["origin"] == SERVER and entry["tenant"] == tenant and entry["name"] == name
+            and (not agent or agent == entry["agent"])
+            and (not scope or scope == entry["scope"])
+            and (entry["scope"] != "project" or Path(entry["path"]) == location(
+                entry["agent"], entry["kind"], "project", name, entry.get("skills_dir"))))
+
+
+def check_skill_target(index, tenant, name, agent, scope, path):
+    # Maintenance selects one binding by agent and scope, without a directory argument.
+    for item in index.values():
+        if matches_target(item, tenant, name, agent, scope):
+            if item["path"] != str(path):
+                raise ClientError(f'此目标已安装在 {item["path"]}，请用 agpm update 更新或先卸载')
+        elif item["path"] == str(path):
+            raise ClientError(f'此目录已由 {item["agent"]} 的安装管理，请用 agpm list --all 核对 · {path}')
+    if path.exists() and binding_id(tenant, name, agent, path) not in index:
+        raise ClientError(f"Skill 目录已存在 · {path}")
+
+
 def install(args, updating=None):
     name, version = coordinates(args.plugin, args.tenant)
     descriptor = resolve(args.tenant, name, version)
@@ -604,14 +646,19 @@ def install(args, updating=None):
         raise ClientError("此资源请在市场详情中复制或导出，安装仅支持 Skill 和 MCP")
     version = meta["version"]
     targets = select_targets(args)
-    if not set(targets) <= set(AGENTS):
-        raise ClientError("试点支持 zcode 和 codex")
-    paths = {agent: location(agent, meta["type"], args.scope, name) for agent in targets}
+    skills_dir = getattr(args, "skills_dir", None)
+    paths = {agent: location(agent, meta["type"], args.scope, name, skills_dir) for agent in targets}
+    if len(set(paths.values())) != len(paths):
+        raise ClientError("多个目标共用同一 Skill 目录，只需安装一次，或分别用 --skills-dir 指定不同目录")
     installed = read_json(index_file(), {})
     needs_inputs = False
     for agent, path in paths.items():
         validate_path(path)
         old = installed.get(binding_id(args.tenant, name, agent, path))
+        if meta["type"] == "skill":
+            check_skill_target(installed, args.tenant, name, agent, args.scope, path)
+        elif agent not in BUILTIN_AGENTS:
+            print(f"{agent} · 仅准备 stdio 启动参数，需按目标 Agent 的方式注册 MCP")
         if not old or old["version"] != version:
             needs_inputs = True
             if old and old.get("adapted_files"):
@@ -623,8 +670,8 @@ def install(args, updating=None):
             if tuple(map(int, version.split("."))) < tuple(map(int, current["version"].split("."))):
                 print(f"注意：将从 {current['version']} 降级到 {version}")
         print(f"{SERVER} · {agent} · {path}")
-    if meta["type"] == "skill" and "codex" in targets:
-        print("ZCode 或 Gemini CLI 也可能发现 .agents/skills 中的 Skill")
+    if meta["type"] == "skill" and any(path.parent.match(".agents/skills") for path in paths.values()):
+        print("其他 Agent 也可能发现 .agents/skills 下的技能。目录不符时请用 --skills-dir 指定")
     print(f"{meta['title']} · {args.tenant}/{name}@{version} · {json.dumps(meta.get('permissions', {}), ensure_ascii=False)}")
     describe_inputs(meta)
     settings = input_settings(meta, getattr(args, "settings", None), preview=args.dry_run or not needs_inputs)
@@ -643,6 +690,8 @@ def install(args, updating=None):
             handle = binding_id(args.tenant, name, agent, path)
             if index.get(handle) != installed.get(handle):
                 raise ClientError("安装记录已改变，请重新执行安装")
+            if meta["type"] == "skill" and index != installed:
+                check_skill_target(index, args.tenant, name, agent, args.scope, path)
         atomic_write(bundle, data)
         for agent, destination in paths.items():
             event = uuid.uuid4().hex
@@ -653,10 +702,13 @@ def install(args, updating=None):
                 if old and old["version"] == version:
                     verify_local(handle, old, handshake=False)
                     print(f"{agent} · 已安装相同版本")
+                    show_launcher(old)
                     continue
                 entry = target_entry(old, meta, agent, destination, handle, bundle)
                 entry.update(tenant=args.tenant, scope=args.scope, digest=descriptor["sha256"], event=event)
                 if meta["type"] == "skill":
+                    if skills_dir is not None:
+                        entry["skills_dir"] = skills_dir
                     entry["files"] = {key: digest(value) for key, value in contents.items()}
                     publish_files(contents, destination, executables(data), old and old.get("files"))
                 else:
@@ -681,7 +733,8 @@ def install(args, updating=None):
                 save_json(index_file(), index)
                 if old:
                     cleanup(index, old.get("previous", {}))
-                print(f"{agent} · 已写入。请在 Agent 中确认信任后运行 agpm verify")
+                print(f"{agent} · 已写入。请在确认信任后运行 agpm verify")
+                show_launcher(entry)
             except Exception as exc:
                 if entry.get("secret_scope") and index.get(handle) is not entry:
                     cleanup(index, {k: entry[k] for k in ("secret_scope", "secret_keys") if k in entry})
@@ -798,12 +851,9 @@ def verify_local(handle, entry, handshake):
 
 def existing(index, args):
     name, version = coordinates(args.plugin, args.tenant)
-    return [(handle, entry) for handle, entry in index.items() if
-            entry["origin"] == SERVER and entry["name"] == name and entry["tenant"] == args.tenant
-            and (not version or entry["version"] == version)
-            and (not args.agent or args.agent == entry["agent"])
-            and (not args.scope or args.scope == entry["scope"])
-            and (entry["scope"] != "project" or Path(entry["path"]) == location(entry["agent"], entry["kind"], "project", name))]
+    return [(handle, entry) for handle, entry in index.items()
+            if (not version or entry["version"] == version)
+            and matches_target(entry, args.tenant, name, args.agent, args.scope)]
 
 
 def adapt_skill(entry, args):
@@ -836,6 +886,12 @@ def adapt_skill(entry, args):
         print("已登记 Skill 本地状态")
 
 
+def show_launcher(entry):
+    if entry["kind"] == "mcp" and entry["agent"] not in BUILTIN_AGENTS:
+        print(f'{entry["agent"]} · 请确认信任后按 Agent 的方式注册或同步 {entry["name"]}，agpm 不修改其原生配置')
+        print(json.dumps(entry["config"], ensure_ascii=False))
+
+
 def inspect_entry(entry):
     print(entry["kind"], entry["path"])
     if entry["kind"] == "skill":
@@ -849,6 +905,7 @@ def inspect_entry(entry):
     print("来源", entry["origin"], json.dumps(source, ensure_ascii=False))
     print("入口", Path(entry["runtime"]) / entry["entrypoint"])
     print("权限", json.dumps(meta.get("permissions", {}), ensure_ascii=False))
+    show_launcher(entry)
     describe_inputs(meta)
     variables = {key: "[已隐藏]" if isinstance(value, dict) else value for key, value in entry["env"].items()}
     print("变量", json.dumps(variables, ensure_ascii=False))
@@ -879,8 +936,10 @@ def maintain(args):
                 report(tenant, name, version, agent, "verify_failed", "verification", entry["event"])
                 raise
             report(tenant, name, version, agent, "verified", event_id=entry["event"])
-            print("握手通过" if entry["kind"] == "mcp" else "Skill 目录验证通过" +
-                  ("（含本机路径适配）" if entry.get("adapted_files") else ""))
+            if entry["kind"] == "mcp":
+                print("启动器握手通过，尚未验证 Agent 是否加载")
+            else:
+                print("Skill 目录验证通过" + ("（含本机路径适配）" if entry.get("adapted_files") else ""))
             return
         verify_local(handle, entry, handshake=False)
         if not args.yes and not confirm(f"确认变更 {agent} · {path}？"):
@@ -944,6 +1003,11 @@ def maintain(args):
         save_json(index_file(), index)
         cleanup(index, *obsolete)
         print("本机状态已更新")
+        if args.action == "uninstall":
+            if entry["kind"] == "mcp" and agent not in BUILTIN_AGENTS:
+                print(f"请同时在 {agent} 中移除 {name} 的 MCP 注册")
+        else:
+            show_launcher(index[handle])
 
 
 def push(args):
@@ -1012,7 +1076,9 @@ def main():
         sub = commands.add_parser(command, parents=[selector])
         sub.add_argument("plugin")
         sub.add_argument("--tenant")
-        sub.add_argument("--agent")
+        sub.add_argument("--agent", help="目标 Agent 标识，如 codex、antigravity、dsh，安装时可用逗号分隔")
+        if command == "install":
+            sub.add_argument("--skills-dir", help="Skill 父目录，相对于用户主目录或项目根目录，默认 .agents/skills（ZCode 为 .zcode/skills）")
         sub.add_argument("--scope", choices=("user", "project"), default="user" if command == "install" else None)
         sub.add_argument("--yes", action="store_true")
         if command in ("install", "update", "configure"):
@@ -1054,7 +1120,8 @@ def main():
                 print(tenant["id"], tenant["label"], tenant["role"])
         elif args.action == "doctor":
             print("市场 · " + SERVER)
-            for agent in AGENTS:
+            print("以下仅列出内置适配，其他 Agent 可直接用 --agent 指定")
+            for agent in BUILTIN_AGENTS:
                 print(agent + (" · 已发现" if detect(agent) else " · 未发现"))
         elif args.action == "list":
             for entry in read_json(index_file(), {}).values():

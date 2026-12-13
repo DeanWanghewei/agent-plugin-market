@@ -788,7 +788,10 @@ body:has(#sheet[open]){overflow:hidden}
 .install-block{margin-top:22px}
 .install-config>p{margin-top:5px;line-height:1.7}
 #drawer #scope{margin-top:18px;max-width:360px}
-#drawer #target{margin-bottom:14px;max-width:490px}
+#drawer #manual .field{max-width:490px;margin-top:0}
+#manual input{min-width:0;width:100%}
+#manual p{font-size:13px;margin-bottom:14px}
+#metrics .line span{overflow-wrap:anywhere}
 .install-block legend{float:left;padding:0 18px 0 0;font-weight:550;line-height:44px}
 .segments{display:flex;border:1px solid var(--b);background:var(--surface);border-radius:9px}
 .segments label{flex:1;text-align:center;padding:10px 0;position:relative;white-space:nowrap;cursor:pointer}

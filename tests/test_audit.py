@@ -275,8 +275,89 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}'
         with patch.object(sys.stdin, "isatty", return_value=True), patch.object(cli, "detect", return_value=True), \
                 patch("builtins.input", return_value="zcode, codex"):
             self.assertEqual(cli.select_targets(SimpleNamespace(agent=None)), ["zcode", "codex"])
+        with patch.object(sys.stdin, "isatty", return_value=True), patch.object(cli, "detect", return_value=False), \
+                patch("builtins.input", return_value="dsh,another-agent,dsh"):
+            self.assertEqual(cli.select_targets(SimpleNamespace(agent=None)), ["dsh", "another-agent"])
+        for target in ("", "codex,", "../zcode", "dsh --yes", "a" * 65):
+            with self.subTest(target=target), self.assertRaises(cli.ClientError):
+                cli.select_targets(SimpleNamespace(agent=target))
         with patch.object(cli.shutil, "which", return_value=None), patch.object(Path, "exists", side_effect=PermissionError):
             self.assertFalse(cli.detect("codex"))
+
+    def test_custom_skill_directory(self):
+        data = bundle({"SKILL.md": skill()})
+        self.release(data)
+        options = " team/demo --scope project --agent antigravity --yes"
+        install = "install" + options + " --skills-dir .example/skills"
+        target = Path(".example/skills/demo/SKILL.md")
+        self.assertEqual(self.command(install + " --dry-run"), 0)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.command(install), 0)
+        self.assertEqual(target.read_bytes(), skill())
+        self.assertEqual(self.command("install" + options + " --skills-dir another/skills"), 1)
+        self.assertFalse(Path("another").exists())
+        self.assertEqual(self.command("verify" + options), 0)
+        with chdir(target.parent):
+            self.assertEqual(self.command("uninstall" + options), 1)
+        self.meta["version"] = "2.0.0"
+        self.release(bundle({"SKILL.md": skill() + b"change"}))
+        self.assertEqual(self.command("update" + options), 0)
+        self.assertTrue(target.read_bytes().endswith(b"change"))
+        self.meta["version"] = "1.0.0"
+        self.release(data)
+        self.assertEqual(self.command("rollback" + options), 0)
+        self.assertEqual(target.read_bytes(), skill())
+        self.assertEqual(self.command("uninstall" + options), 0)
+        self.assertFalse(target.exists())
+        self.assertFalse(Path(".zcode").exists())
+        self.assertFalse(Path(".agents").exists())
+
+    def test_shared_skill_and_invalid_paths(self):
+        self.release(bundle({"SKILL.md": skill()}))
+        install = "install team/demo --scope user --agent dsh --yes"
+        Path.home().mkdir()
+        (Path.home() / "linked").symlink_to(self.root, target_is_directory=True)
+        for invalid in ("../outside", "/absolute", "a/../b", ".", "~/skills", "linked/skills"):
+            with self.subTest(directory=invalid):
+                self.assertEqual(self.command(install + " --skills-dir " + invalid), 1)
+        self.assertEqual(self.command("install team/demo --agent codex,dsh --yes"), 1)
+        self.assertFalse(cli.index_file().exists())
+        self.assertEqual(self.command(install), 0)
+        self.assertEqual(self.command("install team/demo --agent codex --yes --dry-run"), 1)
+        self.assertTrue((Path.home() / ".agents/skills/demo/SKILL.md").is_file())
+        self.assertFalse((Path.home() / ".zcode").exists())
+
+    def test_generic_mcp_handoff(self):
+        machine = {"aarch64": "arm64", "x86_64": "amd64"}.get(platform.machine(), platform.machine())
+        tag = platform.system().lower() + "-" + machine
+        self.meta.update(type="mcp", mcp=dict(transport="stdio", executables={tag: "run"}))
+        self.release(bundle({"run": """#!/bin/sh
+read line
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}'
+"""}))
+        command = launcher(cli.STATE)
+        self.enterContext(patch.object(cli.shutil, "which", return_value=command))
+        options = " team/demo --agent dsh --scope project --yes"
+        self.assertEqual(self.command("install" + options + " --skills-dir skills"), 1)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.command("install" + options + " --dry-run"), 0)
+            self.assertIn("仅准备 stdio", out.getvalue())
+        self.assertFalse(cli.STATE.exists())
+        self.assertEqual(self.command("install" + options), 0)
+        handle, entry = next(iter(cli.read_json(cli.index_file(), {}).items()))
+        path = Path(entry["path"])
+        self.assertTrue(path.is_relative_to(cli.STATE))
+        launch = {"command": command, "args": ["run", handle]}
+        self.assertEqual(json.loads(path.read_text())["mcpServers"]["demo"], launch)
+        self.assertFalse(any(Path(name).exists() for name in (".codex", ".zcode", ".dsh", ".agents")))
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.command("inspect" + options), 0)
+            self.assertIn(json.dumps(launch), out.getvalue())
+        with chdir(path.parent):
+            self.assertEqual(self.command("uninstall" + options), 1)
+        self.assertEqual(self.command("verify" + options), 0)
+        self.assertEqual(self.command("uninstall" + options), 0)
+        self.assertFalse(path.exists())
 
     def test_key_migration(self):
         db = sqlite3.connect(":memory:")

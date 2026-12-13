@@ -249,11 +249,17 @@ class MarketFlow(unittest.TestCase):
                 # A later alphabetical name ranks first after its second unique installer.
                 publish({**base, "name": "zeta", "version": "1.0.0"},
                                  {"SKILL.md": skill.replace("name: glossary", "name: zeta")})
-                for terminal, event_id in ((device, "a" * 32), (owner_terminal, "b" * 32), (device, "c" * 32)):
-                    result = terminal.post(root + "/events", json={
-                        "id": event_id, "name": "zeta", "version": "1.0.0", "agent": "codex", "stage": "installed",
-                    })
+                event = dict(name="zeta", version="1.0.0", stage="installed")
+                for invalid in ("../bad", "a"*65, "two words", "bad;id"):
+                    result = device.post(root + "/events", json=dict(event, id="a"*32, agent=invalid))
+                    self.assertEqual(result.status_code, 422)
+                for terminal, event_id, agent in ((device, "a"*32, "antigravity"), (owner_terminal, "b"*32, "dsh"),
+                                                   (device, "c"*32, "codex")):
+                    result = terminal.post(root + "/events", json=dict(event, id=event_id, agent=agent))
                     self.assertEqual(result.status_code, 200)
+                agents = bob.get(root + "/metrics").json()["agents"]
+                for agent in ("antigravity", "dsh"):
+                    self.assertIn(dict(agent=agent, total=1), agents)
                 listing = bob.get(root + "/plugins?order=popular").json()
                 self.assertEqual([(item["manifest"]["name"], item["installs30d"]) for item in listing],
                                  [("zeta", 2), ("glossary", 1)])

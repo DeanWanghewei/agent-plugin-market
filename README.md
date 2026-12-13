@@ -1,6 +1,6 @@
 # Agent Hub
 
-团队内部的 Agent 资源市场，支持 Skill、MCP、角色、提示词、规则、智能体、工作流和智能体团队。当前版本可单机运行，包含 Web 市场、公司 SSO 适配、租户及成员管理、ZIP 与登记 Git 源提交、所有者 CLI 推送、人工审批、签名分发、热门排序、评论和安装看板，以及面向 Codex 和 ZCode 的 `agpm` 客户端。
+团队内部的 Agent 资源市场，支持 Skill、MCP、角色、提示词、规则、智能体、工作流和智能体团队。当前版本可单机运行，包含 Web 市场、公司 SSO 适配、租户及成员管理、ZIP 与登记 Git 源提交、所有者 CLI 推送、人工审批、签名分发、热门排序、评论和安装看板，以及面向不同 Agent 的 `agpm` 客户端。
 
 ## 分享和使用资源
 
@@ -40,8 +40,8 @@
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.2.4.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.4.tgz"
+cp ./agent-plugin-market-0.2.5.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.5.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
@@ -116,9 +116,25 @@ python -m zipfile -c /tmp/agpm-glossary.zip /tmp/agpm-glossary/SKILL.md
 
 ## 安装与验证
 
-在 Skill 或 MCP 详情中点击「复制 Agent 安装提示语」，粘贴到正在使用的 Codex 或 ZCode 对话里。默认给当前 Agent 安装，范围为「个人全局」。仅限项目使用时，复制前选「当前项目」，在目标项目里发起对话。提示语会固定市场、租户和版本，指导 Agent 预演安装、扫描插件中的绝对路径和失效引用、核实本机位置并验证修复。也可展开「手动安装」，指定目标 Agent 或留到终端里选择，再复制命令。
+在 Skill 或 MCP 详情中点击「复制 Agent 安装提示语」，粘贴到当前 Agent 的对话里。默认范围为「个人全局」。仅限项目使用时，复制前选「当前项目」，在目标项目里发起对话。提示语会固定市场、租户和版本，指导 Agent 核实接入方式、预演安装、检查插件中的绝对路径和失效引用并验证修复。也可展开「手动安装」，填写目标 Agent 标识或留空在终端选择，再复制命令。
 
-无需手动全局安装。Agent 可在用户目录准备客户端，MCP 启动时会继续使用它。安装提示语需要 agpm 0.2.4 或更高版本。规则、智能体、工作流和智能体团队详情支持「复制 Agent 接入提示语」，包含正文及直接引用的指定版本。已下架或撤销的引用会阻止生成接入提示语。
+无需手动全局安装。Agent 可在用户目录准备客户端，MCP 启动时会继续使用它。安装提示语需要 agpm 0.2.5 或更高版本。规则、智能体、工作流和智能体团队详情支持「复制 Agent 接入提示语」，包含正文及直接引用的指定版本。已下架或撤销的引用会阻止生成接入提示语。
+
+### 给新 Agent 安装
+
+`--agent` 接受自定义标识，例如 `antigravity`、`dsh` 或 `my-agent`。用小写字母或数字，单词之间可加连字符，最长 64 个字符。标识用于本机维护和安装统计。`agpm doctor` 仅探测内置适配的 Codex 和 ZCode。新 Agent 无需在市场登记，先核对其支持的资源类型和范围。
+
+- **Skill** 默认使用 `.agents/skills`，ZCode 使用 `.zcode/skills`。其他目录用 `--skills-dir` 指定相对用户主目录或项目根目录的父目录，客户端会追加技能名。多个 Agent 读取同一目录时只安装一次，用原标识维护。更新、回退、验证和卸载沿用登记的目录。
+- **本地 stdio MCP** 对 Codex 和 ZCode，客户端直接维护原生配置。对其他 Agent，客户端在自己的状态目录保存启动参数。确认信任后，按目标 Agent 的方式注册 `agpm inspect` 输出的 `command` 和 `args`，保留参数顺序和边界。更新、重配或回退后核对参数，卸载时同步移除原生注册。安装统计记录本机写入，握手通过只说明启动器可用，加载结果需在 Agent 中确认。
+
+下面仅演示参数。请先核实目标 Agent 支持的目录和 stdio 接入方式，把示例目录换成实际路径。
+
+```sh
+agpm install data/glossary@1.0.0 --agent antigravity --scope project --skills-dir .example/skills --dry-run
+agpm install data/catalog --agent dsh --dry-run
+```
+
+### 本机适配与验证
 
 - **Skill** 优先使用本地配置。必须改动现有文件时，在原目录修复并审阅全部差异，执行 `agpm adapt data/glossary` 登记本机摘要，再执行 `agpm verify data/glossary`。适配后的验证只确认本机内容符合已登记状态，原始签名不覆盖本机修改。更新或回退前先自行保留差异，再用 `agpm adapt data/glossary --reset` 恢复原件。更新后重新适配。旧版创建的 `-local` 副本不受管理，迁移后请单独检查和清理。
 - **MCP** 使用 `agpm install data/catalog --agent codex --dry-run` 核对输入定义。安装、更新和配置支持重复传入非敏感的 `--set folder=/tmp` 等参数。非交互安装可用 `--yes` 接受默认值。缺必填值或含秘密字段时需补足参数或使用交互终端。已安装的 MCP 使用 `agpm configure data/catalog --set folder=/tmp --yes` 可保留密钥，只更新非敏感配置。不传 `--set` 时交互重配。通过 `agpm inspect data/catalog` 查看入口、权限和脱敏变量。确认信任后再验证，随后重载 Agent。

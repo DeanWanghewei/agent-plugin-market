@@ -27,7 +27,7 @@ from .auth import CredentialsRejected, ProviderUnavailable, providers
 
 from .imports import candidates, remote_snapshot, select_folder
 from .package import COMPOSITES, DOCUMENTS, document_bundle, document_text
-from .package import archive, MAX_ARCHIVE, SLUG, canonical, digest, inspect_bundle
+from .package import archive, MAX_ARCHIVE, SLUG, canonical, digest, inspect_bundle, valid_agent
 
 ROOT = Path(os.getenv("AGPM_DATA", ".var")).resolve()
 ROOT.mkdir(mode=0o700, exist_ok=True, parents=True)
@@ -939,7 +939,7 @@ def review_artifact(tenant: str, name: str, version: str, request: Request):
 def events(tenant: str, request: Request, body: dict):
     event_id, name, version, agent, stage = (field(body, k, 80) for k in ("id", "name", "version", "agent", "stage"))
     reason = body.get("reason", "")
-    if (not re.fullmatch(r"[a-f0-9]{32}", event_id) or agent not in ("zcode", "codex")
+    if (not re.fullmatch(r"[a-f0-9]{32}", event_id) or not valid_agent(agent)
             or stage not in ("installed", "failed", "verified", "verify_failed", "updated", "rolled_back")
             or reason not in ("", "configuration", "download", "verification", "runtime")):
         raise HTTPException(422)

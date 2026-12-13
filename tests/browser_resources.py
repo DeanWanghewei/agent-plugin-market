@@ -98,7 +98,8 @@ def check(page):
             if kind == "team":
                 assert "--agent AGENT --yes" in copied
                 assert "agpm install one/sdk@2.0.0" in copied and "明确回复同意" in copied
-                assert "默认安装到你当前所在的 Agent" in copied and "--agent codex 或 --agent zcode" in copied
+                assert "默认安装到你当前所在的 Agent" in copied and "--agent dsh" in copied
+                assert "command 和 args" in copied and "实际加载" in copied
         page.click("#close")
     page.goto("https://hub.test/?resource=two%2Fsummarize%401.0.0")
     expect(page.locator("#documentBody")).to_have_text(body)

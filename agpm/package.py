@@ -15,6 +15,10 @@ DOCUMENTS = {kind: kind.upper() + ".md" for kind in ("role", "prompt", "rule", *
 RESOURCE_TYPES = ("skill", "mcp", *DOCUMENTS)
 
 
+def valid_agent(value):
+    return len(value) <= 64 and bool(SLUG.fullmatch(value))
+
+
 def document_text(files, kind):
     filename = DOCUMENTS[kind]
     data = files.get(filename, b"")

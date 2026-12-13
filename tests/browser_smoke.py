@@ -1,4 +1,5 @@
 """Run with python tests/browser_smoke.py after installing Playwright and Chromium."""
+import shlex
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -21,7 +22,7 @@ def fixture(route):
     if path == "api/device/approve":
         return route.fulfill(json=dict(name="Laptop", publish=False))
     if path == "api/client":
-        return route.fulfill(json={"version": "0.2.4", "available": True})
+        return route.fulfill(json={"version": "0.2.5", "available": True})
     if path == "api/t/one/plugins":
         kind = parse_qs(urlsplit(route.request.url).query).get("kind", [""])[0]
         if kind in ("skill", "mcp"):
@@ -52,7 +53,7 @@ def check_install(page):
     prompt = page.evaluate("window.copied")
     assert "curl -fsS" in prompt and "--save --ignore-scripts" in prompt and "--no-save" not in prompt
     assert 'export PATH="' in prompt and "目录内增删文件" in prompt
-    assert "--scope user" in prompt and "--agent codex 或 --agent zcode" in prompt
+    assert "--scope user" in prompt and "--agent antigravity" in prompt and "--skills-dir" in prompt
     assert "默认安装到你当前所在的 Agent" in prompt and "无法识别当前 Agent" in prompt
     assert "说明内容不应进入指令" not in prompt
     assert "绝对路径" in prompt and "SKILL.md" in prompt and "agpm adapt" in prompt and "-local" not in prompt
@@ -77,13 +78,26 @@ def check_install(page):
     expect(page.locator("#copy")).to_be_hidden()
     page.click("#manual summary")
     expect(page.locator("#command")).to_have_text("agpm install " + base + " --scope project")
-    page.check('#target [value="codex"]')
+    page.fill("#target", "codex")
     page.click("#copyInstallPrompt")
     assert page.evaluate("window.copied") == prompt
     expect(page.locator("#copyInstallPrompt")).to_be_in_viewport()
     expect(page.locator("#close")).to_be_in_viewport()
     page.click("#copy")
     assert page.evaluate("window.copied") == f"agpm install {base} --agent codex --scope project"
+    page.fill("#target", "other;echo")
+    expect(page.locator("#copy")).to_be_disabled()
+    expect(page.locator("#command")).not_to_contain_text("other;echo")
+    page.fill("#target", "antigravity")
+    page.fill("#skillsDir", "../elsewhere")
+    expect(page.locator("#copy")).to_be_disabled()
+    folder = "custom agent's/skills"
+    page.fill("#skillsDir", folder)
+    page.click("#copy")
+    assert shlex.split(page.evaluate("window.copied")) == [
+        "agpm", "install", *base.split(), "--agent", "antigravity", "--scope", "project", "--skills-dir", folder]
+    assert page.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth")
+    assert page.locator("#installPrompt").text_content() == prompt
     position = page.locator("#detailScroll").evaluate("e => e.scrollTop")
     assert position > 0
     page.click("#toggleComments")
@@ -107,10 +121,13 @@ def check_install(page):
     page.click("[data-detail]")
     expect(page.locator("#target")).to_be_hidden()
     page.click("#manual summary")
-    page.check('#target [value="zcode"]')
+    expect(page.locator("#skillsDir")).to_have_count(0)
+    page.fill("#target", "zcode")
     expect(page.locator("#command")).to_have_text(f"agpm install {base} --agent zcode --scope user")
     page.check('#scope [value="project"]')
     expect(page.locator("#command")).to_have_text(f"agpm install {base} --agent zcode --scope project")
+    page.fill("#target", "dsh")
+    expect(page.locator("#command")).to_have_text(f"agpm install {base} --agent dsh --scope project")
     page.check('#scope [value="user"]')
     page.click("#manual summary")
     page.evaluate("() => { navigator.clipboard.writeText = async () => { throw Error('denied') } }")
@@ -118,7 +135,8 @@ def check_install(page):
     expect(page.locator("#installPrompt")).to_be_visible()
     prompt = page.evaluate("getSelection().toString()")
     assert prompt == page.locator("#installPrompt").text_content()
-    assert f"agpm configure {base} --scope user" in prompt and "--agent codex 或 --agent zcode" in prompt
+    assert f"agpm configure {base} --scope user" in prompt and "--agent dsh" in prompt
+    assert "command 和 args" in prompt and "stdio" in prompt and "实际加载" in prompt
     assert "--agent zcode --scope user" not in prompt
     assert "握手" in prompt and "agpm inspect" in prompt and "SKILL.md" not in prompt
     assert "128 KiB" in prompt and "--set" in prompt and "重启会话" in prompt
