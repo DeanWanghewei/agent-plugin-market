@@ -238,7 +238,32 @@ async function showLogin() {
     await start();
   });
 }
-let clientInfo;
+let clientInfo, detectedTarget;
+const clientLabels = {
+  "darwin-arm64": "macOS · Apple Silicon",
+  "windows-amd64": "Windows · x64",
+  "linux-amd64": "Linux · x64",
+  npm: "npm · macOS / Linux",
+};
+
+async function detectClient() {
+  const hints = navigator.userAgentData;
+  const os = hints?.platform || navigator.platform;
+  let arch;
+  try {
+    arch = (await hints?.getHighEntropyValues(["architecture"]))?.architecture;
+  } catch { /* Architecture hints are optional. */ }
+  if (/Mac/i.test(os) && !navigator.maxTouchPoints) return arch === "x86" ? "npm" : "darwin-arm64";
+  if (/Win/i.test(os)) return arch === "arm" ? null : "windows-amd64";
+  if (/Linux/i.test(os) && !/Android/i.test(navigator.userAgent))
+    return arch === "arm" || /arm|aarch/i.test(os) ? "npm" : "linux-amd64";
+  return null;
+}
+
+function clientTarget(info) {
+  if (info?.platforms?.[detectedTarget]) return detectedTarget;
+  return detectedTarget && detectedTarget !== "windows-amd64" && info?.available ? "npm" : null;
+}
 async function start() {
   const requested = new URLSearchParams(location.search).get("resource");
   if (requested) sessionStorage.setItem("agpmResource", requested);
@@ -249,7 +274,7 @@ async function start() {
     await showLogin();
     return;
   }
-  clientInfo = await api("/client").catch(() => null);
+  [clientInfo, detectedTarget] = await Promise.all([api("/client").catch(() => null), detectClient()]);
   document.body.classList.remove("signed-out");
   document.querySelector(".brand").innerHTML = hubMark();
   selectedTenant = user.tenants.find((item) => item.id === sessionStorage.getItem("agpmTenant")) || user.tenants[0];
@@ -720,14 +745,78 @@ ${clientPath} &&
 agpm --version`;
 }
 
+function nativeInstall(info, target) {
+  const {sha256, version} = info.platforms[target].descriptor;
+  if (!/^[a-f0-9]{64}$/.test(sha256) || !/^\d+\.\d+\.\d+$/.test(version) || version !== info.version)
+    throw new Error("客户端版本或摘要无效");
+  const url = `${location.origin}/api/client/download/${target}`;
+  const bypass = isTailnet() ? ` --noproxy ${location.hostname}` : "";
+  const folder = `${version}-${sha256.slice(0,12)}`;
+  if (target === "windows-amd64") {
+    const dir = `$HOME\\.local\\share\\agent-hub\\bin\\${folder}`;
+    const path = `$env:Path = "${dir};$env:Path"`;
+    const command = String.raw`& {
+  $ErrorActionPreference = 'Stop'
+  if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Requires Windows x64' }
+  $dir = "${dir}"
+  [IO.Directory]::CreateDirectory($dir) | Out-Null
+  $tmp = Join-Path $dir ("agpm-" + [guid]::NewGuid() + ".exe")
+  $dest = Join-Path $dir 'agpm.exe'
+  try {
+    if (Test-Path -LiteralPath $dest) {
+      $file = Get-Item -LiteralPath $dest
+      if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+          (Get-FileHash -LiteralPath $dest).Hash -ne '${sha256}') { throw 'Existing file differs' }
+    } else {
+      curl.exe -fsS${bypass} '${url}' -o $tmp
+      if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $tmp).Hash -ne '${sha256}') { throw 'Download or SHA-256 check failed' }
+      [IO.File]::Move($tmp, $dest)
+    }
+    & $dest --version
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot start agpm' }
+    ${path}
+  } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp } }
+}`;
+    return {path, command};
+  }
+  const mac = target === "darwin-arm64";
+  const path = 'export PATH="$HOME/.local/share/agent-hub/bin/' + folder + ':$PATH"';
+  const command = `(
+  [ "$(uname -s)-$(uname -m)" = "${mac ? "Darwin-arm64" : "Linux-x86_64"}" ] || { echo 'Platform mismatch' >&2; exit 1; }
+  dir="$HOME/.local/share/agent-hub/bin/${folder}"
+  mkdir -p "$dir" || exit 1
+  check() { printf '%s  %s\\n' '${sha256}' "$1" | ${mac ? "shasum -a 256" : "sha256sum"} -c -; }
+  if [ -e "$dir/agpm" ] || [ -L "$dir/agpm" ]; then
+    [ -f "$dir/agpm" ] && [ ! -L "$dir/agpm" ] || exit 1
+    check "$dir/agpm" || exit 1
+  else
+    tmp=$(mktemp "$dir/.agpm.XXXXXXXX") || exit 1
+    trap 'rm -f "$tmp"' EXIT
+    curl -fsS${bypass} '${url}' -o "$tmp" || exit 1
+    check "$tmp" || exit 1
+    chmod 700 "$tmp" || exit 1
+    ln "$tmp" "$dir/agpm" || exit 1
+  fi
+  "$dir/agpm" --version
+) && ${path}`;
+  return {path, command};
+}
+
 function setupPrompt(team) {
-  return `先执行下方 PATH 命令并检查 agpm --version，已有 0.2.5 或以上版本就复用。否则确认市场来源可信，检查 Node.js 18+、Python 3.11+、venv 和 pip，按需申请网络和用户目录写入权限（~/.npm、~/.local/share/agent-hub、~/.local/state/agpm）。首次初始化预留至少 5 分钟，内网请先核对并设置可信的 PIP_INDEX_URL，离线用 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向本机依赖包目录。
-${clientInstall(clientInfo)}
-任何一步失败请停止并报告。参见 ${location.origin}/guide.html#install 。保留客户端及安装包供后续维护。每个新终端都要先执行下面的 PATH 命令，发给我的命令也要附带它和必要的 AGPM_PYTHON 设置。告诉我如何将 PATH 加到 shell 启动文件，未经同意不要修改。
-${clientPath}
+  const target = clientTarget(clientInfo);
+  const native = target && target !== "npm" ? nativeInstall(clientInfo, target) : null;
+  const path = native?.path || (target === "npm" ? clientPath : "");
+  const prepare = native ? `确认目标系统为 ${clientLabels[target]}，使用 ${target === "windows-amd64" ? "PowerShell" : "终端"} 从可信市场下载并校验。平台不符时停止，改从「客户端」选择实际平台。\n${native.command}` :
+    target === "npm" ? `检查 Node.js 18+、Python 3.11+、venv 和 pip，内网需可信 PIP_INDEX_URL，离线用 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向本机依赖包目录。\n${clientInstall(clientInfo)}` :
+    "请停止并让我在市场「客户端」中选择本机适用的版本，缺包时联系管理员。";
+  const check = native ? "先按以下命令校验并复用已有文件，缺失时安装。校验前不要执行文件。" :
+    "先检查 agpm --version，已有 0.2.5 或以上版本就复用。否则按下列说明准备客户端。";
+  return `${check}按需申请网络和用户目录写入权限。${prepare}
+任何一步失败请停止并报告。参见 ${location.origin}/guide.html#install 。保留客户端目录供后续维护。每个新终端都要先执行下面的 PATH 命令，发给我的命令也要附带它。未经同意不要修改启动文件。
+${path}
 agpm whoami --market ${location.origin}
 若提示市场未注册或未登录，把所需命令发给我，等我在本机交互终端核对公钥、授权设备并回复完成。已注册或已通过环境变量配置市场则跳过注册。不要在非交互子进程中运行登录命令，也不要代我信任公钥。
-${clientPath}
+${path}
 ${marketRegistration(team)}
 agpm login --market ${location.origin}`;
 }
@@ -789,9 +878,11 @@ function attachInstall(item) {
         directory.split("/").includes("..") || !directory.split("/").some(part => part && part !== "."))) {
       error = "请输入有效的相对目录，不能包含 .. 或使用绝对路径。";
     }
+    const powershell = detectedTarget === "windows-amd64";
+    if (powershell && directory && /[:‘’‚‛]/.test(directory)) error = "请输入 Windows 支持的相对目录。";
     $("copy").disabled = !!error;
     $("command").textContent = error || "agpm install " + base + (target ? " --agent " + target : "") +
-      " --scope " + scope() + (directory ? " --skills-dir '" + directory.replaceAll("'", "'\\''") + "'" : "");
+      " --scope " + scope() + (directory ? " --skills-dir '" + directory.replaceAll("'", powershell ? "''" : "'\\''") + "'" : "");
     resetCommand();
   };
   const renderScope = () => {
@@ -885,17 +976,49 @@ function marketRegistration(team) {
 }
 
 async function client() {
-  const info = await api("/client");
-  dialog("连接本市场", `<p>需要 Node.js 18+ 与 Python 3.11+。${info.available ? '<a href="/api/client/download" download>下载客户端包</a>，或执行以下命令。' : '本市场未部署客户端包。'}</p>
-    <div class="code" id="clientCommand"></div>
-    <p>注册时核对管理员提供的公钥，登录后确认终端里的设备码。已注册的地址可直接使用。</p>
-    <a href="/guide.html#markets" target="_blank" rel="noopener">多市场配置与登录说明 ↗</a>`);
-  $("clientCommand").textContent = [
-    clientInstall(info),
-    marketRegistration(tenant()),
-    `agpm login --market ${location.origin}`,
-    `agpm whoami --market ${location.origin}`,
-  ].join("\n");
+  const info = clientInfo = await api("/client");
+  const preferred = clientTarget(info);
+  dialog("下载客户端 · v" + escape(info.version), `
+    <label for="clientTarget">选择运行 agpm 的系统</label>
+    <select id="clientTarget">
+      ${preferred ? "" : '<option value="">请选择平台</option>'}
+      ${Object.entries(clientLabels).map(([id, label]) => {
+        const available = id === "npm" ? info.available : info.platforms?.[id];
+        return `<option value="${id}" ${id === preferred ? "selected" : ""} ${available ? "" : "disabled"}>${label}${available ? "" : "（未部署）"}</option>`;
+      }).join("")}
+    </select>
+    <div id="clientOptions"></div>
+    <h3>连接本市场</h3>
+    <p>首次注册时请核对管理员提供的公钥，已注册可跳过第一行。登录时确认终端里的设备码。</p>
+    <div class="code" id="clientConnect"></div>
+    <a href="/guide.html#install" target="_blank" rel="noopener">安装与登录说明 ↗</a>`);
+  $("clientConnect").textContent = [marketRegistration(tenant()), `agpm login --market ${location.origin}`,
+    `agpm whoami --market ${location.origin}`].join("\n");
+  const render = () => {
+    const target = $("clientTarget").value;
+    const panel = $("clientOptions");
+    if (!target) {
+      panel.innerHTML = "<p>请确认系统和架构。缺少对应版本时，请联系管理员。</p>";
+      return;
+    }
+    const npm = target === "npm";
+    const meta = info.platforms?.[target]?.descriptor;
+    const shell = target === "windows-amd64" ? "PowerShell" : "终端";
+    const {command, path} = npm ? {command: clientInstall(info), path: clientPath} : nativeInstall(info, target);
+    panel.innerHTML = `<p>${npm ? "需要 Node.js 18+ 和 Python 3.11+。" : "独立可执行文件，已包含运行环境。"}可直接下载，或复制安装命令到${shell}执行。</p>
+      <div class="row client-actions">
+        <a class="download" href="/api/client/download${npm ? "" : "/" + target}" download>直接下载${npm ? " .tgz" : " · " + (meta.size / 1048576).toFixed(1) + " MB"}</a>
+        <button id="copyClient" class="copy-action">${icon("copy")}<span>复制安装命令</span></button>
+      </div>
+      ${npm ? "" : `<p class="client-hash">SHA-256 <code>${escape(meta.sha256)}</code></p>`}
+      <details class="fold"><summary>查看安装命令</summary><div class="code" id="clientCommand"></div></details>
+      <p>使用安装命令后，请保留安装目录。新终端先执行</p><div class="code" id="clientPath"></div>`;
+    $("clientCommand").textContent = command;
+    $("clientPath").textContent = path;
+    attachCopy($("copyClient"), $("clientCommand"));
+  };
+  $("clientTarget").onchange = render;
+  render();
 }
 
 function device() {

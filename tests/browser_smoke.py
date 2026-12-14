@@ -211,8 +211,50 @@ def check(page):
     assert not errors, errors
 
 
+def check_downloads(page):
+    data = {"version": "0.2.6", "available": True, "platforms": {
+        target: {"descriptor": {"sha256": "c"*64, "size": 10485760, "version": "0.2.6"}}
+        for target in ("darwin-arm64", "linux-amd64", "windows-amd64")
+    }}
+    page.route("**/*", fixture)
+    page.route("**/api/client", lambda route: route.fulfill(json=data))
+    page.add_init_script("""Object.defineProperty(navigator, 'userAgentData', {value: {
+      platform:'Windows', getHighEntropyValues:async () => ({architecture:'x86'})}})""")
+    page.set_viewport_size({"width": 320, "height": 800})
+    page.goto("https://hub.test/")
+    page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text }")
+    page.click("#client")
+    expect(page.locator("#clientTarget")).to_have_value("windows-amd64")
+    for target, check in (("windows-amd64", "Get-FileHash"), ("linux-amd64", "sha256sum"), ("darwin-arm64", "shasum")):
+        page.select_option("#clientTarget", target)
+        expect(page.locator("#drawer a[download]")).to_have_attribute("href", "/api/client/download/" + target)
+        page.click("#copyClient")
+        expect(page.locator("#copyClient")).to_have_text("已复制")
+        command = page.evaluate("window.copied")
+        assert check in command and "c"*64 in command and "npm" not in command
+        assert page.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth")
+    page.select_option("#clientTarget", "npm")
+    expect(page.locator("#clientCommand")).to_contain_text("npm install")
+    page.click("#close")
+    page.click('[data-kind="skill"]')
+    page.click("[data-detail]")
+    prompt = page.locator("#installPrompt").text_content()
+    assert "Get-FileHash" in prompt and "windows-amd64" in prompt and "npm install" not in prompt
+    assert "先执行下方 PATH" not in prompt
+    assert prompt.index("Get-FileHash") < prompt.index("$env:Path")
+    page.click("#manual summary")
+    page.fill("#skillsDir", "agent's folder")
+    expect(page.locator("#command")).to_contain_text("--skills-dir 'agent''s folder'")
+    data["platforms"].pop("windows-amd64")
+    page.reload()
+    page.click("#client")
+    expect(page.locator("#drawer a[download]")).to_have_count(0)
+    expect(page.locator("#clientTarget option[value=windows-amd64]")).to_be_disabled()
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         check(browser.new_page())
+        check_downloads(browser.new_page())
         browser.close()

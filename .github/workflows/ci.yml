@@ -34,3 +34,51 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: python tests/browser_smoke.py
       - run: python tests/browser_resources.py
+  client:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, target: darwin-arm64}
+          - {os: windows-2022, target: windows-amd64}
+          - {os: ubuntu-22.04, target: linux-amd64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install ".[standalone]"
+      - run: python scripts/build_client.py ${{ matrix.target }}
+      - run: python tests/native_install.py ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-${{ matrix.target }}
+          path: dist/clients/
+          if-no-files-found: error
+  distribution:
+    needs: client
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: client-*
+          merge-multiple: true
+          path: dist/clients
+      - run: python -m pip wheel --no-deps --wheel-dir dist .
+        env:
+          AGPM_BUNDLE_CLIENTS: dist/clients
+      - run: |
+          python -m pip install '.[server]'
+          python -m pip install --force-reinstall --no-deps dist/*.whl
+          cd "$RUNNER_TEMP"
+          AGPM_DATA="$RUNNER_TEMP/market" python -c 'from agpm.server import native_clients; assert len(native_clients) == 3'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-hub-server
+          path: dist/*.whl
+          if-no-files-found: error

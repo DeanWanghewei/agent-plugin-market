@@ -1,1 +1,2 @@
 include package.json bin/agpm.cjs bin/prepare.py
+include scripts/build_client.py scripts/standalone.py

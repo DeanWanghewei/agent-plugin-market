@@ -853,3 +853,7 @@ body:has(#sheet[open]){overflow:hidden}
   #toggleComments>span{gap:4px}
   .detail-actions button{font-size:13px;padding-inline:9px}
 }
+#clientTarget{display:block;width:100%;margin:8px 0 12px}
+.client-actions{gap:10px;flex-wrap:wrap}
+.client-hash{overflow-wrap:anywhere;font-size:13px;color:var(--mut)}
+#clientConnect,#clientPath{white-space:pre-wrap}

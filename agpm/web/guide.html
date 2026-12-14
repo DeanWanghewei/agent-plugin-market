@@ -38,11 +38,15 @@
 <p>Git 和 ZIP 导入时，在 <code>plugin.json</code> 同级放置正文。类型与文件名分别为 role / ROLE.md、prompt / PROMPT.md、rule / RULE.md、agent / AGENT.md、workflow / WORKFLOW.md、team / TEAM.md。这六类只分发清单和正文。可先下载一个已发布版本的 ZIP 作为示例。</p>
 </section>
 <section id="install"><h2>安装客户端</h2>
-<p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。登录后点击「客户端」下载同版本安装包，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
+<p>登录后打开「客户端」，选择实际运行命令的系统。独立版支持 macOS Apple Silicon、Windows x64 和 Linux x64，无需预装 Node.js 或 Python。若平台未部署，请联系管理员。</p>
+<p>推荐在可信市场复制安装命令，粘贴到终端或 Windows x64 PowerShell。命令会从本市场下载并校验 SHA-256，按版本安装到用户目录，仅设置当前终端的 PATH。新终端请重新执行弹窗中的 PATH 命令。执行 <code>agpm doctor</code>，再按<a href="#markets">多市场管理</a>注册并登录。</p>
+<p>也可直接下载。使用 macOS 的 <code>shasum -a 256</code>、Linux 的 <code>sha256sum</code> 或 Windows 的 <code>Get-FileHash</code> 核对页面摘要。将文件放到 PATH 下的固定目录，命名为 agpm 或 agpm.exe。macOS 和 Linux 还需执行 <code>chmod 700 agpm</code>。系统拦截时请联系管理员。更新后保留旧目录，直到引用旧路径的 MCP 已重配或卸载。</p>
+<h3>可选的 npm 客户端</h3>
+<p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。登录后点击「客户端」选择 npm 并下载同版本安装包，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
 <pre>client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.2.5.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.5.tgz"
+cp ./agent-plugin-market-0.2.6.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.6.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
 agpm doctor</pre>

@@ -2,14 +2,12 @@
 import argparse
 import base64
 from contextlib import contextmanager
-import fcntl
 import getpass
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
-import selectors
 import shutil
 import socket
 import subprocess
@@ -100,7 +98,7 @@ def api(path, body=None, authenticated=True, binary=False, content_type="applica
 
 
 def read_json(path, default):
-    return json.loads(path.read_text()) if path.exists() else default
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
 
 
 def atomic_write(path, data, mode=0o600):
@@ -126,7 +124,13 @@ def save_json(path, value):
 def lock():
     STATE.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (STATE / ".lock").open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
         yield
 
 
@@ -318,11 +322,28 @@ def resolve(tenant, name, version):
     return data
 
 
+def validate_windows_path(relative):
+    import ntpath
+    from pathlib import PureWindowsPath
+    path = PureWindowsPath(relative)
+    if path.anchor or ".." in path.parts or any(
+        ntpath.isreserved(part) if hasattr(ntpath, "isreserved") else
+        part.endswith((".", " ")) or PureWindowsPath(part).is_reserved() or ":" in part
+        for part in path.parts
+    ):
+        raise ClientError(f"Windows 不支持该路径 · {relative}")
+
+
 def location(agent, kind, scope, name, skills_dir=None):
     base = Path.cwd() if scope == "project" else Path.home().resolve()
+    if os.name == "nt":
+        validate_windows_path(name)
+        validate_windows_path(agent)
     if kind == "skill":
         if skills_dir is None:
             skills_dir = ".zcode/skills" if agent == "zcode" else ".agents/skills"
+        if os.name == "nt":
+            validate_windows_path(skills_dir)
         directory = Path(skills_dir)
         if (directory.is_absolute() or not directory.parts or ".." in directory.parts
                 or skills_dir.startswith(("~", "-")) or "\\" in skills_dir or not skills_dir.isprintable()):
@@ -338,15 +359,19 @@ def location(agent, kind, scope, name, skills_dir=None):
     return STATE / "launchers" / (scope + "-" + digest(str(base).encode())[:16]) / f"{agent}.json"
 
 
+def is_link(path):
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
 def validate_path(path):
     for part in (path, *path.parents):
-        if part.is_symlink():
+        if is_link(part):
             raise ClientError(f"拒绝更改符号链接 · {path}")
 
 
 def config(path, agent):
     validate_path(path)
-    raw = path.read_text() if path.exists() else ""
+    raw = path.read_text(encoding="utf-8") if path.exists() else ""
     if agent == "codex":
         import tomlkit
         doc = tomlkit.parse(raw)
@@ -379,10 +404,10 @@ def file_hashes(path):
         return None
     actual = {}
     for entry in path.rglob("*"):
-        if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+        if is_link(entry) or not (entry.is_dir() or entry.is_file()):
             raise ClientError(f"目录包含链接或特殊文件 · {entry}")
         if entry.is_file():
-            actual[str(entry.relative_to(path))] = digest(entry.read_bytes())
+            actual[entry.relative_to(path).as_posix()] = digest(entry.read_bytes())
     return actual
 
 
@@ -399,6 +424,8 @@ def publish_files(files, destination, modes, old=None):
         staged = Path(temporary) / "new"
         staged.mkdir()
         for relative, content in files.items():
+            if os.name == "nt":
+                validate_windows_path(relative)
             target = staged / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             atomic_write(target, content, 0o700 if relative in modes else 0o600)
@@ -417,6 +444,11 @@ def keyring_backend():
     # Explicit platform backends exclude plaintext fallback stores.
     if sys.platform == "darwin":
         from keyring.backends.macOS import Keyring
+    elif sys.platform == "win32":
+        from keyring.backends.Windows import WinVaultKeyring
+        vault = WinVaultKeyring()
+        vault.persist = "local_machine"
+        return vault
     elif sys.platform.startswith("linux"):
         from keyring.backends.SecretService import Keyring
     else:
@@ -527,10 +559,11 @@ def target_entry(old, meta, agent, destination, handle, bundle):
     if old:
         out["previous"] = {k: v for k, v in old.items() if k != "previous"}
     if meta["type"] == "mcp":
-        executable = os.environ.get("AGPM_NPM_LAUNCHER") or shutil.which("agpm")
+        frozen = getattr(sys, "frozen", False)
+        executable = sys.executable if frozen else os.environ.get("AGPM_NPM_LAUNCHER") or shutil.which("agpm")
         if not executable:
             raise ClientError("请先从当前环境安装 agpm 命令并加入 PATH")
-        if os.environ.get("AGPM_NPM_LAUNCHER"):
+        if not frozen and os.environ.get("AGPM_NPM_LAUNCHER"):
             root = str(Path(__file__).resolve().parent.parent)
             bootstrap = ("import os,sys; sys.path.insert(0, sys.argv.pop(1)); "
                          "os.environ['AGPM_STATE_DIR']=sys.argv.pop(1); from agpm.cli import main; sys.exit(main())")
@@ -538,9 +571,12 @@ def target_entry(old, meta, agent, destination, handle, bundle):
                              "args": ["-I", "-c", bootstrap, root, str(STATE), "run", handle]}
         else:
             out["config"] = {"command": executable, "args": ["run", handle]}
-        arch = {"aarch64": "arm64", "x86_64": "amd64"}.get(platform.machine(), platform.machine())
+        machine = platform.machine().lower()
+        arch = {"aarch64": "arm64", "x86_64": "amd64"}.get(machine, machine)
         tag = platform.system().lower() + "-" + arch
         out["entrypoint"] = meta["mcp"]["executables"].get(tag)
+        if os.name == "nt" and out["entrypoint"] and not out["entrypoint"].lower().endswith(".exe"):
+            raise ClientError("Windows MCP 需要 .exe 入口")
         if not out["entrypoint"]:
             raise ClientError(f"插件未发布平台 {tag} 的运行产物")
     return out
@@ -759,10 +795,10 @@ def restore_runtime(entry, files):
     # Only repair missing managed files. Refuse to replace user edits or links.
     present = {}
     for item in path.rglob("*"):
-        if item.is_symlink() or not (item.is_dir() or item.is_file()):
+        if is_link(item) or not (item.is_dir() or item.is_file()):
             raise ClientError("运行目录包含非受管文件")
         if item.is_file():
-            key = str(item.relative_to(path))
+            key = item.relative_to(path).as_posix()
             if key not in expected or digest(item.read_bytes()) != expected[key]:
                 raise ClientError("运行目录已被修改，请先检查")
             present[key] = expected[key]
@@ -781,6 +817,8 @@ def prepare_run(entry):
     if not files_match(runtime, expected):
         raise ClientError("本地 MCP 文件已改变")
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TMPDIR") if key in os.environ}
+    if os.name == "nt":
+        env.update({k: os.environ[k] for k in ("SYSTEMROOT", "TEMP", "TMP", "USERPROFILE") if k in os.environ})
     for name, value in entry["env"].items():
         if isinstance(value, dict):
             value = keyring_backend().get_password("agpm:" + entry["secret_scope"], value["secret"])
@@ -795,6 +833,11 @@ def run(handle):
     if not entry or entry["kind"] != "mcp":
         raise ClientError("本机没有可信的 MCP 绑定")
     executable, env = prepare_run(entry)
+    if os.name == "nt":
+        if getattr(sys, "frozen", False):
+            import ctypes
+            ctypes.windll.kernel32.SetDllDirectoryW(None)
+        raise SystemExit(subprocess.call([str(executable)], env=env))
     os.execve(executable, [str(executable)], env)
 
 
@@ -815,18 +858,23 @@ def verify_local(handle, entry, handshake):
     initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "agpm", "version": __version__}}}
     with subprocess.Popen([launcher["command"], *launcher["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as process, selectors.DefaultSelector() as selector:
+                          stderr=subprocess.DEVNULL, start_new_session=os.name != "nt") as process:
         try:
             process.stdin.write(json.dumps(initialize).encode() + b"\n")
             process.stdin.flush()
-            selector.register(process.stdout, selectors.EVENT_READ)
-            deadline = time.monotonic() + 6
+            # Windows selectors only accept sockets. Python 3.12+ supports nonblocking pipes.
+            os.set_blocking(process.stdout.fileno(), False)
+            deadline = time.monotonic() + (20 if getattr(sys, "frozen", False) else 6)
             output = b""
             total = 0
             while time.monotonic() < deadline and total < 65536:
-                if not selector.select(max(0, deadline - time.monotonic())):
-                    break
-                chunk = os.read(process.stdout.fileno(), 4096)
+                try:
+                    chunk = process.stdout.read1(4096)
+                except BlockingIOError:
+                    chunk = None
+                if not chunk and process.poll() is None:
+                    time.sleep(0.02)
+                    continue
                 if not chunk:
                     break
                 total += len(chunk)
@@ -845,7 +893,21 @@ def verify_local(handle, entry, handshake):
                         return
             raise ClientError("MCP 握手失败或超时")
         finally:
-            if process.poll() is None:
+            process.stdin.close()
+            try:
+                process.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                # A one-file launcher has a bootloader parent and an MCP child.
+                if os.name == "nt":
+                    taskkill = Path(os.environ["SYSTEMROOT"]) / "System32/taskkill.exe"
+                    subprocess.run([taskkill, "/F", "/T", "/PID", str(process.pid)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    import signal
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                 process.kill()
 
 

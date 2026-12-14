@@ -31,17 +31,38 @@
 
 智能体、工作流和智能体团队可选填 `references`，最多引用 50 个本团队已发布的资源，每个标识只能选择一个版本。平台在提交和批准时检查引用。ZIP 保存引用清单，引用的内容需单独获取。平台不执行工作流或自动部署智能体。
 
+## 直接下载独立客户端
+
+登录市场，打开「客户端」，确认运行 agpm 的平台。支持 macOS Apple Silicon、Windows x64 和 Linux x64（glibc，CI 使用 Ubuntu 22.04）。浏览器可能隐藏架构，远程开发时请选择实际运行命令的系统。独立版包含 Python 和客户端依赖，无需安装 Node.js、npm 或访问公网包仓库。插件本身可能有额外的运行要求。
+
+- **复制安装命令**。在 macOS / Linux 终端或 Windows x64 PowerShell 执行。使用系统 curl 下载，校验 SHA-256 后放在用户目录 `~/.local/share/agent-hub/bin/<版本>-<摘要前缀>/`，仅更新当前终端 PATH。新终端请复制页面的 PATH 命令。再次执行会核对已有文件，冲突时停止。
+- **直接下载**。请从可信市场取得文件并核对 SHA-256（macOS 用 `shasum -a 256`，Linux 用 `sha256sum`，PowerShell 用 `Get-FileHash`）。放到固定的 PATH 目录，改名为 `agpm` 或 `agpm.exe`，macOS / Linux 执行 `chmod 700 agpm`。运行 `agpm --version`、`agpm doctor`，按弹窗提示注册市场并登录。系统若拦截未公证或未签名程序，请联系管理员。
+- **更新与回退**。重新复制安装命令即可并存新旧版本。切换 PATH 可回退。MCP 绑定引用安装时的绝对路径，迁移时用新版本运行 `agpm configure` 并复查注册。确认没有引用后再删除旧版本目录。Windows MCP 需要插件提供 `windows-amd64` 的 .exe 入口，秘密输入由系统凭据管理器保存。
+
+### 部署包含三平台客户端的服务端
+
+CI 的 `client` 任务分别在三种系统构建并测试独立客户端，`distribution` 汇总为 `agent-hub-server` 制品。下载其中的 wheel，安装到服务端环境并重启。也可在各目标系统用 Python 3.13 执行以下命令，构建过程不依赖 GitHub。
+
+```sh
+python -m pip install '.[standalone]'
+python scripts/build_client.py
+```
+
+将三个系统生成的 `dist/clients/` 内容（可执行文件及同名 .sha256）汇总在同一受信目录。源码部署默认读取 `dist/clients/`。在服务端构建目录执行 `AGPM_BUNDLE_CLIENTS=dist/clients python -m pip wheel --no-deps --wheel-dir dist .` 将三平台客户端打入 wheel，缺少任一版本或摘要不匹配时构建失败。普通 wheel 仍只内置 npm 客户端。任一部署都可用 `AGPM_CLIENT_DIR` 指定外部只读目录替代默认目录，允许只部署部分平台。添加、更新或撤回文件后重启服务，重新打开页面。
+
+服务端启动时校验版本化文件名、架构和 SHA-256，并在内存中保留有效文件。公开接口 `GET /api/client` 的 `platforms` 按 `darwin-arm64`、`windows-amd64`、`linux-amd64` 列出可用版本，下载路径为 `/api/client/download/<平台>`。原有 `available` 和 `/api/client/download` 仍指 npm 包。市场对每项 descriptor 按 `agpm.package.canonical` 编码签发 Ed25519 签名（signature 为 Base64），可用管理员提供的公钥独立核验。复制命令仅校验页面给出的摘要，请使用可信 HTTPS 或受信 Tailnet。部署目录应仅由发布者写入。系统级 Developer ID、公证、Authenticode 需另行配置，若给可执行文件签名，须在打包前重新生成摘要。
+
 ## 通过 npm 安装客户端
 
 支持 macOS 和 Linux，需要 Node.js 18+、Python 3.11+、venv 和 pip。首次运行时会从 PyPI 安装客户端依赖，后续命令复用独立环境。可设置 `AGPM_PYTHON` 指定 Python 解释器。
 
-从团队市场的「客户端」入口下载客户端包，在下载目录执行以下命令。把市场地址和签名公钥替换为管理员提供的值。
+从团队市场的「客户端」入口选择 npm 并下载客户端包，在下载目录执行以下命令。把市场地址和签名公钥替换为管理员提供的值。
 
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.2.5.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.5.tgz"
+cp ./agent-plugin-market-0.2.6.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.6.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'

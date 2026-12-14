@@ -6,6 +6,7 @@ from contextlib import closing
 from contextlib import contextmanager
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse, FileResponse
 from . import __version__
 from .client_package import build_client
+from .native import TARGETS, filename, read_client
 from .signing import load_signing_key
 from .auth import CredentialsRejected, ProviderUnavailable, providers
 
@@ -980,6 +982,30 @@ def metrics(tenant: str, request: Request, days: int = 30):
 CLIENT_NAME = f"agent-plugin-market-{__version__}.tgz"
 
 
+def load_clients():
+    root = Path(__file__).resolve().parent
+    default = root.parent / "dist/clients" if (root.parent / "package.json").is_file() else root / "clients"
+    directory = Path(os.getenv("AGPM_CLIENT_DIR") or default)
+    clients = {}
+    for target in TARGETS:
+        try:
+            data = read_client(directory, __version__, target)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as exc:
+            logging.getLogger(__name__).warning("跳过 %s 客户端 · %s", target, exc)
+            continue
+        descriptor = {"kind": "agpm-client", "target": target, "version": __version__,
+                      "filename": filename(__version__, target), "size": len(data), "sha256": digest(data)}
+        signature = base64.b64encode(signing_key.sign(canonical(descriptor))).decode()
+        clients[target] = ({"descriptor": descriptor, "signature": signature}, data)
+    return clients
+
+
+# Serve the exact bytes attested at startup, even during a deployment.
+native_clients = load_clients()
+
+
 @lru_cache(maxsize=1)
 def source_client(root):
     return build_client(root, __version__)
@@ -1003,12 +1029,24 @@ def client_package() -> Path | bytes | None:
 
 @app.get("/api/client")
 def client_info():
-    info = {"version": __version__, "available": bool(client_package())}
+    info = {"version": __version__, "available": bool(client_package()),
+            "platforms": {target: item[0] for target, item in native_clients.items()}}
     # Only publish credential-free HTTPS mirror URLs suitable for shell snippets.
     mirror = os.getenv("AGPM_PIP_INDEX_URL", "")
     if re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?", mirror):
         info["pipIndex"] = mirror
     return info
+
+
+@app.get("/api/client/download/{target}")
+def native_download(target: str):
+    if target not in native_clients:
+        raise HTTPException(404)
+    meta, data = native_clients[target]
+    name = meta["descriptor"]["filename"]
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"',
+                             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/api/client/download")

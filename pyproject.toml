@@ -9,6 +9,7 @@ requires-python = ">=3.11"
 dependencies = ["cryptography>=44", "tomlkit>=0.13", "keyring>=25"]
 
 [project.optional-dependencies]
+standalone = ["pyinstaller>=6.12,<7", "certifi"]
 server = ["fastapi>=0.115", "uvicorn>=0.34", "httpx>=0.28", "python-multipart>=0.0.20"]
 
 [project.scripts]
