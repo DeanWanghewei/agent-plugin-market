@@ -689,7 +689,7 @@ html[data-theme=dark]{color-scheme:dark}
 [data-theme=dark] .search input::placeholder{color:#9aafb2}
 @media(max-width:900px){
   header:has(nav){flex-wrap:wrap;height:auto;padding-top:12px;gap:4px}
-  nav{order:3;width:100%;height:46px;justify-content:space-between;gap:4px}
+  nav{order:3;width:100%;overflow-x:auto;white-space:nowrap;height:46px;justify-content:space-between;gap:4px}
 }
 @media(max-width:720px){
   .filters{gap:12px}

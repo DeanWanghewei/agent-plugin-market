@@ -1,0 +1,308 @@
+"""Single-node Linux release supervisor. Runs under a dedicated, non-root systemd user."""
+import argparse
+import base64
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import closing
+from urllib.parse import urlsplit
+
+import httpx
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+
+def save(path, value):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write(json.dumps(value).encode())
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(stream.name, path)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def verify(payload, key, repo):
+    envelope = json.loads(payload)
+    raw = base64.b64decode(envelope["payload"], validate=True)
+    key.verify(base64.b64decode(envelope["signature"], validate=True), raw)
+    info = json.loads(raw)
+    if (info["repo"] != repo or not re.fullmatch(r"(0|[1-9]\d{0,8})(\.(0|[1-9]\d{0,8})){2}", info["version"])
+            or not re.fullmatch("[0-9a-f]{40}", info["commit"])
+            or not re.fullmatch("[0-9a-f]{64}", info["sha256"])
+            or type(info["build"]) is not int or info["build"] < 1
+            or not isinstance(info["notes"], str) or len(info["notes"]) > 4000):
+        raise ValueError("Invalid release")
+    return info
+
+
+def newer(candidate, current):
+    return (candidate["build"] > current["build"]
+            and tuple(map(int, candidate["version"].split("."))) >= tuple(map(int, current["version"].split("."))))
+
+
+def snapshot(source, destination):
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src, \
+            closing(sqlite3.connect(destination)) as dest:
+        src.backup(dest)
+        if dest.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("Database check failed")
+
+
+class Supervisor:
+    def __init__(self):
+        self.root = Path(os.environ["AGPM_UPDATE_DIR"]).resolve()
+        self.data = Path(os.environ["AGPM_DATA"]).resolve()
+        self.db = self.data / "market.sqlite3"
+        if self.data == self.root or self.data.is_relative_to(self.root):
+            raise ValueError("Keep the database outside the deployment directory")
+        self.repo = os.getenv("AGPM_UPDATE_REPO", "DeanWanghewei/agent-plugin-market")
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", self.repo):
+            raise ValueError("Invalid repository")
+        self.key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(os.environ["AGPM_UPDATE_PUBLIC_KEY"]))
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.lock = (self.root / "lock").open("a")
+        fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.path = self.root / "state.json"
+        self.request = self.root / "request.json"
+        self.guard = self.root / "maintenance"
+        self.port = int(os.getenv("AGPM_PORT", "8000"))
+        self.state = json.loads(self.path.read_bytes()) if self.path.exists() else {"history": []}
+        self.child = None
+
+    def fetch(self, endpoint, limit, binary=False):
+        headers = {"Accept": "application/octet-stream" if binary else "application/vnd.github+json"}
+        if token := os.getenv("AGPM_UPDATE_TOKEN_FILE"):
+            headers["Authorization"] = "Bearer " + Path(token).read_text().strip()
+        url = f"https://api.github.com/repos/{self.repo}/releases/{endpoint}"
+        with httpx.Client(timeout=30, trust_env=False) as client:
+            for _ in range(4):
+                with client.stream("GET", url, headers=headers) as result:
+                    if result.is_redirect:
+                        url = result.headers["Location"]
+                        target = urlsplit(url)
+                        if target.scheme != "https" or not (target.hostname or "").endswith(".githubusercontent.com"):
+                            raise ValueError("Unexpected redirect")
+                        headers = {}
+                        continue
+                    result.raise_for_status()
+                    data = bytearray()
+                    for chunk in result.iter_bytes():
+                        data.extend(chunk)
+                        if len(data) > limit:
+                            raise ValueError("Release exceeds limit")
+                    return bytes(data)
+        raise ValueError("Too many redirects")
+
+    def latest(self):
+        release = json.loads(self.fetch("latest", 2**20))
+        assets = {a["name"]: f'assets/{int(a["id"])}' for a in release["assets"]}
+        info = verify(self.fetch(assets["release.json"], 32768, True), self.key, self.repo)
+        return info, assets[f'agent_hub_market-{info["version"]}-py3-none-any.whl']
+
+    def prepare(self, info, asset):
+        wheel = self.fetch(asset, 256 * 2**20, True)
+        if hashlib.sha256(wheel).hexdigest() != info["sha256"]:
+            raise ValueError("Release digest mismatch")
+        directory = Path(tempfile.mkdtemp(prefix="build-", dir=self.root))
+        try:
+            (directory / ".agent-hub-slot").touch()
+            package = directory / f'agent_hub_market-{info["version"]}-py3-none-any.whl'
+            package.write_bytes(wheel)
+            env = {"HOME": str(directory), "PATH": "/usr/local/bin:/usr/bin:/bin"}
+            for cmd in ([sys.executable, "-I", "-m", "venv", str(directory)],
+                        [str(directory / "bin/python"), "-I", "-m", "pip", "--isolated", "install",
+                         "--only-binary=:all:", "--no-cache-dir", f"{package}[server]"]):
+                subprocess.run(cmd, check=True, env=env, timeout=600, cwd=directory,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            package.unlink()
+            return dict(info, slot=directory.name)
+        except Exception:
+            shutil.rmtree(directory)
+            raise
+
+    def start(self, release):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AGPM_UPDATE_")}
+        env.update(AGPM_DATA=str(self.data), AGPM_UPDATE_DIR=str(self.root),
+                   AGPM_RUNNING_COMMIT=release["commit"])
+        self.child = subprocess.Popen([str(self.root / release["slot"] / "bin/python"), "-I", "-m", "uvicorn",
+                                      "agpm.server:app", "--host", "127.0.0.1", "--port", str(self.port),
+                                      "--no-access-log"], env=env, cwd=self.root)
+
+    def stop(self):
+        if self.child and self.child.poll() is None:
+            self.child.terminate()
+            try:
+                self.child.wait(timeout=45)
+            except subprocess.TimeoutExpired:
+                self.child.kill()
+                self.child.wait()
+        self.child = None
+
+    def healthy(self, release):
+        with httpx.Client(timeout=2, trust_env=False) as client:
+            for _ in range(60):
+                if self.child.poll() is not None:
+                    return False
+                try:
+                    reply = client.get(f"http://127.0.0.1:{self.port}/api/health")
+                    if reply.status_code == 200 and reply.json() == {
+                            "version": release["version"], "commit": release["commit"], "ready": True}:
+                        return True
+                except (httpx.HTTPError, ValueError):
+                    pass
+                time.sleep(.5)
+        return False
+
+    def record(self, message):
+        self.state["history"] = [dict(at=int(time.time()), message=message,
+                                      actor=self.state.get("actor", "system"))] + self.state["history"][:19]
+        save(self.path, self.state)
+
+    def recover(self):
+        if self.guard.exists():
+            # An uncommitted trial never accepts traffic. Replay is safe after a crash.
+            if backup := self.state.get("backup"):
+                snapshot(self.root / backup, self.db)
+                del self.state["backup"]
+                self.record("升级中断或健康检查失败，已恢复数据库与原版本")
+            self.guard.unlink()
+
+    def check_space(self):
+        required = sum(p.stat().st_size for p in (self.db, Path(str(self.db) + "-wal")) if p.exists())
+        if shutil.disk_usage(self.root).free < 2 * required + 128 * 2**20:
+            raise OSError("Insufficient space for snapshot and recovery")
+
+    def backup(self):
+        path = self.root / f"backup-{time.time_ns()}.sqlite3"
+        try:
+            snapshot(self.db, path)
+        except Exception:
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                Path(str(path) + suffix).unlink(missing_ok=True)
+            raise
+        return path.name
+
+    def cleanup(self):
+        keep = {self.state.get(field, {}).get("slot") for field in ("current", "previous")}
+        for path in self.root.glob("build-*"):
+            if (path.name not in keep and re.fullmatch(r"build-[a-z0-9_]{8}", path.name)
+                    and not path.is_symlink() and (path / ".agent-hub-slot").is_file()):
+                shutil.rmtree(path, ignore_errors=True)
+
+    def switch(self, target):
+        old = self.state["current"]
+        self.check_space()
+        self.stop()
+        try:
+            backup = self.backup()
+            self.guard.touch()
+            self.state["backup"] = backup
+            save(self.path, self.state)
+            self.start(target)
+            if not self.healthy(target):
+                raise RuntimeError("Health check failed")
+            updated = dict(self.state, current=target, previous=old,
+                           available=newer(self.state["latest"], target))
+            del updated["backup"]
+            save(self.path, updated)
+            self.state = updated
+        except Exception:
+            self.stop()
+            self.state = json.loads(self.path.read_bytes())
+            self.cleanup()
+            self.recover()
+            self.start(self.state["current"])
+            raise
+        self.guard.unlink()
+        self.record(f'已切换至 {target["version"]} · {target["commit"][:10]}')
+        for path in sorted(self.root.glob("backup-*.sqlite3"), reverse=True)[3:]:
+            path.unlink()
+        self.cleanup()
+
+    def handle(self, job):
+        action = job["action"]
+        current = self.state["current"]
+        if action == "rollback":
+            target = self.state["previous"]
+            if job["release"] != target:
+                raise ValueError("Stale target")
+            self.switch(target)
+            return
+        info, asset = self.latest()
+        self.state.update(latest=info, checked=int(time.time()), repo=self.repo,
+                          available=newer(info, current), error="")
+        save(self.path, self.state)
+        if action == "install":
+            if not newer(info, current) or info != job["release"]:
+                raise ValueError("Stale target")
+            self.check_space()
+            try:
+                self.switch(self.prepare(info, asset))
+            finally:
+                self.cleanup()
+
+    def run(self):
+        self.cleanup()
+        self.recover()
+        if self.state.get("busy"):
+            self.request.unlink(missing_ok=True)
+            self.state["busy"] = False
+            self.record("上次操作中断，请核对当前版本")
+        self.start(self.state["current"])
+        while self.child.poll() is None:
+            manual = self.request.exists()
+            if manual or time.time() - self.state.get("attempt", 0) >= 21600:
+                job = json.loads(self.request.read_bytes()) if manual else {"action": "check"}
+                self.state.update(busy=True, actor=job.get("actor", "system"), attempt=int(time.time()))
+                save(self.path, self.state)
+                try:
+                    self.handle(job)
+                    self.state["error"] = ""
+                except Exception as error:
+                    if self.guard.exists() or self.child is None:
+                        raise
+                    self.state["error"] = "操作失败，请检查网络、签名、磁盘和目标版本"
+                    self.record(f'操作失败 · {type(error).__name__}')
+                finally:
+                    if manual:
+                        self.request.unlink(missing_ok=True)
+                self.state["busy"] = False
+                save(self.path, self.state)
+            time.sleep(2)
+        raise RuntimeError("Market exited")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bootstrap", action="store_true")
+    opts = parser.parse_args()
+    worker = Supervisor()
+    if opts.bootstrap:
+        if worker.path.exists():
+            sys.exit(0)
+        try:
+            worker.cleanup()
+            info, asset = worker.latest()
+            worker.state["current"] = worker.prepare(info, asset)
+            if worker.db.exists():
+                worker.check_space()
+                worker.backup()
+            worker.record("初始化完成")
+        except Exception as error:
+            # A download error may include the private asset's signed URL.
+            sys.exit(f"Bootstrap failed: {type(error).__name__}")
+    else:
+        worker.run()

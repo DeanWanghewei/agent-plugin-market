@@ -1,0 +1,149 @@
+import base64
+from contextlib import closing
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
+
+from agpm import __version__, updates
+from deploy.supervisor import Supervisor, newer, save, snapshot, verify
+
+
+class Updates(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.key = Ed25519PrivateKey.generate()
+        env = patch.dict(os.environ, AGPM_DATA=tmp.name, AGPM_UPDATE_DIR=tmp.name + "/releases",
+                         AGPM_UPDATE_PUBLIC_KEY=self.key.public_key().public_bytes_raw().hex(),
+                         AGPM_RUNNING_COMMIT="a"*40, AGPM_SUPER_ADMINS="admin", AGPM_SSO_HOST="",
+                         AGPM_ORIGIN="http://127.0.0.1:8000",
+                         AGPM_DEV_USERS='{"admin":"test-a","member":"test-b"}')
+        env.start()
+        self.addCleanup(env.stop)
+        w = self.worker = Supervisor()
+        self.addCleanup(w.lock.close)
+        self.old = dict(version=__version__, build=1, commit="a"*40, sha256="a"*64, repo=w.repo, notes="old")
+        self.new = dict(self.old, build=2, commit="b"*40, sha256="b"*64, notes="new")
+        w.state.update(current=self.old, latest=self.new, available=True)
+        save(w.path, w.state)
+
+    def test_signature_scope_and_same_version(self):
+        w = self.worker
+        raw = json.dumps(self.new).encode()
+        envelope = dict(payload=base64.b64encode(raw).decode(),
+                        signature=base64.b64encode(self.key.sign(raw)).decode())
+        self.assertEqual(verify(json.dumps(envelope), w.key, w.repo), self.new)
+        with self.assertRaises(ValueError):
+            verify(json.dumps(envelope), w.key, "different/repo")
+        envelope["payload"] = base64.b64encode(raw+b" ").decode()
+        with self.assertRaises(InvalidSignature):
+            verify(json.dumps(envelope), w.key, w.repo)
+        self.assertTrue(newer(self.new, self.old))
+        self.assertFalse(newer(self.old, self.new))
+        self.assertFalse(newer(dict(self.new, version="0.1.0"), self.old))
+        with patch.object(w, "fetch", return_value=b"invalid"), patch("subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "digest"):
+                w.prepare(self.new, "assets/42")
+            run.assert_not_called()
+
+    def test_admin_only_and_duplicate_request(self):
+        w = self.worker
+        spec = importlib.util.find_spec("agpm.server")
+        server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(server)
+        path = "/api/admin/updates"
+        request = dict(action="install", target=updates.identity(self.new))
+        with TestClient(server.app, base_url=server.ORIGIN, headers={"Origin":server.ORIGIN}) as client:
+            client.post("/api/login", json=dict(username="member", password="test-b")).raise_for_status()
+            self.assertEqual(client.get(path).status_code, 403)
+            self.assertEqual(client.post(path, json=request).status_code, 403)
+            client.post("/api/login", json=dict(username="admin", password="test-a")).raise_for_status()
+            self.assertTrue(client.get(path).json()["enabled"])
+            self.assertEqual(client.post(path, json=dict(action="install", target="old")).status_code, 409)
+            self.assertEqual(client.post(path, json=request).status_code, 200)
+            self.assertEqual(client.post(path, json=request).status_code, 409)
+            self.assertTrue(client.get(path).json()["busy"])
+            job = json.loads(w.request.read_text())
+            self.assertEqual(job["actor"], "admin")
+            with patch.object(w, "latest", return_value=(dict(self.new, build=3), "assets/42")), \
+                    patch.object(w, "prepare") as prepare:
+                with self.assertRaisesRegex(ValueError, "Stale"):
+                    w.handle(job)
+                prepare.assert_not_called()
+            w.guard.touch()
+            self.assertEqual(client.post("/api/logout").status_code, 503)
+            self.assertEqual(client.get("/api/health").json()["version"], __version__)
+            w.guard.unlink()
+            with patch.dict(os.environ, AGPM_UPDATE_DIR=""):
+                self.assertFalse(updates.status(__version__)["enabled"])
+
+    def db(self, sql):
+        with closing(sqlite3.connect(self.worker.db)) as db, db:
+            return db.execute(sql).fetchall()
+
+    def test_changed_commit_with_identical_package(self):
+        state = updates.status(__version__)
+        state["latest"] = dict(self.new, build=3, commit="c"*40)
+        self.assertFalse(updates.enqueue(state, "install", updates.identity(self.new), "admin"))
+        self.assertFalse(self.worker.request.exists())
+
+    def test_disk_failure_keeps_original(self):
+        w = self.worker
+        self.db("CREATE TABLE items (id)")
+        def partial(source, destination):
+            destination.write_bytes(b"partial")
+            raise OSError("disk full")
+
+        with patch("deploy.supervisor.snapshot", partial), patch.object(w, "start") as start:
+            with self.assertRaises(OSError):
+                w.switch(self.new)
+            start.assert_called_with(self.old)
+        self.assertEqual(list(w.root.glob("backup-*")), [])
+        self.assertFalse(w.guard.exists())
+
+    def test_switch_rollback_preserves_new_data(self):
+        w = self.worker
+        self.db("CREATE TABLE items (id)")
+        with patch.object(w, "start"), patch.object(w, "healthy", return_value=True):
+            w.switch(self.new)
+            self.assertFalse(w.state["available"])
+            self.db("INSERT INTO items VALUES (42)")
+            w.handle(dict(action="rollback", release=self.old))
+            self.assertEqual(w.state["current"], self.old)
+            self.assertTrue(w.state["available"])
+        self.assertEqual(self.db("SELECT * FROM items"), [(42,)])
+        self.assertFalse(w.guard.exists())
+
+    def test_failed_health_and_interrupted_trial(self):
+        w = self.worker
+        self.db("CREATE TABLE items (id)")
+        self.db("INSERT INTO items VALUES (42)")
+
+        def fail(target):
+            self.assertTrue(w.guard.exists())
+            self.db("DROP TABLE items")
+            return False
+
+        with patch.object(w, "start") as start, patch.object(w, "healthy", fail):
+            with self.assertRaises(RuntimeError):
+                w.switch(self.new)
+            start.assert_called_with(self.old)
+        self.assertEqual(self.db("SELECT * FROM items"), [(42,)])
+        snapshot(w.db, w.root / "snapshot")
+        w.guard.touch()
+        w.state["backup"] = "snapshot"
+        save(w.path, w.state)
+        self.db("DROP TABLE items")
+        w.recover()
+        w.recover()
+        self.assertEqual(self.db("SELECT * FROM items"), [(42,)])
+        self.assertFalse(w.guard.exists())

@@ -21,7 +21,7 @@ import zipfile
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse, FileResponse
-from . import __version__
+from . import __version__, updates
 from .client_package import build_client
 from .native import TARGETS, filename, read_client
 from .signing import load_signing_key
@@ -146,6 +146,9 @@ app.add_middleware(BodyLimit)
 
 @app.middleware("http")
 async def request_policy(request, next_handler):
+    root = updates.directory()
+    if root and (root / "maintenance").exists() and request.url.path != "/api/health":
+        return Response(status_code=503, headers={"Retry-After": "3"})
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("origin") not in (None, ORIGIN):
         return Response(status_code=403)
     if (request.method not in ("GET", "HEAD", "OPTIONS") and request.cookies.get("agpm_session")
@@ -353,6 +356,36 @@ def me(request: Request):
         user = actor(db, request)
         tenants = db.execute("SELECT t.*,m.role FROM members m JOIN tenants t ON t.id=m.tenant WHERE m.user=? ORDER BY t.id", (user,))
         return {"username": user, "superAdmin": user in ADMINS, "tenants": [dict(row) for row in tenants]}
+
+
+@app.get("/api/health")
+def health():
+    with database() as db:
+        db.execute("SELECT 1 FROM tenants LIMIT 1").fetchone()
+    return {"version": __version__, "commit": os.getenv("AGPM_RUNNING_COMMIT"),
+            "ready": bool(client_package()) and len(native_clients) == len(TARGETS)}
+
+
+@app.get("/api/admin/updates")
+def update_status(request: Request):
+    with database() as db:
+        if actor(db, request, web=True) not in ADMINS:
+            raise HTTPException(403)
+        return updates.status(__version__)
+
+
+@app.post("/api/admin/updates")
+def update_request(request: Request, body: dict):
+    with database(write=True) as db:
+        user = actor(db, request, web=True)
+        if user not in ADMINS:
+            raise HTTPException(403)
+        action = field(body, "action")
+        target = field(body, "target", 150) if action != "check" else ""
+        if not updates.enqueue(updates.status(__version__), action, target, user):
+            raise HTTPException(409, "升级器未启用、正在工作或目标已变化，请刷新")
+        log(db, None, user, "update:" + action, target)
+    return {"queued": True}
 
 
 @app.get("/api/admin/tenants")

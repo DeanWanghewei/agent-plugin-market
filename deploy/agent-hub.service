@@ -1,0 +1,27 @@
+[Unit]
+Description=Agent Hub managed server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=agenthub
+Group=agenthub
+EnvironmentFile=/etc/agent-hub/server.env
+ExecStartPre=/opt/agent-hub/runner/bin/python -I /opt/agent-hub/supervisor.py --bootstrap
+TimeoutStartSec=30min
+ExecStart=/opt/agent-hub/runner/bin/python -I /opt/agent-hub/supervisor.py
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=60
+UMask=0077
+StateDirectory=agent-hub
+StateDirectoryMode=0700
+ProtectSystem=strict
+ReadWritePaths=/var/lib/agent-hub
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

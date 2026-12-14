@@ -186,6 +186,52 @@ def check_maintainers(page):
     expect(page.locator("#maintainers, #transfer, #review")).to_have_count(0)
 
 
+
+def check_updates(page):
+    release = dict(version="0.2.8", build=2, commit="b"*40, sha256="c"*64, notes="fix <script>test</script>")
+    state = dict(enabled=True, version="0.2.8", commit="a"*40, available=True, latest=release,
+                 history=[], repo="example/repo")
+    actions = []
+    replies = []
+
+    def respond(route):
+        if urlsplit(route.request.url).path == "/api/admin/updates":
+            if route.request.method == "POST":
+                actions.append(route.request.post_data_json)
+                if actions[-1]["action"] == "install":
+                    replies.extend([dict(state, busy=True), None,
+                                    dict(state, commit=release["commit"], available=False)])
+                return route.fulfill(json={"queued": True})
+            if replies:
+                data = replies.pop(0)
+                if data is None:
+                    return route.fulfill(status=503)
+                return route.fulfill(json=data)
+            return route.fulfill(json=state)
+        return fixture(route)
+
+    page.route("**/*", respond)
+    page.goto("https://hub.test/")
+    page.click('[data-route="updates"]')
+    expect(page.locator("#page")).to_contain_text("fix <script>test</script>")
+    page.click("#checkUpdate")
+    page.once("dialog", lambda d: d.dismiss())
+    page.click("#installUpdate")
+    assert actions == [{"action": "check"}]
+    page.once("dialog", lambda d: d.accept())
+    with page.expect_response(lambda r: r.url.endswith("/admin/updates") and r.request.method == "POST"):
+        page.click("#installUpdate")
+    assert actions[-1] == {"action": "install", "target": "2:" + release["commit"] + ":" + release["sha256"]}
+    expect(page.locator("#installUpdate")).to_be_disabled()
+    expect(page.locator("#page")).to_contain_text("正在重新连接", timeout=8000)
+    expect(page.locator("#page")).to_contain_text("暂无更高版本", timeout=8000)
+    state.update(enabled=False)
+    page.reload()
+    page.click('[data-route="updates"]')
+    expect(page.locator("#page")).to_contain_text("尚未启用")
+    expect(page.locator("#installUpdate")).to_have_count(0)
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -195,4 +241,5 @@ if __name__ == "__main__":
             check(page)
             page.close()
         check_maintainers(browser.new_page())
+        check_updates(browser.new_page())
         browser.close()

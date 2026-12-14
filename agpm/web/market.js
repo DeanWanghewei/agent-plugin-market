@@ -302,6 +302,7 @@ async function show(next) {
   if (role) routes.push(["releases", role === "member" ? "我的提交" : "版本管理"]);
   if (["admin", "reviewer"].includes(role)) routes.push(["metrics", "数据看板"]);
   if (role === "admin" || user.superAdmin) routes.push(["admin", "租户管理"]);
+  if (user.superAdmin) routes.push(["updates", "系统升级"]);
   page = routes.some(([route]) => route === next) ? next : "market";
   $("nav").innerHTML = routes.map(([route, label]) =>
     `<button data-route="${route}" ${page === route ? 'aria-current="page"' : ""}>${label}</button>`).join("")
@@ -357,6 +358,7 @@ async function show(next) {
   if (page === "market") return market();
   if (page === "releases") return releases(revision);
   if (page === "metrics") return metrics(revision);
+  if (page === "updates") return systemUpdates(revision);
   return admin(revision);
 }
 
@@ -1351,6 +1353,64 @@ async function metrics(revision) {
   });
   $("days").onchange = load;
   await load();
+}
+
+async function systemUpdates(revision) {
+  const active = () => revision === routeVersion && page === "updates";
+  const time = at => at ? new Date(at * 1000).toLocaleString() : "尚未检查";
+  const label = item => "v" + item.version + " · " + (item.commit || "本地部署").slice(0, 10);
+  const refresh = async (retry = false) => {
+    if (!active()) return;
+    let data;
+    try {
+      data = await api("/admin/updates");
+    } catch (err) {
+      if (!active() || !retry || [401,403].includes(err.status)) throw err;
+      $("page").textContent = "服务切换中，正在重新连接…";
+      setTimeout(task(() => refresh(true)), 3000);
+      return;
+    }
+    if (!active()) return;
+    const {enabled, busy, latest, previous, error} = data;
+    $("page").innerHTML = `<div class="title"><h1>系统升级</h1>
+      ${enabled ? '<button id="checkUpdate">检查更新</button>' : ""}</div>
+      <div class="stack"><section class="panel">
+      <h2>当前版本 · ${escape(label(data))}</h2>
+      ${!enabled ? "<p>尚未启用 Linux 升级器。请参考仓库 deploy/README.md 完成首次部署。</p>" : `
+        <p>${escape(data.repo || "GitHub Releases")} · 上次检查 ${time(data.checked)}</p>
+        ${busy ? '<p role="status">正在处理，请稍候。服务重启时页面将自动重连。</p>' : ""}
+        ${error && !busy ? `<p role="alert">${escape(error)}</p>` : ""}
+        ${latest ? `<h3>${data.available ? "可升级" : "暂无更高版本"} · ${escape(label(latest))}</h3>
+          <p>${escape(latest.notes)}</p>` : ""}
+        <div class="row">
+          ${data.available && !error ? '<button class="primary" id="installUpdate">立即升级</button>' : ""}
+          ${previous ? `<button id="rollbackUpdate">切换回 ${escape(label(previous))}</button>` : ""}
+        </div><p>升级和回退期间服务会短暂中断。回退保留当前业务数据。</p>`}
+      </section>
+      ${enabled ? `<section class="panel"><h2>升级历史</h2>
+        ${data.history.map(entry => `<div class="line">${escape(entry.message)}<br>
+          <small>${time(entry.at)} · ${escape(entry.actor)}</small></div>`).join("") || "暂无记录"}
+      </section>` : ""}</div>`;
+    if (!enabled) return;
+    for (const [id, action, target] of [["checkUpdate","check"], ["installUpdate","install",latest],
+                                        ["rollbackUpdate","rollback",previous]]) {
+      const button = $(id);
+      if (!button) continue;
+      button.disabled = busy;
+      button.onclick = task(async () => {
+        if (target && !confirm("确认切换到 " + label(target) + "？服务会短暂中断。")) return;
+        button.disabled = true;
+        try {
+          await post("/admin/updates", {action, target:target && [target.build,target.commit,target.sha256].join(":")});
+          await refresh(true);
+        } finally {
+          button.disabled = false;
+        }
+      });
+    }
+    if (busy) setTimeout(task(() => refresh(true)), 2500);
+  };
+  await refresh();
 }
 
 async function admin(revision) {

@@ -39,6 +39,10 @@
 - **直接下载**。请从可信市场取得文件并核对 SHA-256（macOS 用 `shasum -a 256`，Linux 用 `sha256sum`，PowerShell 用 `Get-FileHash`）。放到固定的 PATH 目录，改名为 `agpm` 或 `agpm.exe`，macOS / Linux 执行 `chmod 700 agpm`。运行 `agpm --version`、`agpm doctor`，按弹窗提示注册市场并登录。系统若拦截未公证或未签名程序，请联系管理员。
 - **更新与回退**。重新复制安装命令即可并存新旧版本。切换 PATH 可回退。MCP 绑定引用安装时的绝对路径，迁移时用新版本运行 `agpm configure` 并复查注册。确认没有引用后再删除旧版本目录。Windows MCP 需要插件提供 `windows-amd64` 的 .exe 入口，秘密输入由系统凭据管理器保存。
 
+### Linux 在线升级
+
+按 [Linux 单机部署指南](deploy/README.md) 一次性配置 GitHub 签名发布和 systemd 升级器。之后推送 main 并通过 CI 即生成可用构建。超管在「系统升级」查看版本、提交和历史，确认后升级或切回上一运行环境。默认每 6 小时检查，未接入的实例保持原有部署方式。
+
 ### 部署包含三平台客户端的服务端
 
 CI 的 `client` 任务分别在三种系统构建并测试独立客户端，`distribution` 汇总为 `agent-hub-server` 制品。下载其中的 wheel，安装到服务端环境并重启。也可在各目标系统用 Python 3.13 执行以下命令，构建过程不依赖 GitHub。
@@ -61,8 +65,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.2.7.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.7.tgz"
+cp ./agent-plugin-market-0.2.8.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.8.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
