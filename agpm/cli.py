@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -656,19 +657,29 @@ def export_document(args):
 
 def matches_target(entry, tenant, name, agent, scope):
     return (entry["origin"] == SERVER and entry["tenant"] == tenant and entry["name"] == name
-            and (not agent or agent == entry["agent"])
+            and (agent is None or agent == entry["agent"])
             and (not scope or scope == entry["scope"])
             and (entry["scope"] != "project" or Path(entry["path"]) == location(
                 entry["agent"], entry["kind"], "project", name, entry.get("skills_dir"))))
 
 
+def directories_overlap(first, second):
+    # The state directory may not exist yet. Account for common macOS aliases
+    # even during dry-run, when samefile() cannot compare the two paths.
+    if sys.platform == "darwin":
+        first, second = (Path(unicodedata.normalize("NFD", str(p)).casefold()) for p in (first, second))
+    return first.is_relative_to(second) or second.is_relative_to(first)
+
+
 def check_skill_target(index, tenant, name, agent, scope, path):
+    if directories_overlap(path, STATE):
+        raise ClientError("Skill 目录不能与 agpm 状态目录重叠")
     # Maintenance selects one binding by agent and scope, without a directory argument.
     for item in index.values():
         if matches_target(item, tenant, name, agent, scope):
             if item["path"] != str(path):
                 raise ClientError(f'此目标已安装在 {item["path"]}，请用 agpm update 更新或先卸载')
-        elif item["path"] == str(path):
+        elif directories_overlap(path, Path(item["path"])):
             raise ClientError(f'此目录已由 {item["agent"]} 的安装管理，请用 agpm list --all 核对 · {path}')
     if path.exists() and binding_id(tenant, name, agent, path) not in index:
         raise ClientError(f"Skill 目录已存在 · {path}")
@@ -726,7 +737,7 @@ def install(args, updating=None):
             handle = binding_id(args.tenant, name, agent, path)
             if index.get(handle) != installed.get(handle):
                 raise ClientError("安装记录已改变，请重新执行安装")
-            if meta["type"] == "skill" and index != installed:
+            if meta["type"] == "skill":
                 check_skill_target(index, args.tenant, name, agent, args.scope, path)
         atomic_write(bundle, data)
         for agent, destination in paths.items():

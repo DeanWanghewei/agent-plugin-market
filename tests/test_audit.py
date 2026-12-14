@@ -327,6 +327,34 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}'
         self.assertTrue((Path.home() / ".agents/skills/demo/SKILL.md").is_file())
         self.assertFalse((Path.home() / ".zcode").exists())
 
+    def test_custom_skill_cannot_nest_in_another_install_or_state(self):
+        self.release(bundle({"SKILL.md": skill()}))
+        install = "install team/demo --scope project --agent dsh --yes"
+        self.assertEqual(self.command(install), 0)
+        for directory in (".agents/skills/demo/sub", "state/runtime/sample"):
+            with self.subTest(directory=directory):
+                other = "install team/demo --scope project --agent other --yes --skills-dir " + directory
+                self.assertEqual(self.command(other + " --dry-run"), 1)
+                self.assertEqual(self.command(other), 1)
+                self.assertFalse(Path(directory).exists())
+        self.assertEqual(self.command("verify team/demo --agent dsh"), 0)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS path aliases")
+    def test_first_install_rejects_state_alias(self):
+        self.release(bundle({"SKILL.md": skill()}))
+        install = "install team/demo --scope project --agent dsh --skills-dir STATE/sub --yes"
+        for extra in (" --dry-run", ""):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.command(install + extra), 1)
+        self.assertFalse((cli.STATE / "sub").exists())
+
+    def test_empty_agent_cannot_uninstall_unique_target(self):
+        self.release(bundle({"SKILL.md": skill()}))
+        self.assertEqual(self.command("install team/demo --agent dsh --yes"), 0)
+        with patch.object(sys, "argv", ["agpm", "uninstall", "team/demo", "--agent", "", "--yes"]):
+            self.assertEqual(cli.main(), 1)
+        self.assertEqual(self.command("verify team/demo --agent dsh"), 0)
+
     def test_generic_mcp_handoff(self):
         machine = {"aarch64": "arm64", "x86_64": "amd64"}.get(platform.machine(), platform.machine())
         tag = platform.system().lower() + "-" + machine
