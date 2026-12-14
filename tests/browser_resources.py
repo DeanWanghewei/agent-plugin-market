@@ -119,6 +119,73 @@ def check(page):
     assert not errors, errors
 
 
+
+def check_maintainers(page):
+    names = []
+    members = dict(username="owner", role="publisher")
+    meta = dict(name="demo", type="skill", title="共建", description="示例", version="1.0.0")
+    descriptor = dict(manifest=meta, tenant="one", files=["SKILL.md"], source={"kind": "zip"}, sha256="a"*64)
+
+    def respond(route):
+        path = urlsplit(route.request.url).path
+        if path == "/api/me":
+            return route.fulfill(json=dict(username=members["username"],
+                                           tenants=[dict(id="one", label="团队", role=members["role"])]))
+        if path.endswith("/maintainers"):
+            if route.request.method == "PUT":
+                change = route.request.post_data_json
+                if change["action"] == "add":
+                    names.append(change["username"])
+                else:
+                    names.remove(change["username"])
+            return route.fulfill(json=names)
+        if path.endswith("/reviews"):
+            return route.fulfill(json=[dict(owner="owner", maintainer=members["username"] in names,
+                                            submitter="owner", descriptor=descriptor, status="published",
+                                            current_version="1.0.0")])
+        if path.endswith("/releases/demo/1.0.0"):
+            return route.fulfill(json=dict(descriptor=json.dumps(descriptor), owned=False, maintainer=True))
+        if path.endswith("/preview"):
+            return route.fulfill(json=dict(origin={"kind": "zip"}, token="sample",
+                                           choices=[dict(descriptor, folder="", suggestion="1.0.1")]))
+        if path.endswith("/releases"):
+            return route.fulfill(status=409, json={"detail": "原版本已变化"})
+        return fixture(route)
+
+    page.route("**/*", respond)
+    page.goto("https://hub.test/")
+    page.click('[data-route="releases"]')
+    page.click("[data-review]")
+    for name in ["peer", "dev"]:
+        page.fill("#maintainers input", name)
+        page.click("#maintainers form button")
+        expect(page.locator("#maintainers .line").last).to_contain_text(name)
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator("[data-remove-maintainer]").first.click()
+    expect(page.locator("#maintainers .line")).to_have_count(1)
+    assert names == ["dev"]
+    members.update(username="dev", role="member")
+    page.goto("https://hub.test/?resource=one%2Fdemo%401.0.0")
+    expect(page.locator("#drawer")).to_contain_text("agpm login --market https://hub.test --publish")
+    expect(page.locator("#drawer")).to_contain_text("--base-version 1.0.0")
+    page.click("#resourceMenu summary")
+    page.click("#newVersion")
+    page.set_input_files("#zip input", {"name": "test.zip", "mimeType": "application/zip", "buffer": b"test"})
+    page.click("#readSource")
+    expect(page.locator("#submitVersion")).to_have_text("校验并送审")
+    with page.expect_request("**/releases") as request:
+        page.click("#submitVersion")
+    payload = request.value.post_data_buffer.decode()
+    assert 'name="base_version"\r\n\r\n1.0.0' in payload and "publish_now" not in payload
+    expect(page.locator("#dialogError")).to_contain_text("原版本已变化")
+    expect(page.locator('[name="version"]')).to_have_value("1.0.1")
+    page.click("#close")
+    page.click('[data-route="releases"]')
+    expect(page.locator("[data-update]")).to_be_visible()
+    page.click("[data-review]")
+    expect(page.locator("#maintainers, #transfer, #review")).to_have_count(0)
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
@@ -127,4 +194,5 @@ if __name__ == "__main__":
             page.set_default_timeout(4000)
             check(page)
             page.close()
+        check_maintainers(browser.new_page())
         browser.close()

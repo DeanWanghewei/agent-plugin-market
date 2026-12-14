@@ -1101,9 +1101,14 @@ def push(args):
         inspect_bundle(archive, metadata)
     except (ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile, RuntimeError):
         raise ClientError("本地校验失败，请检查 ZIP 和插件清单") from None
+    base = getattr(args, "base_version", None)
+    if base is not None and base != "none" and (len(base) > 48 or not VERSION.fullmatch(base)):
+        raise ClientError("--base-version 请填写原版本号（如 1.0.0）或 none")
     boundary = "agpm-" + uuid.uuid4().hex
+    prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="base_version"\r\n\r\n{base}\r\n'
+              if base else "")
     payload = (
-        f'--{boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n'.encode() + manifest
+        f'{prefix}--{boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n'.encode() + manifest
         + (f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="bundle"; filename="plugin.zip"\r\n'
            'Content-Type: application/zip\r\n\r\n').encode() + archive + f"\r\n--{boundary}--\r\n".encode()
     )
@@ -1128,10 +1133,11 @@ def main():
     add.add_argument("--tenant")
     add.add_argument("--key", help="可信 Ed25519 公钥")
     add.add_argument("--tailnet", action="store_true", help="允许该 Tailscale 内网地址使用 HTTP")
-    commands.add_parser("login", parents=[selector]).add_argument("--publish", action="store_true", help="请求本人插件的版本提交权限")
-    upload = commands.add_parser("push", parents=[selector], help="提交本人插件的新版本以供审核")
+    commands.add_parser("login", parents=[selector]).add_argument("--publish", action="store_true", help="请求本人维护的插件的版本提交权限")
+    upload = commands.add_parser("push", parents=[selector], help="提交本人维护的插件的新版本以供审核")
     upload.add_argument("plugin", metavar="[tenant/]name[@version]")
     upload.add_argument("--tenant")
+    upload.add_argument("--base-version", help="本次修改基于的已发布版本，共同维护时必填，无可用版本时填 none")
     upload.add_argument("--manifest", required=True, metavar="plugin.json")
     upload.add_argument("--bundle", required=True, metavar="plugin.zip")
     for command in ("logout", "doctor", "whoami"):

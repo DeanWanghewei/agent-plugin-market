@@ -291,7 +291,7 @@ async function start() {
     if (shared[1] !== tenant()) return notify("你还没有加入此资源所属的团队。");
     const revision = routeVersion;
     const result = await api(releasePath({name:shared[2], version:shared[3]}));
-    if (revision === routeVersion) detail({...JSON.parse(result.descriptor), owned:result.owned});
+    if (revision === routeVersion) detail({...JSON.parse(result.descriptor), owned:result.owned, maintainer:result.maintainer});
   }
 }
 
@@ -618,7 +618,10 @@ async function catalog() {
   $("cards").querySelectorAll("article").forEach((card, index) => card.onclick = () => detail(items[index]));
 }
 
-function detailHeading({manifest:meta, owned}) {
+const canMaintain = item => selectedTenant.role !== "reviewer" && (item.owned || item.maintainer);
+
+function detailHeading(item) {
+  const meta = item.manifest;
   const doc = isDocument(meta);
   return `<div class="detail-meta">
     <span class="tag ${meta.type === "mcp" ? "ok" : escape(meta.type)}">${kinds[meta.type]}</span>
@@ -626,12 +629,12 @@ function detailHeading({manifest:meta, owned}) {
     <span class="resource-id" title="${escape(meta.name)}">${escape(meta.name)}</span></div>
     <button id="share" title="复制此版本的分享链接，仅本团队可访问" aria-label="复制分享链接" aria-live="polite">
       ${icon("link")}<span>分享</span></button>
-    ${doc || owned ? `<details class="menu" id="resourceMenu">
+    ${doc || canMaintain(item) ? `<details class="menu" id="resourceMenu">
       <summary aria-label="更多操作" title="更多操作">${icon("more")}</summary>
       <div class="popup">
         ${doc ? `<button id="saveDocument" disabled>${icon("download")}导出 Markdown</button>
           <a href="/api${releasePath(meta)}/artifact" download>${icon("download")}下载原始 ZIP</a>` : ""}
-        ${owned ? `<button id="newVersion">${icon("edit")}从此版本更新</button>` : ""}
+        ${canMaintain(item) ? `<button id="newVersion">${icon("edit")}从此版本更新</button>` : ""}
       </div>
     </details>` : ""}`;
 }
@@ -663,7 +666,8 @@ function installOptions(id, legend, choices) {
   ).join("")}</div></fieldset>`;
 }
 
-function installPanel({manifest, source, sha256, owned, tenant}) {
+function installPanel(item) {
+  const {manifest, source, sha256, tenant} = item;
   return `<section class="install-block">
     <div class="install-config">
       <h3>让 Agent 安装</h3>
@@ -689,9 +693,9 @@ function installPanel({manifest, source, sha256, owned, tenant}) {
       <small class="source">SHA-256　${escape(sha256)}</small>
       ${(manifest.inputs || []).map(input => `<p>${escape(input.label || input.id)}${input.required ? " · 必填" : ""}
         ${input.type === "secret" ? " · 在本机输入" : ""}<br>${escape(input.help)}</p>`).join("")}</details>
-    ${owned ? `<details class="fold"><summary>通过 CLI 提交新版本</summary>
-      <p>递增清单版本号后，通过客户端提交 ZIP 等待审核。</p>
-      <div class="code">agpm push ${escape(tenant)}/${escape(manifest.name)} --market ${escape(location.origin)} --manifest plugin.json --bundle plugin.zip</div></details>` : ""}
+    ${canMaintain(item) ? `<details class="fold"><summary>通过 CLI 提交新版本</summary>
+      <p>使用 agpm 0.2.7+，先运行 <code>agpm login --market ${escape(location.origin)} --publish</code> 授权。基于此版本修改并递增清单版本号，提交 ZIP 等待审核。</p>
+      <div class="code">agpm push ${escape(tenant)}/${escape(manifest.name)} --base-version ${escape(manifest.version)} --market ${escape(location.origin)} --manifest plugin.json --bundle plugin.zip</div></details>` : ""}
   </section>`;
 }
 
@@ -1039,7 +1043,7 @@ function device() {
     const code = form.elements.code.value;
     const entry = await post("/device/approve", {code, action:"inspect"});
     if (!form.isConnected || !$("sheet").open || revision !== inspection) return;
-    $("deviceInfo").innerHTML = `<div class="hint">设备 ${escape(entry.name)} · 允许读取和安装本人有权限的资源${entry.publish ? "，以及提交本人资源的新版本" : ""}</div>
+    $("deviceInfo").innerHTML = `<div class="hint">设备 ${escape(entry.name)} · 允许读取和安装本人有权限的资源${entry.publish ? "，以及提交本人维护的资源的新版本" : ""}</div>
       <button id="accept" class="primary">确认授权</button><button id="deny">拒绝</button>`;
     $("deny").onclick = task(async () => {
       await post("/device/approve", {code, action:"deny"});
@@ -1052,7 +1056,8 @@ function device() {
   });
 }
 
-async function publish(previous = null) {
+async function publish(previous = null, baseVersion = previous?.manifest.version) {
+  const baseVersionLabel = baseVersion === "none" ? "暂无可用版本" : "v" + baseVersion;
   const revision = routeVersion;
   const prior = previous?.source;
   const currentTenant = tenant();
@@ -1065,6 +1070,7 @@ async function publish(previous = null) {
   dialog(previous ? "更新资源" : "发布资源", `<div class="row spread">
     <span class="muted">${escape(selectedTenant.label)}</span><a href="/guide.html#start" target="_blank" rel="noopener">发布与维护指南 ↗</a>
     </div><form id="importForm" class="section">
+    ${previous && !inline ? `<p>更新 ${escape(previous.manifest.name)} · 原版本 ${escape(baseVersionLabel)}</p>` : ""}
     <h3>选择资源来源</h3>
     <div class="choices">${[["editor","在线编辑"],["remote","Git 仓库"],["zip","上传 ZIP"],["mirror","登记源"]].filter(([key]) => key !== "editor" || !previous || inline).map(([key,label]) =>
       `<label><input type="radio" name="mode" value="${key}" ${mode === key ? "checked" : ""}>${label}</label>`).join("")}</div>
@@ -1203,6 +1209,7 @@ async function publish(previous = null) {
       payload.set("folder", fields.folder.value);
     }
     payload.set("manifest", JSON.stringify(manifest));
+    if (previous && !inline) payload.set("base_version", baseVersion);
     if (admin) payload.set("publish_now", "true");
     try {
       const result = await api(tenantAPI("/releases"), {method:"POST", body:payload});
@@ -1215,6 +1222,13 @@ async function publish(previous = null) {
     }
   });
 }
+function canUpdate(item) {
+  if (selectedTenant.role === "reviewer" || (item.owner !== user.username && !item.maintainer)) return false;
+  if (isDocument(item.descriptor.manifest)) return true;
+  if (item.current_version === "none") return true;
+  return item.status === "published" && item.descriptor.manifest.version === item.current_version;
+}
+
 async function releases(revision) {
   const items = await api(tenantAPI("/reviews"));
   if (revision !== routeVersion) return;
@@ -1226,15 +1240,46 @@ async function releases(revision) {
       · v${escape(descriptor.manifest.version)} · ${escape(submitter)}
       ${review_note ? "<br>" + escape(review_note) : ""}</span>
       <span class="tag">${({pending:"待审核", published:"已发布", rejected:"已驳回", withdrawn:"已下架", revoked:"已撤销"})[status]}</span>
-      ${items[index].owner === user.username ? `<button data-update="${index}">更新版本</button>` : ""}
+      ${canUpdate(items[index]) ? `<button data-update="${index}">更新版本</button>` : ""}
       <button data-review="${index}">查看</button></div>`).join("") || "<p>暂无版本</p>"}</section>`;
   if ($("publish")) $("publish").onclick = task(() => publish());
   for (const button of $("page").querySelectorAll("[data-update]")) {
-    button.onclick = task(() => publish(items[button.dataset.update].descriptor));
+    const item = items[button.dataset.update];
+    button.onclick = task(() => publish(item.descriptor, item.current_version));
   }
   for (const button of $("page").querySelectorAll("[data-review]")) {
     button.onclick = () => review(items[button.dataset.review]);
   }
+}
+
+async function manageMaintainers(name) {
+  const path = tenantAPI("/plugins/" + safe(name) + "/maintainers");
+  const section = $("maintainers");
+  const render = (names) => {
+    if (!section.isConnected) return;
+    section.innerHTML = `<h3>共同维护者</h3>
+      <p>可查看本资源的历史及待审包、提交升级。添加后每次只允许一个待审升级，CLI 需用 0.2.7+ 指定原版本。</p>
+      ${names.map((username, i) => `<div class="line row spread"><span>${escape(username)}</span>
+        <button type="button" data-remove-maintainer="${i}">移除</button></div>`).join("")}
+      <form class="row"><label class="field">租户成员账号
+        <input name="username" required maxlength="100" placeholder="不含只读审阅者"></label>
+        <button>添加维护者</button></form>`;
+    const change = async (username, action) => {
+      const result = await post(path, {username, action}, "PUT");
+      if (section.isConnected) {
+        $("dialogError").textContent = "";
+        render(result);
+      }
+    };
+    section.querySelector("form").onsubmit = task(event => change(event.currentTarget.elements.username.value.trim(), "add"));
+    for (const button of section.querySelectorAll("[data-remove-maintainer]")) {
+      const username = names[button.dataset.removeMaintainer];
+      button.onclick = task(() => {
+        if (confirm("移除 " + username + " 对 " + name + " 的维护权限？")) return change(username, "remove");
+      });
+    }
+  };
+  render(await api(path));
 }
 
 function review(item) {
@@ -1244,6 +1289,7 @@ function review(item) {
   const canRemove = selectedTenant.role === "admin" && item.status === "published";
   const actions = canReview ? {publish:"批准发布", reject:"驳回"} : canRemove ? {withdraw:"下架", revoke:"撤销"} : {};
   dialog("审查版本", `<h3>${escape(meta.title)} · v${escape(meta.version)}</h3>
+    ${item.base_version ? `<p>提交时的原版本 · ${escape(item.base_version === "none" ? "暂无可用版本" : item.base_version)}</p>` : ""}
     <p>${escape(meta.description)}</p><p class="source">制品摘要 ${escape(data.sha256)}</p>
     <p class="source">来源 · ${sourceLabel(data.source)} ${escape(data.source.folder)}</p>
     ${isDocument(meta) ? documentPanel(meta, true) : `<p>清单声明 ${escape(JSON.stringify(meta.permissions || {}))}</p>`}
@@ -1252,6 +1298,10 @@ function review(item) {
     <ul>${data.files.map((name) => "<li>" + escape(name) + "</li>").join("")}</ul></details>
     ${Object.keys(actions).length ? `<form id="review"><label class="field">审核理由<input name="note" required maxlength="500"></label>
       <div class="row">${Object.entries(actions).map(([key,label]) => `<button name="decision" value="${key}">${label}</button>`).join("")}</div></form>` : ""}`);
+  if (selectedTenant.role !== "reviewer" && item.owner === user.username && !isDocument(meta)) {
+    $("drawer").insertAdjacentHTML("beforeend", '<section class="section" id="maintainers"></section>');
+    task(() => manageMaintainers(meta.name))();
+  }
   if (selectedTenant.role === "admin") {
     $("drawer").insertAdjacentHTML("beforeend", `<form id="transfer" class="section">
       <label class="field">当前所有者 · ${escape(item.owner)}

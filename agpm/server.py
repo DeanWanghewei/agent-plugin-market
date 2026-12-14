@@ -69,7 +69,7 @@ with database() as db:
         CREATE TABLE IF NOT EXISTS releases (
           tenant TEXT REFERENCES tenants(id), name TEXT, version TEXT, manifest TEXT,
           descriptor TEXT, signature TEXT, artifact BLOB, submitter TEXT REFERENCES users(name),
-          status TEXT, review_note TEXT DEFAULT '', created REAL,
+          status TEXT, review_note TEXT DEFAULT '', created REAL, base_version TEXT,
           PRIMARY KEY (tenant,name,version));
         CREATE TABLE IF NOT EXISTS audit (
           tenant TEXT, actor TEXT, action TEXT, target TEXT, at REAL);
@@ -84,6 +84,10 @@ with database() as db:
         CREATE TABLE IF NOT EXISTS plugin_owners (
           tenant TEXT REFERENCES tenants(id), name TEXT, owner TEXT NOT NULL REFERENCES users(name),
           PRIMARY KEY (tenant,name));
+        CREATE TABLE IF NOT EXISTS plugin_maintainers (
+          tenant TEXT, name TEXT, user TEXT, PRIMARY KEY (tenant,name,user),
+          FOREIGN KEY (tenant,name) REFERENCES plugin_owners(tenant,name),
+          FOREIGN KEY (tenant,user) REFERENCES members(tenant,user) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS comments (
           id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT, name TEXT,
           author TEXT NOT NULL REFERENCES users(name), body TEXT NOT NULL, created REAL NOT NULL,
@@ -99,7 +103,8 @@ with database() as db:
 with database(write=True) as db:
     if "can_push" not in {col["name"] for col in db.execute("PRAGMA table_info(devices)")}:
         db.execute("ALTER TABLE devices ADD COLUMN can_push INTEGER NOT NULL DEFAULT 0")
-    for table, column, definition in (("sessions", "label", "TEXT DEFAULT ''"),
+    for table, column, definition in (("releases", "base_version", "TEXT"),
+                                      ("sessions", "label", "TEXT DEFAULT ''"),
                                       ("devices", "denied", "INTEGER DEFAULT 0")):
         if column not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
@@ -397,6 +402,8 @@ def change_member(tenant: str, request: Request, body: dict):
             raise HTTPException(409, "不能修改本人的管理员角色")
         if not db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
             raise HTTPException(422, "成员需要先登录市场")
+        if new_role == "reviewer":
+            db.execute("DELETE FROM plugin_maintainers WHERE tenant=? AND user=?", (tenant, name))
         if new_role == "remove":
             db.execute("DELETE FROM members WHERE tenant=? AND user=?", (tenant, name))
         else:
@@ -417,8 +424,64 @@ def transfer(tenant: str, name: str, request: Request, body: dict):
         if not old:
             raise HTTPException(404)
         db.execute("UPDATE plugin_owners SET owner=? WHERE tenant=? AND name=?", (target, tenant, name))
+        db.execute("DELETE FROM plugin_maintainers WHERE tenant=? AND name=? AND user=?", (tenant, name, target))
         log(db, tenant, user, "transfer_owner", json.dumps([name, old["owner"], target]))
     return {"ok": True}
+
+
+def publication_role(db, tenant, user):
+    membership = role(db, tenant, user)
+    if membership == "reviewer":
+        raise HTTPException(403, "审阅者仅可查看资源")
+    return membership
+
+
+def maintainer_list(db, tenant, name, request, change=None):
+    user = actor(db, request, web=True)
+    publication_role(db, tenant, user)
+    if not db.execute("""SELECT 1 FROM plugin_owners JOIN releases USING(tenant,name)
+                         WHERE tenant=? AND name=? AND owner=?
+                         AND json_extract(descriptor,'$.manifest.type') IN ('skill','mcp')""",
+                      (tenant, name, user)).fetchone():
+        raise HTTPException(403, "仅 MCP 或 Skill 的所有者可管理共同维护者")
+    if change is not None:
+        target, action = field(change, "username", 100), field(change, "action")
+        if target == user:
+            raise HTTPException(422, "所有者无需添加为维护者")
+        if action == "add":
+            if db.execute("""SELECT 1 FROM releases WHERE tenant=? AND name=?
+                             AND status='pending' AND base_version IS NULL""", (tenant, name)).fetchone():
+                raise HTTPException(409, "请管理员先处理未记录原版本的待审提交，再添加维护者")
+            if not db.execute("""SELECT 1 FROM members WHERE tenant=? AND user=?
+                                 AND role IN ('admin','publisher','member')""", (tenant, target)).fetchone():
+                raise HTTPException(422, "请填写本租户成员的账号，审阅者仅可读")
+            result = db.execute("INSERT OR IGNORE INTO plugin_maintainers VALUES (?,?,?)", (tenant, name, target))
+        elif action == "remove":
+            result = db.execute("DELETE FROM plugin_maintainers WHERE tenant=? AND name=? AND user=?",
+                                (tenant, name, target))
+        else:
+            raise HTTPException(422, "请选择添加或移除")
+        if result.rowcount:
+            log(db, tenant, user, action + "_maintainer", json.dumps([name, target]))
+    return [row["user"] for row in db.execute(
+        "SELECT user FROM plugin_maintainers WHERE tenant=? AND name=? ORDER BY user", (tenant, name))]
+
+
+@app.get("/api/t/{tenant}/plugins/{name}/maintainers")
+def maintainers(tenant: str, name: str, request: Request):
+    with database() as db:
+        return maintainer_list(db, tenant, name, request)
+
+
+@app.put("/api/t/{tenant}/plugins/{name}/maintainers")
+def change_maintainers(tenant: str, name: str, request: Request, body: dict):
+    with database(write=True) as db:
+        return maintainer_list(db, tenant, name, request, body)
+
+
+def maintains(db, tenant, name, user):
+    return db.execute("SELECT 1 FROM plugin_maintainers WHERE tenant=? AND name=? AND user=?",
+                      (tenant, name, user)).fetchone() is not None
 
 
 @app.post("/api/admin/tenants/{tenant}/admins")
@@ -551,15 +614,15 @@ def suggest_version(rows):
 
 def authorize_submission(db, request, tenant, name, device):
     user = actor(db, request, web=not device, push=device)
-    membership = role(db, tenant, user)
+    membership = publication_role(db, tenant, user)
     owner = db.execute("SELECT owner FROM plugin_owners WHERE tenant=? AND name=?", (tenant, name)).fetchone()
     if owner is None:
         if device:
             raise HTTPException(404, "请先在 Web 创建插件")
         if membership not in ("admin", "publisher"):
             raise HTTPException(403, "只有发布者或租户管理员可以创建插件")
-    elif owner["owner"] != user:
-        raise HTTPException(403, "只有插件所有者可以提交新版本")
+    elif owner["owner"] != user and not maintains(db, tenant, name, user):
+        raise HTTPException(403, "只有所有者或共同维护者可以提交新版本")
     return user
 
 
@@ -568,11 +631,12 @@ def preview(tenant: str, request: Request, repository: str = Form(""), ref: str 
             source: str = Form(""), bundle: UploadFile | None = File(None)):
     with database() as db:
         user = actor(db, request, web=True)
-        membership = role(db, tenant, user)
-        if membership not in ("admin", "publisher") and not db.execute(
-            "SELECT 1 FROM plugin_owners WHERE tenant=? AND owner=?", (tenant, user)
-        ).fetchone():
-            raise HTTPException(403, "需要发布权限")
+        membership = publication_role(db, tenant, user)
+        if membership not in ("admin", "publisher"):
+            if source or not db.execute("""SELECT 1 FROM plugin_owners WHERE tenant=? AND owner=?
+                                         UNION ALL SELECT 1 FROM plugin_maintainers WHERE tenant=? AND user=?""",
+                                        (tenant, user, tenant, user)).fetchone():
+                raise HTTPException(403, "需要发布权限")
     rate(request, ("preview", user), 12)
     if sum(map(bool, (repository, source, bundle))) != 1:
         raise HTTPException(422, "请选择一种插件来源")
@@ -590,13 +654,15 @@ def preview(tenant: str, request: Request, repository: str = Form(""), ref: str 
         raise HTTPException(422, "读取失败。检查 ZIP 或仓库地址、分支、网络和访问权限。私有仓库可使用登记源。") from None
     token = secrets.token_urlsafe(24)
     with database(write=True) as db:
-        role(db, tenant, user)
+        publication_role(db, tenant, user)
         db.execute("DELETE FROM previews WHERE expires<=?", (time.time(),))
         db.execute("INSERT OR REPLACE INTO previews VALUES (?,?,?,?,?,?)",
                    (tenant, user, token, json.dumps(origin), data, time.time() + 900))
         versions = defaultdict(list)
         for row in db.execute("""SELECT r.name,r.version,r.status FROM releases r JOIN plugin_owners o
-                               USING(tenant,name) WHERE r.tenant=? AND o.owner=?""", (tenant, user)):
+                               USING(tenant,name) LEFT JOIN plugin_maintainers m
+                               ON m.tenant=r.tenant AND m.name=r.name AND m.user=?
+                               WHERE r.tenant=? AND (o.owner=? OR m.user IS NOT NULL)""", (user, tenant, user)):
             versions[row["name"]].append(row)
         for choice in choices:
             name = choice["manifest"]["name"]
@@ -624,8 +690,20 @@ def check_references(db, tenant, metadata):
             raise HTTPException(409, f"本团队没有可用的 {item['ref']}，请重新选择引用版本")
 
 
+def published_version(rows):
+    return max((row["version"] for row in rows if row["status"] == "published"), key=version_key, default="none")
+
+
+def check_base(rows, base):
+    current = published_version(rows)
+    if not base:
+        raise HTTPException(409, f"共同维护需要原版本。请从版本管理更新，或用 agpm 0.2.7+ 指定 --base-version（当前 {current}）")
+    if current != base:
+        raise HTTPException(409, f"原版本已变化（当前 {current}），请合并最新改动后重新提交")
+
+
 def submit(tenant, request, manifest, bundle, source, device, preview_token="", folder="", publish_now=False,
-           document=None):
+           document=None, base_version=None):
     if len(manifest) > 65536:
         raise HTTPException(422, "清单过大")
     try:
@@ -637,6 +715,8 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
         raise HTTPException(422, "请检查清单名称") from None
     with database() as db:
         author = authorize_submission(db, request, tenant, name, device)
+        if source:
+            role(db, tenant, author, ("admin", "publisher"))
     rate(request, ("submit", author), 30)
     try:
         if document is not None:
@@ -673,6 +753,8 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
     version = metadata["version"]
     with database(write=True) as db:
         user = authorize_submission(db, request, tenant, name, device)
+        if origin["kind"] == "git":
+            role(db, tenant, user, ("admin", "publisher"))
         check_references(db, tenant, metadata)
         if not publish_now and db.execute(
                 "SELECT count(*) FROM releases WHERE tenant=? AND status='pending'", (tenant,)
@@ -681,18 +763,24 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
         if publish_now:
             role(db, tenant, user, ("admin",))
         status = "published" if publish_now else "pending"
-        signature = base64.b64encode(signing_key.sign(payload)).decode() if publish_now else ""
         existing = db.execute(
-            "SELECT manifest,version,signature FROM releases WHERE tenant=? AND name=?", (tenant, name)
+            "SELECT manifest,version,signature,status,base_version FROM releases WHERE tenant=? AND name=?", (tenant, name)
         ).fetchall()
         if existing and json.loads(existing[0]["manifest"])["type"] != metadata["type"]:
             raise HTTPException(409, "同一插件的类型不能改变")
+        shared = db.execute("SELECT 1 FROM plugin_maintainers WHERE tenant=? AND name=?", (tenant, name)).fetchone()
+        if shared or base_version:
+            check_base(existing, base_version)
+        if any(row["status"] == "pending" and (shared or row["base_version"]) for row in existing):
+            raise HTTPException(409, "已有升级待审核，请等待管理员处理后再提交")
         if any(row["signature"] and version_key(row["version"]) >= version_key(version) for row in existing):
             raise HTTPException(409, "新版本必须高于已发布的历史版本")
+        signature = base64.b64encode(signing_key.sign(payload)).decode() if publish_now else ""
         try:
             db.execute("INSERT OR IGNORE INTO plugin_owners VALUES (?,?,?)", (tenant, name, user))
-            db.execute("INSERT INTO releases VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                       (tenant, name, version, manifest, payload.decode(), signature, content, user, status, "管理员确认发布" if publish_now else "", time.time()))
+            db.execute("INSERT INTO releases VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (tenant, name, version, manifest, payload.decode(), signature, content, user, status,
+                        "管理员确认发布" if publish_now else "", time.time(), base_version))
         except sqlite3.IntegrityError:
             raise HTTPException(409, "版本已存在，请使用新的版本号") from None
         if preview_token:
@@ -706,17 +794,18 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
 @app.post("/api/t/{tenant}/releases")
 def upload(tenant: str, request: Request, manifest: str = Form(...), bundle: UploadFile | None = File(None),
            source: str = Form(""), preview_token: str = Form(""), folder: str = Form(""), publish_now: bool = Form(False),
-           document: str | None = Form(None)):
-    return submit(tenant, request, manifest, bundle, source, False, preview_token, folder, publish_now, document)
+           document: str | None = Form(None), base_version: str | None = Form(None)):
+    return submit(tenant, request, manifest, bundle, source, False, preview_token, folder, publish_now, document, base_version)
 
 
 @app.post("/api/t/{tenant}/push")
-def push_release(tenant: str, request: Request, manifest: str = Form(...), bundle: UploadFile = File(...)):
-    return submit(tenant, request, manifest, bundle, "", device=True)
+def push_release(tenant: str, request: Request, manifest: str = Form(...), bundle: UploadFile = File(...),
+                 base_version: str | None = Form(None)):
+    return submit(tenant, request, manifest, bundle, "", device=True, base_version=base_version)
 
 
 def release(db, tenant, name, version, public=False, with_artifact=False):
-    columns = "tenant,name,version,manifest,descriptor,signature,submitter,status,review_note,created"
+    columns = "tenant,name,version,manifest,descriptor,signature,submitter,status,review_note,created,base_version"
     if with_artifact:
         columns += ",artifact"
     row = db.execute(f"SELECT {columns} FROM releases WHERE tenant=? AND name=? AND version=?", (tenant, name, version)).fetchone()
@@ -730,13 +819,21 @@ def reviews(tenant: str, request: Request):
     with database() as db:
         user = actor(db, request, web=True)
         scope = role(db, tenant, user)
-        query = "SELECT descriptor,status,submitter,review_note,owner FROM releases JOIN plugin_owners USING(tenant,name) WHERE tenant=?"
-        args = (tenant,)
+        query = """SELECT r.name,version,descriptor,status,submitter,review_note,owner,base_version,
+                          m.user IS NOT NULL AS maintainer FROM releases r JOIN plugin_owners USING(tenant,name)
+                   LEFT JOIN plugin_maintainers m ON m.tenant=r.tenant AND m.name=r.name AND m.user=?
+                   WHERE r.tenant=?"""
+        args = (user, tenant)
         if scope not in ("admin", "reviewer"):
-            query += " AND (submitter=? OR owner=?)"
+            query += " AND (submitter=? OR owner=? OR m.user IS NOT NULL)"
             args += (user, user)
-        return [{**dict(row), "descriptor": json.loads(row["descriptor"])} for row in
-                db.execute(query + " ORDER BY created DESC", args)]
+        rows = db.execute(query + " ORDER BY created DESC", args).fetchall()
+        groups = defaultdict(list)
+        for row in rows:
+            groups[row["name"]].append(row)
+        current = {name: published_version(group) for name, group in groups.items()}
+        return [{**dict(row), "descriptor": json.loads(row["descriptor"]), "maintainer": bool(row["maintainer"]),
+                 "current_version": current[row["name"]]} for row in rows]
 
 
 @app.post("/api/t/{tenant}/releases/{name}/{version}/review")
@@ -759,6 +856,9 @@ def review(tenant: str, name: str, version: str, request: Request, body: dict):
         signature = item["signature"]
         if decision == "publish":
             check_references(db, tenant, json.loads(item["descriptor"])["manifest"])
+            if item["base_version"]:
+                check_base(db.execute("SELECT version,status FROM releases WHERE tenant=? AND name=?",
+                                      (tenant, name)), item["base_version"])
             versions = db.execute("SELECT version FROM releases WHERE tenant=? AND name=? AND signature<>''",
                                   (tenant, name))
             if any(version_key(row["version"]) >= version_key(version) for row in versions):
@@ -793,9 +893,11 @@ def plugins(tenant: str, request: Request, q: str = "", kind: str = "", order: s
         user = actor(db, request)
         role(db, tenant, user)
         rows = db.execute("""SELECT r.name,r.version,json_remove(r.descriptor,'$.files') AS descriptor,
-                                    json_array_length(r.descriptor,'$.files') AS file_count,r.created,o.owner
+                                    json_array_length(r.descriptor,'$.files') AS file_count,r.created,o.owner,
+                                    m.user AS maintainer
                              FROM releases r JOIN plugin_owners o ON r.tenant=o.tenant AND r.name=o.name
-                             WHERE r.tenant=? AND r.status='published'""", (tenant,))
+                             LEFT JOIN plugin_maintainers m ON m.tenant=r.tenant AND m.name=r.name AND m.user=?
+                             WHERE r.tenant=? AND r.status='published'""", (user, tenant))
         items = sorted(rows, key=lambda row: version_key(row["version"]), reverse=True)
         installs = dict(db.execute("""SELECT name,count(DISTINCT user) FROM events
             WHERE tenant=? AND stage='installed' AND at>=? GROUP BY name""", (tenant, time.time() - 30 * 86400)))
@@ -811,7 +913,7 @@ def plugins(tenant: str, request: Request, q: str = "", kind: str = "", order: s
                 meta[k] for k in ("name", "title", "description")
             ).casefold():
                 info.update(installs30d=installs.get(row["name"], 0), comments=comments.get(row["name"], 0),
-                            owned=row["owner"] == user, submittedAt=row["created"])
+                            owned=row["owner"] == user, maintainer=bool(row["maintainer"]), submittedAt=row["created"])
                 info["fileCount"] = row["file_count"]
                 result.append(info)
         sort_key = {
@@ -884,6 +986,7 @@ def resolve(tenant: str, name: str, version: str, request: Request):
         owned = db.execute("SELECT 1 FROM plugin_owners WHERE tenant=? AND name=? AND owner=?",
                            (tenant, name, user)).fetchone()
         return {"descriptor": item["descriptor"], "signature": item["signature"], "owned": bool(owned),
+                "maintainer": maintains(db, tenant, name, user),
                 "references": reference_states(db, tenant, json.loads(item["manifest"]))}
 
 
@@ -929,9 +1032,10 @@ def review_artifact(tenant: str, name: str, version: str, request: Request):
         user = actor(db, request, web=True)
         scope = role(db, tenant, user)
         item = release(db, tenant, name, version, with_artifact=True)
-        if scope not in ("admin", "reviewer") and item["submitter"] != user and not db.execute(
-            "SELECT 1 FROM plugin_owners WHERE tenant=? AND name=? AND owner=?", (tenant, name, user)
-        ).fetchone():
+        if (scope not in ("admin", "reviewer") and item["submitter"] != user
+                and not maintains(db, tenant, name, user) and not db.execute(
+                    "SELECT 1 FROM plugin_owners WHERE tenant=? AND name=? AND owner=?", (tenant, name, user)
+                ).fetchone()):
             raise HTTPException(404)
         return Response(item["artifact"], media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="{name}-{version}.zip"'})

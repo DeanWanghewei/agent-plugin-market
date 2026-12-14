@@ -1,6 +1,6 @@
 # Agent Hub
 
-团队内部的 Agent 资源市场，支持 Skill、MCP、角色、提示词、规则、智能体、工作流和智能体团队。当前版本可单机运行，包含 Web 市场、公司 SSO 适配、租户及成员管理、ZIP 与登记 Git 源提交、所有者 CLI 推送、人工审批、签名分发、热门排序、评论和安装看板，以及面向不同 Agent 的 `agpm` 客户端。
+团队内部的 Agent 资源市场，支持 Skill、MCP、角色、提示词、规则、智能体、工作流和智能体团队。当前版本可单机运行，包含 Web 市场、公司 SSO 适配、租户及成员管理、ZIP 与登记 Git 源提交、MCP 和 Skill 共同维护、CLI 推送、人工审批、签名分发、热门排序、评论和安装看板，以及面向不同 Agent 的 `agpm` 客户端。
 
 ## 分享和使用资源
 
@@ -61,8 +61,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.2.6.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.6.tgz"
+cp ./agent-plugin-market-0.2.7.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.7.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
@@ -179,14 +179,18 @@ MCP 安装按清单提示填写变量。敏感输入通过终端隐藏输入，�
 
 ## 提交已有插件的新版本
 
-第一次在 Web 创建插件时，提交人成为所有者。原有数据库升级时按最早提交人回填。更新清单中的 `version`，打好 ZIP 后执行：
+第一次在 Web 创建插件时，提交人成为所有者。原有数据库升级时按最早提交人回填。MCP 和 Skill 的所有者可在「版本管理 → 查看 → 共同维护者」按账号添加或移除本租户成员、发布者和管理员。普通成员从「我的提交」进入，或从市场详情的「⋯ → 从此版本更新」进入。维护者可以查看该资源的历史版本、待审归档和审核结果，不能凭此授权创建其他资源、管理维护者或审批。登记源仍限发布者和管理员。移除授权、退出租户或改为只读审阅者后，旧设备也不能再以该授权提交。转让所有权时保留其他维护者，原所有者不会自动成为维护者。增删维护者会记录审计。
+
+Web 更新会带上所选原版本。CLI 使用 agpm 0.2.7 或更新版本。以下示例基于 1.0.0 开发，将清单 `version` 改为 1.1.0，打好 ZIP 后执行
 
 ```sh
 agpm login --publish
-agpm push data/glossary@1.1.0 --manifest plugin.json --bundle glossary-1.1.0.zip
+agpm push data/glossary@1.1.0 --base-version 1.0.0 --manifest plugin.json --bundle glossary-1.1.0.zip
 ```
 
-在浏览器确认设备拥有提交版本的权限。服务端核对租户成员资格、插件所有权与版本号。推送成功后，可在 Web 的「版本管理」或「我的提交」查看审核状态。审核通过后，满足单调递增的最高已发布版本成为默认版本，同版本保留原制品。已加入租户的成员可以对可见插件发表评论。评论跨版本显示，作者或租户管理员可删除。「最受欢迎」按本租户近 30 天首次安装的去重人数排名，同分按插件名排序。
+添加首位维护者前，请管理员先处理未记录原版本的待审提交。共同维护的资源一次只接受一个待审升级。所有者和维护者都必须提供实际开发所基于的版本。没有可用的已发布版本时填 `--base-version none`。提交及审批时都会核对当前可用的最高已发布版本，冲突返回 409。请先处理待审版本，合并最新改动后再提交。过期的待审版本由管理员驳回，已用版本号不可复用。未添加共同维护者的资源仍支持旧客户端省略参数。
+
+在浏览器确认设备拥有提交版本的权限。服务端核对租户成员资格、资源维护权限与版本号。推送成功后，可在 Web 的「版本管理」或「我的提交」查看审核状态。审核通过后，满足单调递增的最高已发布版本成为默认版本，同版本保留原制品。已加入租户的成员可以对可见插件发表评论。评论跨版本显示，作者或租户管理员可删除。「最受欢迎」按本租户近 30 天首次安装的去重人数排名，同分按插件名排序。
 
 ## 认证提供方与部署
 
@@ -216,6 +220,6 @@ agpm push data/glossary@1.1.0 --manifest plugin.json --bundle glossary-1.1.0.zip
 
 试点实现选用 Python CLI、FastAPI、SQLite 和同源静态 Web。审批执行结构校验、人工核查和签名，数据库保留版本与审核记录。PostgreSQL/S3 分离部署、隔离导入 Worker、自动扫描、跨租户共享、远程 MCP 和其他 Agent 的自动适配仍在后续设计范围。当前撤销截断后续下载和回滚，已落地的本机副本需手动处理。
 
-运行 `python -m unittest discover -s tests -v` 验证所有者推送、版本审批、OAuth 回调防重放、评论、热门排序、租户隔离、设备授权、安装、回退、握手和下架后的下载拦截。
+运行 `python -m unittest discover -s tests -v` 验证所有者和共同维护者推送、版本审批、OAuth 回调防重放、评论、热门排序、租户隔离、设备授权、安装、回退、握手和下架后的下载拦截。
 
 [产品设计](docs/product.md) · [系统设计](docs/architecture.md) · [原型](docs/prototype.html)

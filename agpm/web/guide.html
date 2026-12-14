@@ -45,8 +45,8 @@
 <p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。登录后点击「客户端」选择 npm 并下载同版本安装包，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
 <pre>client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.2.6.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.6.tgz"
+cp ./agent-plugin-market-0.2.7.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.7.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
 agpm doctor</pre>
@@ -65,7 +65,7 @@ agpm list --all</pre>
 <p>移除前先卸载这个市场的插件，再依次运行 <code>agpm logout --market lab</code> 和 <code>agpm market remove lab</code>。同名插件如果写入同一 Agent 目录会提示冲突，可换项目范围或先卸载旧来源。</p></section>
 <section id="device"><h2>设备授权与登录</h2>
 <p>设备授权用于让命令行客户端以你的市场账号访问插件。仅浏览网页无需授权。执行 <code>agpm login --market work</code>，登录后输入终端里的 8 位设备码（也可以点击右上角头像 → 授权 CLI），核对设备名和申请权限，点击确认。设备码 5 分钟有效，授权会话有效期为 8 小时。</p>
-<p>普通授权可搜索、下载和上报安装结果。插件所有者使用 <code>agpm login --market work --publish</code> 申请额外的提交权限。每个市场单独登录和退出。只确认自己发起的登录。可拒绝授权，或在个人菜单的「已授权设备」撤销 CLI 会话。</p></section>
+<p>普通授权可搜索、下载和上报安装结果。所有者或共同维护者使用 <code>agpm login --market work --publish</code> 申请额外的提交权限。每个市场单独登录和退出。只确认自己发起的登录。可拒绝授权，或在个人菜单的「已授权设备」撤销 CLI 会话。</p></section>
 <section id="use"><h2>查找与安装插件</h2>
 <p>打开 Skill 或 MCP 详情，点击「复制 Agent 安装提示语」，粘贴到正在使用的 Agent 对话中。默认给当前 Agent 安装，范围为「个人全局」。如果只想在一个项目中使用，复制前切换到「当前项目」，在目标项目里发起对话。提示语会带上市场、团队和版本，也可以先展开预览。</p>
 <p>目标 Agent 可自行填写，例如 <code>antigravity</code>、<code>dsh</code>。标识由小写字母或数字组成，单词间可加连字符，最长 64 个字符。<code>agpm doctor</code> 只检测内置适配。请先确认目标 Agent 支持所选资源和范围。</p>
@@ -132,14 +132,19 @@ description: 将工单记录整理为便于跟进的问题摘要。
 }</pre>
 <p>对应目录应有 <code>plugin.json</code> 和 <code>bin/catalog</code>。按需增加 darwin-amd64、linux-amd64 或 linux-arm64 的入口。访问令牌由安装人在自己的终端输入，秘密字段不能写默认值。发布前检查声明的网络和数据权限。</p></section>
 <section id="update"><h2>更新已有插件</h2>
+<h3>共同维护 MCP 和 Skill</h3>
+<p>所有者在<b>版本管理 → 查看 → 共同维护者</b>输入本租户账号并添加。成员、发布者和管理员均可加入。维护者能查看本资源的历史及待审包，提交升级。审批和转让仍由租户管理员负责。所有者可随时移除维护者，现有 CLI 会话也会失去这项提交权限。</p>
+<p>普通成员从<b>我的提交</b>进入，使用 ZIP 或公开 Git 仓库。登记源需要发布者或管理员权限。</p>
 <ol><li>先在代码仓库推送修改，或准备新的 ZIP。进入<b>版本管理 → 更新版本</b>。也可以从市场详情右上角点击<b>⋯ → 从此版本更新</b>。</li>
 <li>确认原仓库、分支和目录，或选择新版 ZIP，点击<b>读取资源</b>。保持标识和类型一致，检查文件和说明。市场会建议下一版本，例如从 1.0.0 到 1.0.1。</li>
 <li>发布或送审。到市场详情核对默认版本和提交号。已有安装由使用者主动更新，仓库推送本身不会自动改动市场版本。</li></ol>
 <details><summary>维护者也可用 agpm push 提交 ZIP</summary>
-<p>先在 Web 创建插件。准备好新版 ZIP 和更新版本号后的 plugin.json，替换下面的团队与插件标识。CLI 提交进入待审核，管理员可在版本管理里手动批准。</p>
+<p>使用 agpm 0.2.7 或更新版本。先在 Web 创建插件。准备好新版 ZIP 和更新版本号后的 plugin.json，替换下面的团队、插件标识和原版本。CLI 提交进入待审核，管理员可在版本管理里手动批准。</p>
 <pre>agpm login --publish
-agpm push default/issue-summary --manifest plugin.json --bundle issue-summary.zip</pre>
-</details></section>
+agpm push default/issue-summary --base-version 1.0.0 --manifest plugin.json --bundle issue-summary.zip</pre>
+<p>原版本填写开发时所依据的已发布版本，无可用版本时填 <code>none</code>。开启共同维护后，所有者和维护者都必须指定原版本，Web 更新会自动带上。</p>
+</details>
+<p class="hint">如有未记录原版本的待审提交，请管理员先处理完再添加维护者。共同维护时每次只允许一个待审升级。若有冲突，请等管理员处理待审版本，合并最新改动后再提交。审核时原版本已变化的，请管理员驳回，换新版本号重新送审。</p></section>
 <section id="care"><h2>审核、下架与回退</h2>
 <p>租户管理员在<b>版本管理 → 查看</b>下载待审归档，核对来源、文件、权限和版本，填写理由，选择批准或驳回。被驳回的版本号会保留，请使用新的版本号重新提交。</p>
 <p><b>下架</b>可停止分发指定版本。遇到风险使用<b>撤销</b>。两者都阻止对该版本的新下载。仍有可用版本时，市场回到其中的最高版本。已有本机副本需要通知使用者更新或卸载。</p>
@@ -150,7 +155,7 @@ agpm verify default/issue-summary --tenant default --agent codex --scope project
 agpm rollback default/issue-summary --tenant default --agent codex --scope project
 agpm uninstall default/issue-summary --tenant default --agent codex --scope project</pre></section>
 <section id="help"><h2>常见问题</h2>
-<p><b>没有发布按钮？</b> 核对当前租户，首次创建需要发布者或租户管理员角色。已有插件可由所有者从版本管理更新。</p>
+<p><b>没有发布按钮？</b> 核对当前租户，首次创建需要发布者或租户管理员角色。已有插件可由所有者或共同维护者从版本管理或我的提交更新。</p>
 <p><b>仓库读取失败？</b> 使用仓库根地址，去掉 /tree/main 等页面路径。核对仓库权限和分支。整个仓库过大时，仅压缩所需资源目录上传。ZIP 最大 32 MiB，展开最大 64 MiB，最多 1500 个条目。</p>
 <p><b>没有识别出插件？</b> 检查大小写和文件名。Skill 顶部必须有两行独立的 <code>---</code> 包围 name 和 description。MCP 需要有效的 plugin.json。</p>
 <p><b>预览过期？</b> 点击“重新选择来源”，再读取一次。同一账号在当前团队仅保留最近一次预览。</p>
