@@ -1,4 +1,4 @@
-"""Resource policy and version-bound distribution, evaluated inside the caller's transaction."""
+"""Resource grants and version-specific distribution, evaluated inside the caller's transaction."""
 import base64
 import json
 import os
@@ -50,6 +50,21 @@ def backfill(db):
         db.execute(
             "INSERT OR IGNORE INTO plugin_access(tenant,name,scope) SELECT tenant,name,'team' FROM plugin_owners"
         )
+
+    # Keep old version coordinates as provenance. An accepted grant wins over
+    # pending invitations, otherwise retain the invitation with the latest expiry.
+    now = time.time()
+    duplicates = db.execute(
+        """SELECT id FROM (
+            SELECT id, row_number() OVER (
+                PARTITION BY tenant,name,consumer_tenant
+                ORDER BY (status='active') DESC, expires_at DESC, id DESC
+            ) AS position FROM release_team_grants
+            WHERE status='active' OR (status='pending' AND expires_at>?)
+        ) WHERE position>1""", (now,)
+    ).fetchall()
+    for row in duplicates:
+        close_grants(db, "id=?", (row["id"],), "system")
 
 
 def enabled(db, user):
@@ -125,9 +140,9 @@ def audit_grant(db, row, user, status):
         db.execute("INSERT INTO audit VALUES(?,?,?,?,?)", (t, user, "grant:" + status, target, time.time()))
 
 
-def terminate(db, tenant, name, user, version=None):
-    where = "tenant=? AND name=?" + (" AND version=?" if version else "")
-    args = (tenant, name, version) if version else (tenant, name)
+def terminate(db, tenant, name, user):
+    where = "tenant=? AND name=?"
+    args = (tenant, name)
     close_grants(db, where, args, user)
     db.execute("UPDATE release_links SET revoked_at=? WHERE revoked_at IS NULL AND " + where, (time.time(), *args))
 
@@ -158,19 +173,19 @@ def paths(db, tenant, name, version, user, *, base=False):
     if row["role"] and row["scope"] != "restricted":
         result.append("team")
     if not base and sharing():
-        args = (tenant, name, version, user)
+        args = (tenant, name, user)
         result.extend(
             "grant:" + r[0]
             for r in db.execute(
                 """SELECT consumer_tenant FROM release_team_grants g
-            JOIN members m ON m.tenant=g.consumer_tenant WHERE g.tenant=? AND name=? AND version=? AND m.user=?
+            JOIN members m ON m.tenant=g.consumer_tenant WHERE g.tenant=? AND name=? AND m.user=?
             AND status='active' ORDER BY consumer_tenant""",
                 args,
             )
         )
         if db.execute(
             """SELECT 1 FROM release_links l JOIN link_claims c ON c.link_id=l.id
-            WHERE tenant=? AND name=? AND version=? AND user=? AND expires_at>? AND l.revoked_at IS NULL
+            WHERE tenant=? AND name=? AND user=? AND expires_at>? AND l.revoked_at IS NULL
             AND c.revoked_at IS NULL""",
             (*args, time.time()),
         ).fetchone():

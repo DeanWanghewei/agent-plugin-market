@@ -33,7 +33,7 @@ class Sharing(unittest.TestCase):
 
     def link(self, **extra):
         return (
-            self.owner.post(self.v + "/links", json=dict(revision=self.revision(), **extra))
+            self.owner.post(self.p + "/links", json=dict(revision=self.revision(), **extra))
             .raise_for_status()
             .json()
         )
@@ -96,13 +96,14 @@ class Sharing(unittest.TestCase):
         self.other.post("/api/share/claim", json={}).raise_for_status()
         self.assertEqual(self.other.post("/api/share/claim", json={}).status_code, 404)
         self.other.post("/api/share/claim", json=token).raise_for_status()
-        self.assertEqual(self.owner.get(self.v + "/shares").json()["link"]["claims"], 1)
+        self.assertEqual(self.owner.get(self.p + "/access").json()["sharingState"]["links"][0]["claims"], 1)
         self.create(version="1.1.0", intent="update", revision=self.revision()).raise_for_status()
-        self.assertEqual(self.other.get(self.v).json()["current_version"], "1.0.0")
-        self.assertEqual(self.other.get(self.p + "/latest").status_code, 404)
+        self.assertEqual(self.other.get(self.v).json()["current_version"], "1.1.0")
+        self.assertEqual(self.other.get(self.p + "/latest").json()["version"], "1.1.0")
         self.assertEqual(self.other.get(self.v + "/document").json()["text"], "Body")
-        self.assertEqual(self.other.get(self.v.replace("1.0.0", "1.1.0")).status_code, 404)
-        new = self.link(replace_id=link["id"])
+        self.other.get(self.v.replace("1.0.0", "1.1.0")).raise_for_status()
+        self.assertEqual(self.other.post("/api/share/preview", json=token).json()["version"], "1.1.0")
+        new = self.link(replace_ids=[link["id"]])
         self.assertEqual(self.other.post("/api/share/claim", json=token).status_code, 404)
         self.assertEqual(self.other.get(self.v + "/artifact").status_code, 404)
         self.other.post("/api/share/claim", json=dict(token=new["token"])).raise_for_status()
@@ -120,7 +121,7 @@ class Sharing(unittest.TestCase):
         self.target()
         self.assertEqual(self.owner.get(self.p + "/share-targets").json()[0]["id"], "beta")
         rev = self.revision()
-        url = self.v + "/team-grants/batch"
+        url = self.p + "/team-grants/batch"
         self.assertEqual(
             self.owner.post(
                 url, json=dict(action="invite", revision=rev, target_ids=["beta", "missing"])
@@ -133,10 +134,20 @@ class Sharing(unittest.TestCase):
             url, json=dict(action="invite", revision=rev, target_ids=["beta", "beta"])
         ).raise_for_status()
         self.assertEqual(self.other.get(self.v).status_code, 404)
+        with patch.dict(os.environ, AGPM_SHARING="0"):
+            item = self.other.get(inbox).raise_for_status().json()[0]
+            self.assertIsNone(item["version"])
+            self.assertIsNone(item["sha256"])
+            self.assertIsNone(item["permissions"])
+            self.assertEqual(item["title"], "story")
+            self.assertTrue(item["paused"])
         invitation = self.other.get(inbox).raise_for_status().json()[0]
         accept = inbox + "/" + str(invitation["id"]) + "/decision"
-        self.other.post(accept, json=dict(decision="accept")).raise_for_status()
-        self.assertEqual(self.other.get("/api/me/shared-resources").json()[0]["versions"], ["1.0.0"])
+        self.assertEqual(self.other.post(accept, json=dict(decision="accept")).status_code, 409)
+        self.other.post(accept, json=dict(decision="accept", scope="resource")).raise_for_status()
+        self.create(version="1.1.0", intent="update", revision=self.revision()).raise_for_status()
+        self.other.get(self.v.replace("1.0.0", "1.1.0") + "/artifact").raise_for_status()
+        self.assertEqual(self.other.get("/api/me/shared-resources").json()[0]["versions"], ["1.1.0", "1.0.0"])
         self.other.put(
             self.other_team + "/settings",
             json=dict(revision=2, allow_join_requests=True, accept_invitations=False),
@@ -158,6 +169,42 @@ class Sharing(unittest.TestCase):
         for client in (self.dev, self.other):
             self.assertEqual(client.get(self.v + "/artifact").status_code, 404)
         self.assertEqual(self.other.post(accept, json=dict(decision="accept")).status_code, 409)
+
+    def test_legacy_links_and_grants_cover_resource(self):
+        self.create().raise_for_status()
+        self.target()
+        link = self.link()
+        self.other.post("/api/share/claim", json=dict(token=link["token"])).raise_for_status()
+        self.create(version="1.1.0", intent="update", revision=self.revision()).raise_for_status()
+        with self.server.database(write=True) as db:
+            # Model old rows for two versions, including a duplicate invitation.
+            db.execute("""INSERT INTO release_links VALUES(NULL,'team','story','1.1.0',?,?,NULL,'owner',?)""",
+                       (self.server.token_hash("second"), time.time()+600, time.time()))
+            for version, status in [("1.0.0", "active"), ("1.1.0", "pending")]:
+                db.execute("""INSERT INTO release_team_grants VALUES(
+                    NULL,'team','story',?,'beta',?,'owner',?,NULL,NULL,NULL)""", (version,status,time.time()+600))
+            access.backfill(db)
+            access.backfill(db)
+        panel = self.owner.get(self.p + "/access").json()
+        self.assertEqual(len(panel["sharingState"]["links"]), 2)
+        grants = panel["sharingState"]["grants"]
+        self.assertEqual([g["status"] for g in grants], ["active"])
+        self.assertEqual(self.owner.post(self.v + "/links", json=dict(revision=self.revision())).status_code, 409)
+        self.assertEqual(self.owner.post(self.v + "/team-grants/batch", json={}).status_code, 409)
+        self.dev.post("/api/share/claim", json=dict(token="second")).raise_for_status()
+        self.dev.get(self.v + "/artifact").raise_for_status()
+        row = next(r for r in self.owner.get(self.root+"/reviews").json() if r["version"]=="1.0.0")
+        self.owner.post(self.v+"/review", json=dict(decision="withdraw",note="old",
+                        sha256=row["descriptor"]["sha256"])).raise_for_status()
+        current = self.v.replace("1.0.0", "1.1.0")
+        self.assertEqual(self.other.get(self.v + "/artifact").status_code, 404)
+        self.assertEqual(set(self.other.get(current).json()["paths"]), {"link", "grant:beta"})
+        self.owner.post(self.p + f"/links/{link['id']}/revoke", json=dict(revision=self.revision())).raise_for_status()
+        self.assertEqual(self.other.get(current).json()["paths"], ["grant:beta"])
+        self.owner.post(self.p+"/team-grants/batch", json=dict(action="revoke",grant_ids=[grants[0]["id"]],
+                        revision=self.revision())).raise_for_status()
+        self.assertEqual(self.other.get(current).status_code, 404)
+        self.dev.get(current).raise_for_status()
 
     def test_disable_sessions(self):
         self.create().raise_for_status()

@@ -11,52 +11,56 @@ V = "/api/t/{tenant}/releases/{name}/{version}"
 INVALID = "链接已失效或无权访问，请向分享人索取新链接"
 
 
-def summary(db, tenant, name):
-    versions = []
-    for r in db.execute(
-        """SELECT version,status,manifest FROM releases
-        WHERE tenant=? AND name=? ORDER BY created DESC""",
+def versions(db, tenant, name):
+    for row in db.execute(
+        "SELECT version,status,manifest FROM releases WHERE tenant=? AND name=? ORDER BY created DESC",
         (tenant, name),
     ):
-        meta = json.loads(r["manifest"])
-        args = (tenant, name, r["version"], time.time())
-        link = db.execute(
-            """SELECT id,expires_at,(SELECT count(*) FROM link_claims WHERE link_id=id AND revoked_at IS NULL) AS claims
-            FROM release_links WHERE tenant=? AND name=? AND version=? AND revoked_at IS NULL AND expires_at>?""",
-            args,
-        ).fetchone()
-        grants = db.execute(
-            """SELECT g.id,consumer_tenant,label,status,expires_at FROM release_team_grants g
-            JOIN tenants t ON t.id=g.consumer_tenant WHERE tenant=? AND name=? AND version=?
-            AND (status='active' OR (status='pending' AND expires_at>?))""",
-            args,
-        )
-        versions.append(
-            dict(
-                version=r["version"],
-                status=r["status"],
-                references=meta.get("references", []) if meta["type"] in COMPOSITES else [],
-                link=dict(link) if link else None,
-                grants=list(map(dict, grants)),
-            )
-        )
-    return versions
+        meta = json.loads(row["manifest"])
+        yield dict(version=row["version"], status=row["status"],
+                   references=meta.get("references", []) if meta["type"] in COMPOSITES else [])
 
 
-def available(db, tenant, name, version):
-    if (
-        not access.sharing()
-        or not db.execute(
-            """SELECT 1 FROM releases WHERE tenant=? AND name=? AND version=?
-        AND status='published' AND NOT EXISTS(SELECT 1 FROM plugin_hides WHERE tenant=? AND name=?)""",
-            (tenant, name, version, tenant, name),
-        ).fetchone()
-    ):
+def summary(db, tenant, name):
+    args = tenant, name, time.time()
+    # Multiple historical links can coexist. Preserve each token, expiry and set of claims.
+    links = db.execute(
+        """SELECT id,expires_at,(SELECT count(*) FROM link_claims WHERE link_id=l.id AND revoked_at IS NULL) AS claims
+        FROM release_links l WHERE tenant=? AND name=? AND revoked_at IS NULL AND expires_at>? ORDER BY id""",
+        args,
+    ).fetchall()
+    grants = db.execute(
+        """SELECT g.id,consumer_tenant,label,status,expires_at FROM release_team_grants g
+        JOIN tenants t ON t.id=g.consumer_tenant WHERE tenant=? AND name=?
+        AND (status='active' OR (status='pending' AND expires_at>?)) ORDER BY g.id""",
+        args,
+    )
+    return dict(links=list(map(dict, links)), grants=list(map(dict, grants)))
+
+
+def available(db, tenant, name):
+    if (not access.sharing() or db.execute(
+        "SELECT 1 FROM plugin_hides WHERE tenant=? AND name=?", (tenant, name)
+    ).fetchone()):
         raise HTTPException(404, INVALID)
     return access.policy(db, tenant, name)
 
 
 def register(app, database, actor, role, log, rate, field, token_hash, origin, version_key):
+    def latest(db, tenant, name):
+        rows = db.execute(
+            """SELECT version,manifest,json_extract(descriptor,'$.sha256') AS sha256 FROM releases
+            WHERE tenant=? AND name=? AND status='published'""", (tenant, name)
+        )
+        return max(rows, key=lambda row: version_key(row["version"]), default=None)
+
+    def shareable(db, tenant, name):
+        policy = available(db, tenant, name)
+        release = latest(db, tenant, name)
+        if not release:
+            raise HTTPException(404, INVALID)
+        return policy, release
+
     def owner(db, request, tenant, name, body=None):
         user = actor(db, request, web=True)
         if not db.execute(
@@ -75,7 +79,8 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
         with database(write=True) as db:
             user, row = owner(db, request, tenant, name)
             return dict(row) | dict(
-                versions=summary(db, tenant, name),
+                versions=sorted(versions(db, tenant, name), key=lambda v: version_key(v["version"]), reverse=True),
+                sharingState=summary(db, tenant, name),
                 sharing=access.sharing(),
                 hidden=bool(
                     db.execute("SELECT 1 FROM plugin_hides WHERE tenant=? AND name=?", (tenant, name)).fetchone()
@@ -89,13 +94,11 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                 ],
             )
 
-    @app.get(V + "/shares")
-    def shares(request: Request, tenant: str, name: str, version: str):
-        data = panel(request, tenant, name)
-        for v in data["versions"]:
-            if v["version"] == version:
-                return v | {"revision": data["revision"]}
-        raise HTTPException(404)
+    @app.post(V + "/links")
+    @app.post(V + "/links/{id}/revoke")
+    @app.post(V + "/team-grants/batch")
+    def obsolete():
+        raise HTTPException(409, "分享已改为整项资源，请刷新页面后确认授权范围")
 
     @app.put(P + "/access")
     def scope_change(request: Request, tenant: str, name: str, body: dict):
@@ -117,55 +120,52 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
             log(db, tenant, user, "access", json.dumps([name, row["scope"], scope, revoke]))
             return dict(scope=scope, revision=access.bump(db, tenant, name, user))
 
-    @app.post(V + "/links")
-    def link(request: Request, tenant: str, name: str, version: str, body: dict):
+    @app.post(P + "/links")
+    def link(request: Request, tenant: str, name: str, body: dict):
         with database(write=True) as db:
             user, row = owner(db, request, tenant, name, body)
             rate(request, ("link", user), 30)
-            if available(db, tenant, name, version)["scope"] == "platform":
+            policy, release = shareable(db, tenant, name)
+            if policy["scope"] == "platform":
                 raise HTTPException(409, "平台公开时请复制普通地址")
             days = body.get("days", 7)
             if type(days) != int or days not in (1, 7, 30):
                 raise HTTPException(422)
             now = time.time()
-            coords = tenant, name, version
-            current = db.execute(
-                """SELECT id FROM release_links WHERE tenant=? AND name=? AND version=?
-                AND revoked_at IS NULL AND expires_at>?""",
-                (*coords, now),
-            ).fetchone()
-            if (current[0] if current else None) != body.get("replace_id"):
+            coords = tenant, name
+            current = [link["id"] for link in summary(db, tenant, name)["links"]]
+            if current != body.get("replace_ids", []):
                 raise HTTPException(409, "链接已变化，请刷新")
             db.execute(
-                "UPDATE release_links SET revoked_at=? WHERE tenant=? AND name=? AND version=? AND revoked_at IS NULL",
+                "UPDATE release_links SET revoked_at=? WHERE tenant=? AND name=? AND revoked_at IS NULL",
                 (now, *coords),
             )
             token = secrets.token_urlsafe(32)
             expires = now + days * 86400
             id = db.execute(
                 "INSERT INTO release_links VALUES(NULL,?,?,?,?,?,NULL,?,?)",
-                (*coords, token_hash(token), expires, user, now),
+                (*coords, release["version"], token_hash(token), expires, user, now),
             ).lastrowid
             log(
                 db,
                 tenant,
                 user,
                 "reset_link" if current else "link",
-                json.dumps([name, version, id, body.get("replace_id")]),
+                json.dumps([name, id, current]),
             )
             return dict(id=id, token=token, expires_at=expires, revision=access.bump(db, tenant, name, user))
 
-    @app.post(V + "/links/{id}/revoke")
-    def revoke(request: Request, tenant: str, name: str, version: str, id: int, body: dict):
+    @app.post(P + "/links/{id}/revoke")
+    def revoke(request: Request, tenant: str, name: str, id: int, body: dict):
         with database(write=True) as db:
             user, _ = owner(db, request, tenant, name, body)
             if not db.execute(
-                """UPDATE release_links SET revoked_at=? WHERE tenant=? AND name=? AND version=?
+                """UPDATE release_links SET revoked_at=? WHERE tenant=? AND name=?
                     AND id=? AND revoked_at IS NULL AND expires_at>?""",
-                (time.time(), tenant, name, version, id, time.time()),
+                (time.time(), tenant, name, id, time.time()),
             ).rowcount:
                 raise HTTPException(409, "链接已失效")
-            log(db, tenant, user, "revoke_link", json.dumps([name, version, id]))
+            log(db, tenant, user, "revoke_link", json.dumps([name, id]))
             return dict(revision=access.bump(db, tenant, name, user))
 
     @app.post("/api/share/resume")
@@ -203,13 +203,13 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                 ).fetchone()
                 hashed = saved[0] if saved else ""
             row = db.execute(
-                """SELECT id,tenant,name,version,expires_at,json_extract(manifest,'$.title') AS title
-                FROM release_links JOIN releases USING(tenant,name,version) WHERE token_hash=? AND revoked_at IS NULL AND expires_at>?""",
-                (hashed, time.time()),
+                """SELECT id,tenant,name,expires_at FROM release_links
+                WHERE token_hash=? AND revoked_at IS NULL AND expires_at>?""", (hashed, time.time())
             ).fetchone()
             if not row:
                 raise HTTPException(404, INVALID)
-            available(db, row["tenant"], row["name"], row["version"])
+            _, release = shareable(db, row["tenant"], row["name"])
+            row = dict(row, version=release["version"], title=json.loads(release["manifest"])["title"])
             args = row["id"], user
             if db.execute(
                 "SELECT 1 FROM link_claims WHERE link_id=? AND user=? AND revoked_at IS NOT NULL", args
@@ -228,7 +228,7 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
 
     @app.get(P + "/share-targets")
     def targets(
-        request: Request, tenant: str, name: str, q: str = "", offset: int = 0, limit: int = 50, version: str = ""
+        request: Request, tenant: str, name: str, q: str = "", offset: int = 0, limit: int = 50
     ):
         with database(write=True) as db:
             user, _ = owner(db, request, tenant, name)
@@ -244,22 +244,22 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                 )
                 if q.casefold() in " ".join(r).casefold()
             ][offset : offset + limit]
-            refs = next((v["references"] for v in summary(db, tenant, name) if v["version"] == version), [])
+            refs = {ref for v in versions(db, tenant, name) if v["status"] == "published" for ref in v["references"]}
             for r in rows:
                 r["uncovered"] = sum(
                     not db.execute(
                         """SELECT 1 FROM releases JOIN plugin_access USING(tenant,name)
                     WHERE tenant=? AND name=? AND version=? AND status='published' AND (scope='platform' OR EXISTS
                     (SELECT 1 FROM release_team_grants g WHERE g.tenant=releases.tenant AND g.name=releases.name
-                    AND g.version=releases.version AND g.consumer_tenant=? AND g.status='active'))""",
+                    AND g.consumer_tenant=? AND g.status='active'))""",
                         (tenant, *ref.split("@"), r["id"]),
                     ).fetchone()
                     for ref in refs
                 )
             return rows
 
-    @app.post(V + "/team-grants/batch")
-    def batch(request: Request, tenant: str, name: str, version: str, body: dict):
+    @app.post(P + "/team-grants/batch")
+    def batch(request: Request, tenant: str, name: str, body: dict):
         with database(write=True) as db:
             user, _ = owner(db, request, tenant, name, body)
             rate(request, ("batch", user), 30)
@@ -276,19 +276,21 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
             ids = list(dict.fromkeys(ids))
             if len(ids) > 50:
                 raise HTTPException(422, "每次最多 50 个团队")
-            if invite and available(db, tenant, name, version)["scope"] == "platform":
-                raise HTTPException(409, "请先调整范围")
+            if invite:
+                policy, release = shareable(db, tenant, name)
+                if policy["scope"] == "platform":
+                    raise HTTPException(409, "请先调整范围")
             created, unchanged = [], []
-            coords = tenant, name, version
+            coords = tenant, name
             now = time.time()
             db.execute(
-                """UPDATE release_team_grants SET status='expired' WHERE tenant=? AND name=? AND version=?
+                """UPDATE release_team_grants SET status='expired' WHERE tenant=? AND name=?
                 AND status='pending' AND expires_at<=?""",
                 (*coords, now),
             )
             for target in ids:
                 if not invite:
-                    where = "tenant=? AND name=? AND version=? AND id=?"
+                    where = "tenant=? AND name=? AND id=?"
                     if not db.execute(
                         "SELECT 1 FROM release_team_grants WHERE status IN ('active','pending') AND " + where,
                         (*coords, target),
@@ -304,7 +306,7 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                 ):
                     raise HTTPException(422, "团队不可选：" + target)
                 old = db.execute(
-                    """SELECT status FROM release_team_grants WHERE tenant=? AND name=? AND version=? AND consumer_tenant=?
+                    """SELECT status FROM release_team_grants WHERE tenant=? AND name=? AND consumer_tenant=?
                     AND status IN ('active','pending')""",
                     (*coords, target),
                 ).fetchone()
@@ -313,7 +315,7 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                     continue
                 id = db.execute(
                     """INSERT INTO release_team_grants VALUES(NULL,?,?,?,?,'pending',?,?,NULL,NULL,NULL)""",
-                    (*coords, target, user, now + 604800),
+                    (*coords, release["version"], target, user, now + 604800),
                 ).lastrowid
                 access.audit_grant(
                     db,
@@ -331,19 +333,20 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
     def inbox(request: Request, tenant: str):
         with database() as db:
             role(db, tenant, actor(db, request, web=True), ("admin",))
-            return list(
-                map(
-                    dict,
-                    db.execute(
-                        """SELECT g.id,tenant,name,version,g.status,g.expires_at,
-                json_extract(manifest,'$.title') AS title,json_extract(manifest,'$.type') AS type,
-                json_extract(manifest,'$.permissions') AS permissions,json_extract(descriptor,'$.sha256') AS sha256
-                FROM release_team_grants g JOIN releases r USING(tenant,name,version)
-                WHERE consumer_tenant=? AND (g.status='active' OR (g.status='pending' AND expires_at>?))""",
-                        (tenant, time.time()),
-                    ),
-                )
-            )
+            items = []
+            paused = not access.sharing()
+            for grant in db.execute(
+                """SELECT id,tenant,name,status,expires_at FROM release_team_grants
+                WHERE consumer_tenant=? AND (status='active' OR (status='pending' AND expires_at>?))""",
+                (tenant, time.time()),
+            ):
+                release = None if paused else latest(db, grant["tenant"], grant["name"])
+                meta = json.loads(release["manifest"]) if release else {}
+                items.append(dict(grant, paused=paused, title=meta.get("title", grant["name"]), type=meta.get("type"),
+                                  version=release["version"] if release else None,
+                                  permissions=json.dumps(meta["permissions"], ensure_ascii=False) if meta.get("permissions") else None,
+                                  sha256=release["sha256"] if release else None))
+            return items
 
     @app.post("/api/t/{tenant}/share-inbox/{id}/decision")
     def decide(request: Request, tenant: str, id: int, body: dict):
@@ -363,7 +366,9 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
             if not row:
                 raise HTTPException(409, "邀请已过期或授权已变化")
             if status == "active":
-                available(db, row["tenant"], row["name"], row["version"])
+                if body.get("scope") != "resource":
+                    raise HTTPException(409, "请刷新并确认接受整个资源的共享")
+                shareable(db, row["tenant"], row["name"])
             db.execute(
                 "UPDATE release_team_grants SET status=?,decided_by=?,decided_at=?,revoked_at=? WHERE id=?",
                 (status, user, time.time(), time.time() if status == "revoked" else None, id),

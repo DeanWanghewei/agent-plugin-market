@@ -142,7 +142,8 @@ def check_maintainers(page):
         path = urlsplit(route.request.url).path
         if path.endswith("/demo/access"):
             return route.fulfill(json=dict(scope="team", revision=1, hidden=False, sharing=True, maintainers=[],
-                versions=[dict(version=v, status=status, grants=[], link=None, references=[])
+                sharingState=dict(links=[], grants=[]),
+                versions=[dict(version=v, status=status, references=[])
                           for v, status in [("1.0.0","published"), ("0.9.0","withdrawn")]]))
         if path == "/api/me":
             return route.fulfill(json=dict(username=members["username"],
@@ -180,24 +181,26 @@ def check_maintainers(page):
     page.click("[data-access]")
     expect(page.locator("#generate")).to_be_visible()
     expect(page.locator("#newScope")).to_have_count(0)
+    expect(page.locator("#shareVersion")).to_have_count(0)
+    expect(page.locator(".share-coverage")).to_contain_text("全部在架版本和后续发布的版本")
     pending = []
     page.route("**/links", lambda route: pending.append(route))
     with page.expect_request("**/links"):
         page.click("#generate")
-    expect(page.locator("#shareVersion")).to_be_disabled(timeout=900)
+    expect(page.locator("#generate")).to_be_disabled(timeout=900)
     expect(page.locator('[data-share-tab="team"]')).to_be_disabled()
     page.keyboard.press("Escape")
     expect(page.locator("#sheet")).to_be_visible()
+    assert pending[0].request.url.endswith("/plugins/demo/links")
     pending.pop().fulfill(json=dict(token="example", expires_at=1900000000))
     expect(page.locator("#secret")).to_have_value("https://hub.test/#share=example")
     page.click("#done")
-    page.select_option("#shareVersion", "0.9.0")
-    expect(page.locator("#generate")).to_have_count(0)
+    page.click('[data-share-tab="team"]')
+    expect(page.locator("#findTargets")).to_be_visible()
     page.click('[data-share-tab="scope"]')
-    expect(page.locator("#shareVersion")).to_have_count(0)
     expect(page.locator("#newScope")).to_have_value("team")
     page.click('[data-share-tab="link"]')
-    expect(page.locator("#shareVersion")).to_have_value("0.9.0")
+    expect(page.locator("#generate")).to_be_visible()
     page.click("#close")
     page.click("[data-review]")
     for name in ["peer", "dev"]:

@@ -15,7 +15,7 @@ function shareSummary(v) {
   if (!v) return "—";
   const accepted = v.grants.filter(g=>g.status==="active").length;
   const pending = v.grants.length - accepted;
-  return [v.link && "授权链接", accepted && accepted+" 个团队", pending && pending+" 个待接受"].filter(Boolean).join(" · ") || "无额外分享";
+  return [v.links.length && v.links.length+" 条授权链接", accepted && accepted+" 个团队", pending && pending+" 个待接受"].filter(Boolean).join(" · ") || "无额外分享";
 }
 const scopeOptions = value => Object.entries(scopes).map(([key,label]) =>
   `<option value="${key}" ${key === value ? "selected" : ""}>${label}</option>`).join("");
@@ -343,6 +343,7 @@ async function start() {
     document.cookie = "share_pending=; Max-Age=0; Path=/";
     const info = await post("/share/preview", body);
     dialog("领取资源", `<h3>${escape(info.title)}</h3><p>${escape(info.tenant)}/${escape(info.name)}@${escape(info.version)}</p>
+      <p>领取后可使用该资源的全部在架版本和后续版本。</p>
       <p>账号 ${escape(user.username)} · ${expiry(info.expires_at)} 到期。安装前请用 agpm whoami 核对账号。</p>
       <button class="primary" id="claim">领取并查看</button>`);
     $("claim").onclick = task(async () => {
@@ -621,7 +622,7 @@ function market() {
     "me/claimed-resources":"分享给我的 · 链接领取","me/shared-resources":"分享给我的 · 通过团队"};
   if (!views[marketView]) marketView = "catalog";
   $("page").innerHTML = `<section class="hero">${loginArt()}<h1>发现团队资源</h1>
-    <p>平台公开资源对所有登录账号开放。分享授权仅适用于指定版本。</p>
+    <p>平台公开资源对所有登录账号开放。资源授权包含全部在架版本和后续发布的版本。</p>
     <label class="search">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <circle cx="10.5" cy="10.5" r="7"/><path d="M16 16l5 5" stroke-linecap="round"/></svg>
@@ -830,7 +831,7 @@ function detail(item) {
     };
     menu.querySelector(".popup").onclick = () => { menu.open = false; };
   }
-  if ($("accessPanel")) $("accessPanel").onclick = task(() => permissions(item.tenant,meta.name,meta.version));
+  if ($("accessPanel")) $("accessPanel").onclick = task(() => permissions(item.tenant,meta.name));
   if ($("versions")) $("versions").onchange = task(() => openRelease(item.tenant,meta.name,$("versions").value,item.versions));
   if ($("newVersion")) $("newVersion").onclick = task(async () => {
     if (tenant() !== item.tenant) {
@@ -1289,7 +1290,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     audience.value = context?.scope || choice;
     const notes = {platform:"所有登录用户，含未入队和可登录的外部账号。请检查完整 ZIP、脚本和引用标识。",
       team:"归属团队当前成员可使用。",restricted:"仅维护人员和另行获授权的人可用。管理员、审阅者仍可审查归档。"};
-    $("audienceHelp").textContent = (audience.disabled ? "继承原范围 · " : "") + notes[audience.value];
+    $("audienceHelp").textContent = (audience.disabled ? "继承资源权限，已授权的团队和链接领取人也可使用新版。" : "") + notes[audience.value];
     $("submitVersion").textContent = pending ? "提交给所有者" : {platform:"发布到全平台",team:"发布到本团队",restricted:"发布为受限资源"}[audience.value];
   }
   audience.onchange = () => { choice = audience.value; showAudience(false); };
@@ -1430,9 +1431,9 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       notify(result.status === "published" ? manifest.title + " v" + manifest.version + " 已发布 · " + scopes[result.scope] : "已提交给资源所有者");
       if (result.status==="published" && page==="releases") {
         $("page").insertAdjacentHTML("afterbegin", `<div class="row audience"><button id="returnMine">返回我的资源</button>
-          ${result.scope==="platform"?"":'<button id="sharePublished">分享此版本</button>'}</div>`);
+          ${result.scope==="platform"?"":'<button id="sharePublished">分享此资源</button>'}</div>`);
         $("returnMine").onclick = task(()=>{marketView="me/resources"; return show("market");});
-        if ($("sharePublished")) $("sharePublished").onclick = task(()=>permissions(currentTenant,manifest.name,manifest.version));
+        if ($("sharePublished")) $("sharePublished").onclick = task(()=>permissions(currentTenant,manifest.name));
       }
     } finally {
       button.disabled = false;
@@ -1457,10 +1458,9 @@ async function releases(revision) {
   $("page").innerHTML = `<div class="title"><h1>${role === "member" ? "我的提交" : "版本管理"}</h1>${["admin","publisher"].includes(role)
     ? '<button id="publish" class="primary">发布资源</button>' : ""}</div>
     <section class="panel release-list">${items.length ? `<table>
-      <thead><tr><th>资源 / 提交人</th><th>版本</th><th>发布状态</th><th>基础权限</th><th>此版本分享</th><th>操作</th></tr></thead>
+      <thead><tr><th>资源 / 提交人</th><th>版本</th><th>发布状态</th><th>基础权限</th><th>资源分享</th><th>操作</th></tr></thead>
       <tbody>${items.map((item,index)=>{
-        const {descriptor:{manifest:m},status,submitter,review_note,scope,shares} = item;
-        const sharing = shares?.find(v=>v.version===m.version);
+        const {descriptor:{manifest:m},status,submitter,review_note,scope,sharingState:sharing} = item;
         return `<tr>
           <td><strong>${escape(m.title)}</strong><small>${kinds[m.type]} · ${escape(tenant())}/${escape(m.name)} · ${escape(submitter)}</small>
             ${review_note ? `<small>${escape(review_note)}</small>` : ""}</td>
@@ -1474,7 +1474,7 @@ async function releases(revision) {
       }).join("")}</tbody></table>` : "<p>暂无版本</p>"}</section>`;
   for (const button of $("page").querySelectorAll("[data-access]")) {
     const meta = items[button.dataset.access].descriptor.manifest;
-    button.onclick = task(()=>permissions(tenant(),meta.name,meta.version));
+    button.onclick = task(()=>permissions(tenant(),meta.name));
   }
   if ($("publish")) $("publish").onclick = task(() => publish());
   for (const button of $("page").querySelectorAll("[data-update]")) {
@@ -1545,7 +1545,7 @@ function review(item) {
     <ul>${data.files.map((name) => "<li>" + escape(name) + "</li>").join("")}</ul></details>
     ${Object.keys(actions).length ? `<form id="review"><label class="field">操作原因<input name="note" required maxlength="500"></label>
       <div class="row">${Object.entries(actions).map(([key,label]) => `<button name="decision" value="${key}">${label}</button>`).join("")}</div></form>` : ""}`);
-  if ($("reviewAccess")) $("reviewAccess").onclick = task(() => permissions(tenant(),meta.name,meta.version));
+  if ($("reviewAccess")) $("reviewAccess").onclick = task(() => permissions(tenant(),meta.name));
   if (owner && !isDocument(meta)) {
     $("drawer").insertAdjacentHTML("beforeend", '<section class="section" id="maintainers"></section>');
     task(() => manageMaintainers(meta.name))();
@@ -1698,53 +1698,57 @@ const pathsLabel = paths => (paths || []).map(path => ({
 }[path] || path.replace("grant:", "共享团队 "))).join("、");
 
 function governanceSummary(item) {
-  return [scopes[item.scope], ...(item.shares || []).filter(v => ["hidden","published"].includes(v.status))
-    .map(v => `v${v.version} · ${v.link ? "链接已开启" : "无链接"} · ${v.grants.map(g => g.consumer_tenant + (g.status==="pending"?" 待接受":" 已接受")).join("、") || "无团队授权"} · 引用 ${v.references.join("、") || "无"}`)].join("\n");
+  const shares = item.sharingState;
+  return [scopes[item.scope], shareSummary(shares),
+    ...(shares?.grants || []).map(g => g.consumer_tenant + (g.status==="pending"?" 待接受":" 已接受")),
+    ...(item.versions || []).filter(v => v.status==="published" && v.references.length)
+      .map(v => "v"+v.version+" 引用 "+v.references.join("、"))].join("\n");
 }
 
-async function permissions(source,name,version,message="",tab="link",snapshot=null) {
+async function permissions(source,name,message="",tab="link",snapshot=null) {
   const path = `/t/${safe(source)}/plugins/${safe(name)}`;
   const wasOpen = $("sheet").open;
   const entry = $("drawer").firstElementChild;
   const route = routeVersion;
   const state = snapshot || await api(path+"/access");
   if ((wasOpen && !$("sheet").open) || route!==routeVersion || entry!==$("drawer").firstElementChild) return;
-  const {revision,versions,scope,hidden,maintainers} = state;
-  const v = versions.find(row => row.version===version);
-  if (!v) throw new Error("找不到此版本，请刷新列表");
-  const base = releasePath({sourceTenant:source,name,version});
-  const enabled = state.sharing && v.status==="published" && !hidden && scope!=="platform";
-  const impact = governanceSummary({...state,shares:versions});
+  const {revision,versions,scope,hidden,maintainers,sharingState:shares} = state;
+  if (!shares) throw new Error("分享接口已变化，请刷新页面");
+  const {links,grants} = shares;
+  const published = versions.filter(row => row.status==="published");
+  const references = [...new Set(published.flatMap(row => row.references))];
+  const enabled = state.sharing && published.length && !hidden && scope!=="platform";
+  const impact = governanceSummary(state);
   const reasons = !state.sharing ? "平台已暂停分享。" : hidden ? "资源已隐藏，无法分享。" :
-    v.status!=="published" ? "此版本未在架，无法分享。" : "平台公开的版本可直接复制普通地址，无需新建授权。";
+    !published.length ? "暂无在架版本，发布后可分享。" : "平台公开的资源可直接复制普通地址，无需新建授权。";
   const descriptions = {
     restricted:"仅所有者和共同维护者可直接使用",
     team:"来源团队的成员可直接使用",
     platform:"所有登录用户可直接使用"
   };
-  const scopeForm = `<h3>基础权限 · 全部版本</h3>
+  const scopeForm = `<h3>资源基础权限</h3>
     <p>更改会影响所有在架版本，后续版本也会继承。管理员和审阅者仍可审查归档。</p>
     <label class="field">谁可以直接使用<select id="newScope">${scopeOptions(scope)}</select></label>
     <p id="scopeHint"></p>
-    <label class="line"><input type="checkbox" id="stopAll"> 同时撤销所有版本的授权链接、团队授权和待接受邀请</label>
-    <details><summary>查看各版本的分享与引用</summary><pre class="code">${escape(impact)}</pre></details>
+    <label class="line"><input type="checkbox" id="stopAll"> 同时关闭该资源的所有链接，撤销团队授权和待接受邀请</label>
+    <details><summary>查看资源授权和各版本引用</summary><pre class="code">${escape(impact)}</pre></details>
     <button class="primary" id="applyScope">保存基础权限</button>`;
-  const linkForm = `<div class="row spread share-block"><div><strong>普通地址</strong><p>仅已有权限的人能打开，不授予新权限。</p></div>
-    <button id="ordinary"><span>复制普通地址</span></button></div>
+  const linkForm = `${published.length ? `<div class="row spread share-block"><div><strong>普通地址</strong><p>仅定位 v${escape(published[0].version)}，不会新增权限。</p></div>
+    <button id="ordinary"><span>复制普通地址</span></button></div>` : ""}
     <div class="share-block"><strong>授权链接</strong>
-    <p>${v.link ? expiry(v.link.expires_at)+" 到期 · "+v.link.claims+" 人领取" : "未开启"}</p>
-    ${enabled ? `<p>获得链接的登录用户可领取此版本，转发后他人也能领取。</p>
+    ${links.map(link=>`<div class="row spread"><p>链接 #${link.id} · ${expiry(link.expires_at)} 到期 · ${link.claims} 人领取</p>
+      <button data-revoke-link="${link.id}">关闭链接</button></div>`).join("") || "<p>未开启</p>"}
+    ${enabled ? `<p>获得链接的登录用户可领取整个资源，转发后他人也能领取。</p>
       <div class="row"><label>有效期 <select id="days"><option value="1">1 天</option><option value="7" selected>7 天</option><option value="30">30 天</option></select></label>
-      <button class="primary" id="generate">${v.link?"重置":"创建"}授权链接</button></div>` : `<p>${reasons}</p>`}
-    ${v.link?'<button id="revokeLink">关闭链接</button>':""}</div>`;
-  const teamForm = `<div class="share-block"><div class="row spread"><strong>团队授权（${v.grants.length}）</strong>
+      <button class="primary" id="generate">${links.length?"重置全部":"创建"}授权链接</button></div>` : `<p>${reasons}</p>`}</div>`;
+  const teamForm = `<div class="share-block"><div class="row spread"><strong>团队授权（${grants.length}）</strong>
     ${enabled?'<button id="findTargets" class="primary">邀请团队</button>':""}</div>
-    ${v.grants.map(g=>`<label class="line"><input type="checkbox" data-grant-id="${g.id}">
-      ${escape(g.label)} · ${escape(g.consumer_tenant)} · ${g.status==="active"?"已接受":"待接受 · "+expiry(g.expires_at)+" 到期"}</label>`).join("") || "<p>此版本还没有团队授权或待接受邀请。</p>"}
-    ${v.grants.length?'<button id="cancelGrants">撤销选中授权或邀请</button>':""}
+    ${grants.map(g=>`<label class="line"><input type="checkbox" data-grant-id="${g.id}">
+      ${escape(g.label)} · ${escape(g.consumer_tenant)} · ${g.status==="active"?"已接受":"待接受 · "+expiry(g.expires_at)+" 到期"}</label>`).join("") || "<p>此资源还没有团队授权或待接受邀请。</p>"}
+    ${grants.length?'<button id="cancelGrants">撤销选中授权或邀请</button>':""}
     ${enabled?`<section id="targetPicker" hidden><label class="field">选择接收团队<input type="search" id="findTeam" placeholder="搜索名称或团队标识"></label>
       <div id="candidates"></div><div class="row"><button id="prevTargets">上一页</button><button id="nextTargets">下一页</button>
-      <button id="reuse">沿用上一版已接受团队</button><button id="clearTargets">清空</button></div>
+      <button id="clearTargets">清空</button></div>
       <div id="selection"></div><button class="primary" id="invite" disabled>发送邀请</button></section>`:`<p>${reasons}</p>`}</div>`;
   const tabs = {link:"链接分享",team:"团队授权",scope:"基础权限"};
   dialog("分享与权限", `<div id="sharingPanel">
@@ -1753,19 +1757,16 @@ async function permissions(source,name,version,message="",tab="link",snapshot=nu
     <div class="share-tabs">${Object.entries(tabs).map(([key,label])=>
       `<button data-share-tab="${key}" aria-pressed="${key===tab}">${label}</button>`).join("")}</div>
     ${message?`<p role="status">${escape(message)}</p>`:""}
-    ${tab==="scope" ? scopeForm : `<div class="share-version">
-      <label>分享版本 <select id="shareVersion">${versions.map(r=>`<option value="${escape(r.version)}" ${version===r.version?"selected":""}>v${escape(r.version)} · ${statusLabels[r.status]}</option>`).join("")}</select></label>
-      <span>仅此版本，不含后续更新</span></div>
-      <p>额外分享　${shareSummary(v)}</p>
+    ${tab==="scope" ? scopeForm : `<p class="share-coverage">授权整个资源，包含全部在架版本和后续发布的版本。</p>
+      <p>额外分享　${shareSummary(shares)}</p>
       ${tab==="link"?linkForm:teamForm}
-      <p class="share-note">接收人可下载完整归档和脚本。引用资源需单独授权${v.references.length?"（"+escape(v.references.join("、"))+"）":""}。MCP 服务仍需自身认证。</p>`}
+      <p class="share-note">接收人可下载完整归档和脚本。引用资源需单独授权${references.length?"（"+escape(references.join("、"))+"）":""}。MCP 服务仍需自身认证。</p>`}
     </div>`);
   const selector = $("sharingPanel");
   for (const button of selector.querySelectorAll("[data-share-tab]")) {
-    if (button.dataset.shareTab!==tab) button.onclick=task(()=>permissions(source,name,version,"",button.dataset.shareTab,state));
+    if (button.dataset.shareTab!==tab) button.onclick=task(()=>permissions(source,name,"",button.dataset.shareTab,state));
   }
-  if ($("shareVersion")) $("shareVersion").onchange = task(e=>permissions(source,name,e.target.value,"",tab,state));
-  if ($("ordinary")) attachCopy($("ordinary"), resourceURL(name+"@"+version,source));
+  if ($("ordinary")) attachCopy($("ordinary"), resourceURL(name+"@"+published[0].version,source));
   if ($("newScope")) {
     $("newScope").onchange=$("stopAll").onchange=()=>{
       $("scopeHint").textContent=descriptions[$("newScope").value]+($("stopAll").checked?"。将撤销所有额外分享。":"。保留现有分享。");
@@ -1773,13 +1774,13 @@ async function permissions(source,name,version,message="",tab="link",snapshot=nu
     $("newScope").onchange();
   }
   const refresh = (msg, origin=selector) => origin.isConnected && $("sheet").open &&
-    route===routeVersion && permissions(source,name,version,msg,tab);
+    route===routeVersion && permissions(source,name,msg,tab);
   async function change(url,data,method) {
     const controls = [...selector.querySelectorAll("button:enabled, select:enabled, input:enabled")];
     const sheet = $("sheet");
     const preventClose = event => event.preventDefault();
     // The server returns the link token only once.
-    if (url===base+"/links") {
+    if (url===path+"/links") {
       controls.push($("close"));
       sheet.addEventListener("cancel",preventClose);
     }
@@ -1808,8 +1809,8 @@ async function permissions(source,name,version,message="",tab="link",snapshot=nu
     if (page==="market" && route===routeVersion) await catalog();
   });
   if ($("generate")) $("generate").onclick = task(async () => {
-    if (v.link && !confirm("旧链接及所有领取权限将失效，确认重置？")) return;
-    const result = await change(base+"/links",{days:Number($("days").value),replace_id:v.link?.id});
+    if (links.length && !confirm("全部旧链接及对应的领取权限将失效，确认重置？")) return;
+    const result = await change(path+"/links",{days:Number($("days").value),replace_ids:links.map(link=>link.id)});
     if (!selector.isConnected || !$("sheet").open) return;
     dialog("复制授权链接",`<p>${expiry(result.expires_at)} 到期。转发后，其他登录账号也能领取。关闭后无法再次查看，请妥善保管。</p>
       <textarea id="secret" readonly></textarea><button id="copySecret"><span>复制授权链接</span></button><button id="done">完成</button>`);
@@ -1819,27 +1820,27 @@ async function permissions(source,name,version,message="",tab="link",snapshot=nu
     $("sheet").addEventListener("close",()=>{secret.value="";},{once:true});
     $("done").onclick = task(()=>{secret.value=""; return refresh("",secret);});
   });
-  if ($("revokeLink")) $("revokeLink").onclick = task(async () => {
+  for (const button of selector.querySelectorAll("[data-revoke-link]")) button.onclick = task(async () => {
     if (!confirm("关闭链接并终止所有依赖该链接的领取权限？")) return;
-    await change(base+"/links/"+v.link.id+"/revoke",{});
+    await change(path+"/links/"+button.dataset.revokeLink+"/revoke",{});
     await refresh();
   });
   if ($("cancelGrants")) $("cancelGrants").onclick = task(async () => {
     const ids = [...document.querySelectorAll("[data-grant-id]:checked")].map(el=>Number(el.dataset.grantId));
     if (!ids.length || !confirm("撤销或取消 "+ids.length+" 项授权？其他路径仍有效。")) return;
-    await change(base+"/team-grants/batch",{action:"revoke",grant_ids:ids});
+    await change(path+"/team-grants/batch",{action:"revoke",grant_ids:ids});
     await refresh();
   });
   if (!$("findTargets")) return;
   const picked = new Map();
   let offset=0, serial=0;
-  const used = id => v.grants.some(g=>g.consumer_tenant===id);
-  const targets = (q,start) => api(path+"/share-targets?"+new URLSearchParams({q,offset:start,limit:10,version}));
+  const used = id => grants.some(g=>g.consumer_tenant===id);
+  const targets = (q,start) => api(path+"/share-targets?"+new URLSearchParams({q,offset:start,limit:10}));
   function selection() {
     $("selection").innerHTML = [...picked.values()].map(t=>`<button data-drop="${escape(t.id)}">${escape(t.label)} · ${escape(t.id)} · ${t.uncovered} 个引用未覆盖 ×</button>`).join("");
     for (const el of $("selection").children) el.onclick=task(()=>{picked.delete(el.dataset.drop); return search();});
     $("invite").disabled = !picked.size || picked.size>50;
-    $("invite").textContent = `向 ${picked.size} 个团队发送 v${version} 邀请（最多 50）`;
+    $("invite").textContent = `向 ${picked.size} 个团队发送资源邀请（最多 50）`;
   }
   async function search() {
     const run = ++serial, rows = await targets($("findTeam").value,offset);
@@ -1858,18 +1859,8 @@ async function permissions(source,name,version,message="",tab="link",snapshot=nu
   $("nextTargets").onclick=task(()=>{offset+=10; return search();});
   $("findTeam").oninput=task(()=>{offset=0; return search();});
   $("clearTargets").onclick=task(()=>{picked.clear(); return search();});
-  $("reuse").onclick=task(async()=>{
-    const prior=versions.slice(versions.indexOf(v)+1).find(r=>r.status==="published");
-    for (let start=0;prior;start+=10) {
-      const rows=await targets("",start);
-      if (!selector.isConnected) return;
-      for (const t of rows) if (!used(t.id) && prior.grants.some(g=>g.status==="active" && g.consumer_tenant===t.id)) picked.set(t.id,t);
-      if (rows.length<10) break;
-    }
-    return search();
-  });
   $("invite").onclick=task(async()=>{
-    const result=await change(base+"/team-grants/batch",{action:"invite",target_ids:[...picked.keys()]});
+    const result=await change(path+"/team-grants/batch",{action:"invite",target_ids:[...picked.keys()]});
     await refresh(`新增 ${result.created.length}，跳过 ${result.unchanged.length}`);
   });
   $("findTargets").onclick=task(async()=>{
@@ -2178,15 +2169,15 @@ async function admin(revision, requested) {
       `${
         rows
           .map(
-            (r) => `<div class="line"><strong>${escape(r.title)}</strong> · ${escape(r.type)}
-      <p>${escape(r.tenant)}/${escape(r.name)}@${escape(r.version)} · ${r.status === "active" ? "已接受" : expiry(r.expires_at) + " 到期"}</p>
-      <p class="source">权限 ${escape(r.permissions || "无")} · SHA256 ${escape(r.sha256)}</p>
-      ${(r.status === "active" ? ["unsubscribe"] : ["accept", "decline"]).map((a) => `<button data-inbox="${r.id}" data-action="${a}">${{ accept: "接受", decline: "拒绝", unsubscribe: "退订" }[a]}</button>`).join("")}</div>`,
+            (r) => `<div class="line"><strong>${escape(r.title)}</strong>${r.type ? " · "+escape(r.type) : ""}
+      <p>${escape(r.tenant)}/${escape(r.name)} · 全部在架及后续版本 · ${r.status === "active" ? "已接受" : expiry(r.expires_at) + " 到期"}</p>
+      <p class="source">${r.version ? `当前 v${escape(r.version)} · 权限 ${escape(r.permissions || "无")} · SHA256 ${escape(r.sha256)}` : r.paused ? "平台已暂停分享" : "暂无在架版本"}</p>
+      ${(r.status === "active" ? ["unsubscribe"] : r.version ? ["accept", "decline"] : ["decline"]).map((a) => `<button data-inbox="${r.id}" data-action="${a}">${{ accept: "接受", decline: "拒绝", unsubscribe: "退订" }[a]}</button>`).join("")}</div>`,
           )
           .join("") || "暂无共享邀请"
       }`,
     );
-    actions("inbox", (d) => refresh(root + "/share-inbox/" + d.inbox + "/decision", { decision: d.action }));
+    actions("inbox", (d) => refresh(root + "/share-inbox/" + d.inbox + "/decision", { decision: d.action, scope: "resource" }));
   } else {
     const decisions = (rows, type) =>
       rows

@@ -117,7 +117,7 @@ def check(directory, origin):
         expect(guest.locator("article")).to_have_count(1)
         owner.click("#done")
         owner.once("dialog",lambda d:d.accept())
-        owner.click("#revokeLink")
+        owner.click("[data-revoke-link]")
         expect(owner.locator("#generate")).to_have_text("创建授权链接")
         failed = subprocess.run([*install,"--dry-run"],env=env,capture_output=True)
         assert failed.returncode and b"404" in failed.stderr
@@ -178,7 +178,7 @@ def main():
             # isolated accounts on a random loopback port to avoid collisions.
             with patch.object(auth, "providers", return_value=auth.providers("http://127.0.0.1:8000")):
                 from agpm import server
-            service = uvicorn.Server(uvicorn.Config(server.app, access_log=False, log_level="warning"))
+            service = uvicorn.Server(uvicorn.Config(server.app, loop="asyncio", access_log=False, log_level="warning"))
             thread = threading.Thread(target=service.run, kwargs={"sockets": [sock]}, daemon=True)
             thread.start()
             try:

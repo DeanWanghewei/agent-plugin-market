@@ -493,7 +493,7 @@ def transfer(tenant: str, name: str, request: Request, body: dict):
         note = field(body, "note", 500) if old["owner"] != user else ""
         audience = access.policy(db,tenant,name)
         if "revision" in body or audience["scope"] != "team" or any(
-                v["link"] or v["grants"] for v in sharing.summary(db,tenant,name)):
+                sharing.summary(db,tenant,name).values()):
             access.check_revision(audience,body.get("revision"))
         db.execute("UPDATE plugin_owners SET owner=? WHERE tenant=? AND name=?", (target, tenant, name))
         db.execute("DELETE FROM plugin_maintainers WHERE tenant=? AND name=? AND user=?", (tenant, name, target))
@@ -998,7 +998,7 @@ def reviews(tenant: str, request: Request):
         current = {name: published_version(group) for name, group in groups.items()}
         managed = {r["name"] for r in rows if scope=="admin" or (scope=="publisher" and r["owner"]==user)}
         summaries = {name:sharing.summary(db,tenant,name) for name in managed}
-        return [{**dict(row), "shares": summaries.get(row["name"],[]), "descriptor": json.loads(row["descriptor"]), "maintainer": bool(row["maintainer"]),
+        return [{**dict(row), "sharingState": summaries.get(row["name"]), "descriptor": json.loads(row["descriptor"]), "maintainer": bool(row["maintainer"]),
                  "current_version": current.get(row["name"], "none")} for row in rows]
 
 
@@ -1073,8 +1073,6 @@ def review(tenant: str, name: str, version: str, request: Request, body: dict):
         db.execute("UPDATE releases SET status=?, signature=?, review_note=? WHERE tenant=? AND name=? AND version=?",
                    (status, signature, note, tenant, name, version))
         access.bump(db,tenant,name,user)
-        if decision in ("withdraw","revoke"):
-            access.terminate(db,tenant,name,user,version)
         log(db, tenant, user, decision, name + "@" + version)
     return {"status": status}
 
@@ -1086,7 +1084,7 @@ def latest(tenant: str, name: str, request: Request):
         rows = db.execute("SELECT version FROM releases WHERE tenant=? AND name=? AND status='published'",
                           (tenant, name))
         version = max((row["version"] for row in rows), default=None, key=version_key)
-        if not version or not access.paths(db,tenant,name,version,user,base=True):
+        if not version or not access.paths(db,tenant,name,version,user):
             raise HTTPException(404, "未找到可安装版本")
         return {"version": version}
 

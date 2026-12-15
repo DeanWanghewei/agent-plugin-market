@@ -916,13 +916,12 @@ article .resource-facts + .btm {margin-top:0}
 .share-tabs {display:flex;gap:24px;border-bottom:1px solid var(--b);margin-bottom:20px}
 .share-tabs button {border:none;border-radius:0;background:transparent;color:var(--mut);padding:12px 4px;border-bottom:3px solid transparent}
 .share-tabs button[aria-pressed=true] {border-color:var(--g);color:var(--g)}
-.share-version {background:color-mix(in srgb,var(--g) 6%,transparent);border-radius:10px;padding:14px;display:flex;align-items:center;justify-content:space-between}
-.share-version span,.share-note {font-size:13px;color:var(--mut)}
-.share-version select,#days {width:auto;margin-left:8px}
-.share-version select {max-width:310px}
+.share-coverage {background:color-mix(in srgb,var(--g) 6%,transparent);border-radius:10px;padding:14px;display:flex;align-items:center;justify-content:space-between}
+.share-note {font-size:13px;color:var(--mut)}
+#days {width:auto;margin-left:8px}
 .share-block {padding:16px 0;border-top:1px solid var(--b)}
 #sharingPanel .share-block p:last-child {margin-bottom:0}
-#sharingPanel details,#selection,#revokeLink {margin:14px 0}
+#sharingPanel details,#selection,[data-revoke-link] {margin:14px 0}
 #sharingPanel summary {cursor:pointer}
 #candidates {max-height:200px;overflow:auto;margin-bottom:12px}
 #selection {display:flex;flex-wrap:wrap;gap:6px}
