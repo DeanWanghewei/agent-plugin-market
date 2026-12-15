@@ -13,6 +13,17 @@ from agpm.package import archive, validate_inputs
 
 
 class PackageValidation(unittest.TestCase):
+    def test_windows_binding_preserves_legacy_handle(self):
+        import ntpath
+        path = "C:/Project/Skill"
+        old = dict(origin=cli.SERVER, tenant="team", name="demo", agent="codex", path=path)
+        with patch.object(cli, "os", SimpleNamespace(name="nt", path=ntpath)):
+            args = ("team", "demo", "codex")
+            self.assertEqual(cli.binding_id(*args, path), cli.binding_id(*args, path.lower()))
+            self.assertEqual(cli.binding_id(*args, path.lower(), {"legacy":old}), "legacy")
+            with self.assertRaises(cli.ClientError):
+                cli.binding_id(*args, path, {"one":old, "two":old})
+
     def test_preview_rejects_invalid_inputs(self):
         for inputs in ({}, [None], [{"id": "token", "type": "string", "required": "false"}],
                        [{"id": "color", "type": "enum", "choices": [{"value": "blue"}], "default": "red"}]):

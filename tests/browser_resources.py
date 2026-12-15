@@ -32,8 +32,13 @@ def market(route):
         kind = url.path.split("/")[-2]
         meta = dict(prompt, name=kind, type=kind, references=[] if kind in ("rule","role") else ["sdk@2.0.0"])
         return route.fulfill(json=dict(descriptor=json.dumps(dict(item,manifest=meta)),owned=True))
+    if url.path.endswith("/team-demo/publication-context"):
+        return route.fulfill(json=dict(intent="create"))
+    if url.path == "/api/share/preview":
+        assert route.request.post_data_json == {"token":"same-page"}
+        return route.fulfill(json=dict(prompt,tenant="one",expires_at=2000000000))
     if url.path.endswith("/publication-context"):
-        return route.fulfill(json=dict(intent="update",scope="team",revision=1))
+        return route.fulfill(json=dict(intent="update",scope="team",revision=1,base_version="1.0.0"))
     if url.path.endswith("/releases"):
         return route.fulfill(json={"status": "published"})
     return fixture(route)
@@ -45,6 +50,10 @@ def check(page):
     page.route("**/*", market)
     page.goto("https://hub.test/")
     expect(page.locator("#filter button")).to_have_count(9)
+    page.evaluate("location.hash='share=same-page'")
+    expect(page.locator("#claim")).to_be_visible()
+    assert "#" not in page.url
+    page.click("#close")
     page.click("#account summary")
     page.click('[data-library="plugins"]')
     page.click('[data-kind="prompt"]')
@@ -81,6 +90,18 @@ def check(page):
     assert 'name="scope"\r\n\r\nplatform' in payload and 'name="intent"\r\n\r\ncreate' in payload
     assert '"references":["summarize@1.0.0"]' in payload and 'name="document"' in payload
     expect(page.locator("#notice")).to_contain_text("已发布")
+    page.click("#publish")
+    page.click("#readSource")
+    page.fill('[name="slug"]', "existing")
+    page.fill('[name="title"]', "更新")
+    page.fill('[name="description"]', "团队写作")
+    page.click("#insertTemplate")
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_request("**/releases") as request:
+        page.click("#submitVersion")
+    payload = request.value.post_data_buffer.decode()
+    for key, value in [("intent","update"),("revision","1"),("base_version","1.0.0")]:
+        assert f'name="{key}"\r\n\r\n{value}' in payload
     page.click('[data-route="market"]')
     page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text } }")
     for kind in ("team", "workflow", "rule", "agent", "role"):
@@ -135,6 +156,7 @@ def check(page):
 
 def check_maintainers(page):
     names = []
+    revisions = []
     members = dict(username="owner", role="publisher")
     meta = dict(name="demo", type="skill", title="共建", description="示例", version="1.0.0")
     descriptor = dict(manifest=meta, tenant="one", files=["SKILL.md"], source={"kind": "zip"}, sha256="a"*64)
@@ -156,14 +178,15 @@ def check_maintainers(page):
         if path.endswith("/maintainers"):
             if route.request.method == "PUT":
                 change = route.request.post_data_json
+                revisions.append(change["revision"])
                 if change["action"] == "add":
                     names.append(change["username"])
                 else:
                     names.remove(change["username"])
-            return route.fulfill(json=names)
+            return route.fulfill(json=dict(names=names,disabled=[],revision=len(revisions)+1))
         if path.endswith("/reviews"):
             return route.fulfill(json=[dict(owner="owner", maintainer=members["username"] in names,
-                                            submitter="owner", descriptor=descriptor, status="published", scope="team",
+                                            submitter="owner", descriptor=descriptor, status="published", scope="team", revision=len(revisions)+1,
                                             current_version="1.0.0")])
         if path.endswith("/releases/demo/1.0.0"):
             return route.fulfill(json=dict(descriptor=json.dumps(descriptor), owned=False, maintainer=True))
@@ -219,6 +242,12 @@ def check_maintainers(page):
     expect(page.locator("#findTargets")).to_be_visible()
     page.click('[data-share-tab="collaborators"]')
     expect(page.locator("#maintainers input")).to_be_visible()
+    page.fill("#maintainers input", "temporary")
+    with page.expect_response("**/reviews"):
+        page.click("#maintainers form button")
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_response("**/reviews"):
+        page.click("[data-remove-maintainer]")
     page.click('[data-share-tab="scope"]')
     expect(page.locator("#newScope")).to_have_value("team")
     page.click('[data-share-tab="link"]')
@@ -233,6 +262,7 @@ def check_maintainers(page):
     page.locator("[data-remove-maintainer]").first.click()
     expect(page.locator("#maintainers .line")).to_have_count(1)
     assert names == ["dev"]
+    assert revisions[-3:] == list(range(len(revisions)-2, len(revisions)+1))
     page.click("#close")
     page.click("#publish")
     page.check('input[value="zip"]')
@@ -275,7 +305,7 @@ def check_maintainers(page):
     with page.expect_request("**/plugins/demo/visibility") as visibility:
         page.click("#review [value=hide]")
     assert visibility.value.method == "PUT"
-    assert visibility.value.post_data_json == dict(hidden=True, note="暂停分发")
+    assert visibility.value.post_data_json == dict(hidden=True, note="暂停分发", revision=len(revisions)+1)
     expect(page.locator("#sheet")).not_to_be_visible()
 
 

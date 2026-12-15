@@ -126,6 +126,9 @@ def close_grants(db, where, args, user):
     for row in db.execute(
         "SELECT * FROM release_team_grants WHERE status IN ('active','pending') AND " + where, args
     ).fetchall():
+        if row["status"] == "pending" and row["expires_at"] <= time.time():
+            db.execute("UPDATE release_team_grants SET status='expired' WHERE id=?", (row["id"],))
+            continue
         status = "revoked" if row["status"] == "active" else "cancelled"
         db.execute(
             "UPDATE release_team_grants SET status=?, revoked_at=? WHERE id=?", (status, time.time(), row["id"])
@@ -151,15 +154,16 @@ def sharing():
     return os.getenv("AGPM_SHARING", "1") != "0"
 
 
-def paths(db, tenant, name, version, user, *, base=False):
+def paths(db, tenant, name, version, user, *, base=False, reference=False):
     row = db.execute(
         """SELECT a.scope,o.owner,m.role,p.user AS maintainer FROM plugin_access a
         JOIN plugin_owners o USING(tenant,name)
         LEFT JOIN members m ON m.tenant=a.tenant AND m.user=?
         LEFT JOIN plugin_maintainers p ON p.tenant=a.tenant AND p.name=a.name AND p.user=m.user
         WHERE a.tenant=? AND a.name=? AND NOT EXISTS(SELECT 1 FROM plugin_hides WHERE tenant=a.tenant AND name=a.name)
-        AND EXISTS(SELECT 1 FROM releases WHERE tenant=a.tenant AND name=a.name AND version=? AND status='published')""",
-        (user, tenant, name, version),
+        AND EXISTS(SELECT 1 FROM releases WHERE tenant=a.tenant AND name=a.name AND version=? AND
+            (status='published' OR (? AND status IN ('withdrawn','revoked'))))""",
+        (user, tenant, name, version, reference),
     ).fetchone()
     if not row:
         return []

@@ -19,6 +19,10 @@ class HelpTests(unittest.TestCase):
         self.assertEqual(result.exception.code, status)
         return out.getvalue()
 
+    def test_topic_is_optional(self):
+        args = json.loads(self.invoke("help", "help", "--json"))["arguments"]
+        self.assertFalse(next(a for a in args if a["name"] == "topic")["required"])
+
     def test_aliases(self):
         for path in ([], ["install"], ["market"], ["market", "add"], ["run"]):
             self.assertEqual(self.invoke("help", *path), self.invoke(*path, "--help"))

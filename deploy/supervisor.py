@@ -37,6 +37,8 @@ class StaleTarget(ValueError):
 
 def failure_reason(error):
     # Only expose known messages. URLs and subprocess output can contain secrets.
+    if isinstance(error, InterruptedError):
+        return "操作因服务停止而中断，请重试"
     if isinstance(error, httpx.HTTPStatusError):
         return f"发布服务器返回 HTTP {error.response.status_code}，请检查发布地址、访问权限和请求限额"
     if isinstance(error, (httpx.TimeoutException, subprocess.TimeoutExpired)):
@@ -140,15 +142,18 @@ class Supervisor:
     def configure_listener(self):
         self.host = "127.0.0.1"
         self.tls_args = []
-        self.health_tls = True
+        self.health_cert = None
         if any(name in os.environ for name in ("AGPM_UPDATE_TLS_IP", "AGPM_UPDATE_TLS_CERT", "AGPM_UPDATE_TLS_KEY")):
             ip = ipaddress.IPv4Address(os.environ["AGPM_UPDATE_TLS_IP"])
             if ip.is_unspecified or ip.is_multicast:
                 raise ValueError("A specific local IPv4 address is required")
             self.host = str(ip)
-            cert = str(Path(os.environ["AGPM_UPDATE_TLS_CERT"]).resolve(strict=True))
-            key = str(Path(os.environ["AGPM_UPDATE_TLS_KEY"]).resolve(strict=True))
-            self.health_tls = ssl.create_default_context(cafile=cert)
+            cert, key = (os.environ["AGPM_UPDATE_TLS_" + field] for field in ("CERT", "KEY"))
+            if not all(Path(p).is_absolute() and Path(p).is_file() for p in (cert, key)):
+                raise ValueError("TLS certificate and key must be absolute file paths")
+            self.health_cert = cert
+            self.health_name = urlsplit(os.environ["AGPM_ORIGIN"]).hostname or self.host
+            ssl.create_default_context(cafile=cert)
             self.tls_args = ["--ssl-certfile", cert, "--ssl-keyfile", key, "--no-proxy-headers"]
 
     def progress(self, stage, **details):
@@ -358,12 +363,14 @@ class Supervisor:
 
     def healthy(self, release):
         scheme = "https" if self.tls_args else "http"
-        with httpx.Client(timeout=2, trust_env=False, verify=self.health_tls) as client:
+        verify = ssl.create_default_context(cafile=self.health_cert) if self.health_cert else True
+        options = {"extensions": {"sni_hostname": self.health_name}} if self.health_cert else {}
+        with httpx.Client(timeout=2, trust_env=False, verify=verify) as client:
             for _ in range(60):
                 if self.child.poll() is not None:
                     return False
                 try:
-                    reply = client.get(f"{scheme}://{self.host}:{self.port}/api/health")
+                    reply = client.get(f"{scheme}://{self.host}:{self.port}/api/health", **options)
                     if reply.status_code == 200 and reply.json() == {
                             "version": release["version"], "commit": release["commit"], "ready": True}:
                         return True

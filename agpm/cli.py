@@ -633,7 +633,17 @@ def input_values(meta, binding, saved=None, settings=None):
     return {name: values[ref["input"]] for name, ref in meta["mcp"].get("env", {}).items() if ref["input"] in values}
 
 
-def binding_id(tenant, name, agent, path):
+def binding_id(tenant, name, agent, path, index=None):
+    if os.name == "nt":
+        path = os.path.normcase(str(path))
+        # Existing launcher arguments and keyring entries retain their original handle.
+        matches = [key for key, entry in (index or {}).items()
+                   if (entry["origin"], entry["tenant"], entry["name"], entry["agent"]) ==
+                   (SERVER, tenant, name, agent) and os.path.normcase(entry["path"]) == path]
+        if len(matches) > 1:
+            raise ClientError("存在多个同路径安装记录，请先核对 agpm list --all")
+        if matches:
+            return matches[0]
     return hashlib.sha256(f"{SERVER}|{tenant}|{name}|{agent}|{path}".encode()).hexdigest()[:32]
 
 
@@ -765,11 +775,11 @@ def check_skill_target(index, tenant, name, agent, scope, path):
     # Maintenance selects one binding by agent and scope, without a directory argument.
     for item in index.values():
         if matches_target(item, tenant, name, agent, scope):
-            if item["path"] != str(path):
+            if Path(item["path"]) != path:
                 raise ClientError(f'此目标已安装在 {item["path"]}，请用 agpm update 更新或先卸载')
         elif directories_overlap(path, Path(item["path"])):
             raise ClientError(f'此目录已由 {item["agent"]} 的安装管理，请用 agpm list --all 核对 · {path}')
-    if path.exists() and binding_id(tenant, name, agent, path) not in index:
+    if path.exists() and binding_id(tenant, name, agent, path, index) not in index:
         raise ClientError(f"Skill 目录已存在 · {path}")
 
 
@@ -789,7 +799,7 @@ def install(args, updating=None):
     needs_inputs = False
     for agent, path in paths.items():
         validate_path(path)
-        old = installed.get(binding_id(args.tenant, name, agent, path))
+        old = installed.get(binding_id(args.tenant, name, agent, path, installed))
         if meta["type"] == "skill":
             check_skill_target(installed, args.tenant, name, agent, args.scope, path)
         elif agent not in BUILTIN_AGENTS:
@@ -800,7 +810,7 @@ def install(args, updating=None):
                 raise ClientError("已有本地适配，请先保留差异并用 agpm adapt --reset 恢复原件，升级后重新适配")
         if updating:
             handle, current = updating
-            if binding_id(args.tenant, name, agent, path) != handle:
+            if binding_id(args.tenant, name, agent, path, installed) != handle:
                 raise ClientError("更新目标路径已改变")
             if tuple(map(int, version.split("."))) < tuple(map(int, current["version"].split("."))):
                 print(f"注意：将从 {current['version']} 降级到 {version}")
@@ -822,15 +832,15 @@ def install(args, updating=None):
         if updating and index.get(updating[0]) != updating[1]:
             raise ClientError("安装记录已改变，请重新执行更新")
         for agent, path in paths.items():
-            handle = binding_id(args.tenant, name, agent, path)
-            if index.get(handle) != installed.get(handle):
+            handle = binding_id(args.tenant, name, agent, path, index)
+            if handle != binding_id(args.tenant, name, agent, path, installed) or index.get(handle) != installed.get(handle):
                 raise ClientError("安装记录已改变，请重新执行安装")
             if meta["type"] == "skill":
                 check_skill_target(index, args.tenant, name, agent, args.scope, path)
         atomic_write(bundle, data)
         for agent, destination in paths.items():
             event = uuid.uuid4().hex
-            handle = binding_id(args.tenant, name, agent, destination)
+            handle = binding_id(args.tenant, name, agent, destination, index)
             old = index.get(handle)
             entry = {}
             try:
@@ -1219,8 +1229,12 @@ def push(args):
     else:
         if chosen and chosen != context["scope"]:
             raise ClientError("新版继承 " + context["scope"] + "，修改范围请使用网页")
+        if context.get("has_shares") and not chosen:
+            raise ClientError(f"新版将继承现有分享链接和团队授权，请加 --access {context['scope']} 确认")
         if context["scope"] == "platform" and not chosen:
             raise ClientError("所有登录账号（含外部）均可使用，请加 --access platform 确认")
+        if context.get("has_shares"):
+            fields["confirmed_scope"] = chosen
         fields["revision"] = context["revision"]
     for key, value in fields.items():
         prefix += f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'

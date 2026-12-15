@@ -75,6 +75,50 @@ class Maintainers(unittest.TestCase):
         self.submit(self.owner, "1.0.0").raise_for_status()
         self.assertEqual(self.grant().json(), ["dev"])
 
+    def test_shared_release_requires_current_audience(self):
+        self.create()
+        self.submit(self.dev, "1.1.0", "1.0.0").raise_for_status()
+        plugin = self.root + "/plugins/demo"
+        rev = self.owner.get(plugin + "/access").json()["revision"]
+        self.owner.post(plugin + "/links", json=dict(revision=rev)).raise_for_status()
+        self.assertEqual(self.review("1.1.0").status_code, 409)
+        ctx = self.owner.get(plugin + "/publication-context").json()
+        self.assertTrue(ctx["has_shares"])
+        state = self.owner.get(plugin + "/access").json()
+        self.assertTrue(state["versions"][0]["link"])
+        self.assertEqual(state["versions"][0]["grants"], [])
+        row = self.owner.get(self.root + "/reviews").json()[0]
+        self.assertTrue(row["shares"][0]["link"])
+        change = dict(username="peer", action="add", revision=rev)
+        self.assertEqual(self.owner.put(self.path, json=change).status_code, 409)
+        change["revision"] = ctx["revision"]
+        result = self.owner.put(self.path, json=change).raise_for_status().json()
+        self.assertGreater(result["revision"], ctx["revision"])
+        self.owner.post(self.root + "/releases/demo/1.1.0/review",
+                        json=dict(decision="publish", revision=result["revision"],
+                                  sha256=row["descriptor"]["sha256"], note="checked")).raise_for_status()
+
+        legacy = self.submit(self.owner, "1.2.0", "1.1.0")
+        self.assertEqual(legacy.status_code, 409)
+        self.assertIn("分享", legacy.json()["detail"])
+        terminal = self.device(self.owner)
+        ctx = terminal.get(plugin + "/publication-context").json()
+        fields = dict(intent="update", revision=ctx["revision"], base_version="1.1.0",
+                      manifest=json.dumps(dict(self.meta, version="1.2.0")))
+        files = {"bundle": ("demo.zip", self.bundle)}
+        url = self.root + "/v2/push"
+        self.assertEqual(terminal.post(url, data=fields, files=files).status_code, 409)
+        fields["confirmed_scope"] = ctx["scope"]
+        self.assertEqual(terminal.post(url, data=fields, files=files).json()["status"], "published")
+
+    def test_disabled_maintainer_remains_removable(self):
+        self.create()
+        self.admin.put("/api/admin/users/dev/status", json=dict(disabled=True, reason="test")).raise_for_status()
+        details = self.owner.get(self.path + "?details=1").json()
+        self.assertEqual(details["disabled"], ["dev"])
+        self.assertEqual(self.owner.get(self.root + "/plugins/demo/access").json()["maintainers"], ["dev"])
+        self.assertEqual(self.grant("dev", "remove").json(), [])
+
     def test_owner_controls_and_tenant_boundary(self):
         self.create()
         self.assertEqual(self.grant().json(), ["dev"])

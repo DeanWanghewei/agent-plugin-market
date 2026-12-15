@@ -19,10 +19,16 @@ function shareSummary(v) {
 }
 const scopeOptions = value => Object.entries(scopes).map(([key,label]) =>
   `<option value="${key}" ${key === value ? "selected" : ""}>${label}</option>`).join("");
-if (location.hash.startsWith("#share=")) {
+function readShare() {
+  if (!location.hash.startsWith("#share=")) return false;
   shareToken = location.hash.slice(7);
   history.replaceState(null, "", location.pathname);
+  return Boolean(shareToken);
 }
+readShare();
+window.addEventListener("hashchange", () => {
+  if (readShare()) task(start)();
+});
 const roleNames = {admin: "团队管理员", reviewer: "审阅者（只读）", publisher: "发布者", member: "成员"};
 const tenant = () => selectedTenant?.id;
 const tenantAPI = (suffix) => "/t/" + encodeURIComponent(tenant()) + suffix;
@@ -62,6 +68,9 @@ function task(fn) {
     } catch (error) {
       if ($("sheet").open) ($("detailScroll") || $("sheet")).scrollTop = 0;
       const target = $("sheet").open ? $("dialogError") : null;
+      if (error.status === 409 && page === "releases" && target && ($("review") || $("transfer") || $("maintainers"))) {
+        releases(routeVersion).catch(err => notify(err.message));
+      }
       if (target) target.textContent = error.message;
       else notify(error.message);
     }
@@ -812,8 +821,8 @@ function installPanel(item) {
       ${(manifest.inputs || []).map(input => `<p>${escape(input.label || input.id)}${input.required ? " · 必填" : ""}
         ${input.type === "secret" ? " · 在本机输入" : ""}<br>${escape(input.help)}</p>`).join("")}</details>
     ${canMaintain(item) && !historical(item) ? `<details class="fold"><summary>通过 CLI 提交新版本</summary>
-      <p>使用 agpm 0.2.11+，首次运行 <code>agpm login --market ${escape(location.origin)} --publish</code> 授权。基于此版本修改并递增清单版本号，${item.owned ? "推送后直接发布" : "提交给所有者确认"}。</p>
-      <div class="code">agpm push ${escape(tenant)}/${escape(manifest.name)} --base-version ${escape(manifest.version)}${item.scope==="platform"?" --access platform":""} --market ${escape(location.origin)} --manifest plugin.json --bundle plugin.zip</div></details>` : ""}
+      <p>使用最新版 agpm，首次运行 <code>agpm login --market ${escape(location.origin)} --publish</code> 授权。基于此版本修改并递增清单版本号，${item.owned ? "推送后直接发布" : "提交给所有者确认"}。新版继承已有链接和团队授权，请核对后再执行。</p>
+      <div class="code">agpm push ${escape(tenant)}/${escape(manifest.name)} --base-version ${escape(manifest.version)}${item.scope?" --access "+escape(item.scope):""} --market ${escape(location.origin)} --manifest plugin.json --bundle plugin.zip</div></details>` : ""}
   </section>`;
 }
 
@@ -1436,6 +1445,16 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     }
     if (previous ? !proposal : editing || current().owned !== false) payload.set("publish_now", "true");
     try {
+      if (editing && !previous) {
+        const latest = await api(tenantAPI("/plugins/"+safe(manifest.name)+"/publication-context"));
+        if (!form.isConnected || !$("sheet").open || revision !== routeVersion) return;
+        if (latest.intent === "update") {
+          const shares = latest.has_shares ? "现有授权链接和团队分享也将覆盖新版。" : "";
+          if (!confirm(`已有资源 ${manifest.name}（当前版本 ${latest.base_version}），新版继承「${scopes[latest.scope]}」权限。${shares}确认更新？`)) return;
+        }
+        context = latest;
+      }
+      if (editing && context?.base_version) payload.set("base_version",context.base_version);
       payload.set("intent", context?.intent || "create");
       if (context?.intent === "update") payload.set("revision",context.revision);
       else payload.set("scope",audience.value);
@@ -1462,7 +1481,7 @@ function canUpdate(item) {
 }
 
 async function releases(revision) {
-  const items = await api(tenantAPI("/reviews"));
+  const items = await api(tenantAPI("/reviews"), {headers:{"X-AGPM-Sharing":"resource"}});
   if (revision !== routeVersion) return;
   const role = selectedTenant.role;
   const updates = new Map();
@@ -1497,18 +1516,19 @@ async function releases(revision) {
     button.onclick = task(() => publish({...item.descriptor, owned:item.owner === user.username, maintainer:item.maintainer}, item.current_version));
   }
   for (const button of $("page").querySelectorAll("[data-review]")) {
-    button.onclick = () => review(items[button.dataset.review]);
+    button.onclick = () => review(items[button.dataset.review], items);
   }
 }
 
-async function manageMaintainers(name, source = tenant()) {
+async function manageMaintainers(name, source = tenant(), revision, onChange) {
   const path = `/t/${safe(source)}/plugins/${safe(name)}/maintainers`;
   const section = $("maintainers");
-  const render = (names) => {
+  const render = (result) => {
+    const names = result.names || result, disabled = result.disabled || [];
     if (!section.isConnected) return;
     section.innerHTML = `<h3>协作者（共同维护者）</h3>
       <p>协作者可查看此资源的历史归档、提交升级，由你确认发布。请选择来源团队「${escape(source)}」的成员，审阅者除外。</p>
-      ${names.map((username, i) => `<div class="line row spread"><span>${escape(username)}</span>
+      ${names.map((username, i) => `<div class="line row spread"><span>${escape(username)}${disabled.includes(username)?"（已停用）":""}</span>
         <button type="button" data-remove-maintainer="${i}">移除</button></div>`).join("")}
       <form class="row"><label class="field">团队成员账号
         <input name="username" required maxlength="100" placeholder="输入团队成员的登录账号"></label>
@@ -1517,7 +1537,9 @@ async function manageMaintainers(name, source = tenant()) {
       if (section.inert) return;
       section.inert = true;
       try {
-        const result = await post(path, {username, action}, "PUT");
+        const result = await post(path, {username, action, revision}, "PUT");
+        revision = result.revision;
+        onChange?.(revision);
         if (section.isConnected) {
           $("dialogError").textContent = "";
           render(result);
@@ -1534,10 +1556,10 @@ async function manageMaintainers(name, source = tenant()) {
       });
     }
   };
-  render(await api(path));
+  render(await api(path+"?details=1"));
 }
 
-function review(item) {
+function review(item, items) {
   const data = item.descriptor, meta = data.manifest;
   const path = "/releases/" + safe(meta.name) + "/" + safe(meta.version);
   const owner = canOwn() && item.owner === user.username;
@@ -1569,7 +1591,9 @@ function review(item) {
   if ($("reviewAccess")) $("reviewAccess").onclick = task(() => permissions(tenant(),meta));
   if (owner && !isDocument(meta)) {
     $("drawer").insertAdjacentHTML("beforeend", '<section class="section" id="maintainers"></section>');
-    task(() => manageMaintainers(meta.name))();
+    task(() => manageMaintainers(meta.name, tenant(), item.revision, revision => {
+      for (const row of items) if (row.descriptor.manifest.name === meta.name) row.revision = revision;
+    }))();
   }
   if (owner || admin) {
     $("drawer").insertAdjacentHTML("beforeend", `<form id="transfer" class="section">
@@ -1591,6 +1615,8 @@ function review(item) {
     const form = event.currentTarget;
     const note = new FormData(form).get("note");
     const decision = event.submitter.value;
+    if (decision === "publish" && (item.scope === "platform" || item.sharingState?.links.length || item.sharingState?.grants.length)
+        && !confirm("确认向以下受众发布新版？" + governanceSummary(item))) return;
     if (decision === "hide" || decision === "restore") {
       if (!confirm(actions[decision] + " " + meta.name + "？隐藏将终止全部分享。"+governanceSummary(item))) return;
       await post(tenantAPI("/plugins/" + safe(meta.name) + "/visibility"), {note, revision:item.revision, hidden:decision === "hide"}, "PUT");
@@ -1789,7 +1815,9 @@ async function permissions(source,meta,message="",tab="link",snapshot=null) {
   for (const button of selector.querySelectorAll("[data-share-tab]")) {
     if (button.dataset.shareTab!==tab) button.onclick=task(()=>permissions(source,meta,"",button.dataset.shareTab,tab==="collaborators" ? null : state));
   }
-  if (tab==="collaborators") return manageMaintainers(name,source);
+  if (tab==="collaborators") return manageMaintainers(name,source,revision,() => {
+    if (page==="releases" && route===routeVersion) task(()=>releases(route))();
+  });
   if ($("ordinary")) attachCopy($("ordinary"), resourceURL(name+"@"+published[0].version,source));
   if ($("newScope")) {
     $("newScope").onchange=$("stopAll").onchange=()=>{
@@ -2035,7 +2063,7 @@ async function admin(revision, requested) {
       list(
         ["用户名", "角色", "操作"],
         (r, i) => [
-          escape(r.user),
+          escape(r.user) + (r.disabled ? "（已停用）" : ""),
           roleNames[r.role],
           r.user === user.username
             ? "本人"

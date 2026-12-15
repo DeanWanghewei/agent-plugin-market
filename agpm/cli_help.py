@@ -13,7 +13,7 @@ def describe(parser):
             commands = {name: describe(child) for name, child in action.choices.items()}
             continue
         arguments.append(dict(name=action.dest, flags=action.option_strings,
-                              required=action.required, choices=action.choices,
+                              required=action.required and not (not action.option_strings and action.nargs == "*"), choices=action.choices,
                               default=None if action.default == argparse.SUPPRESS else action.default,
                               nargs=action.nargs if action.nargs is not None else 1,
                               repeatable=isinstance(action, argparse._AppendAction), help=action.help))
@@ -101,7 +101,7 @@ def build_parser():
     upload.add_argument("plugin", metavar="[tenant/]name[@version]", help=plugin)
     upload.add_argument("--tenant", help="来源团队标识")
     upload.add_argument("--access", choices=("platform", "team", "restricted"),
-                        help="首次发布范围。已有资源继承范围，平台公开更新需传 platform 确认")
+                        help="首次发布范围。已有资源继承范围，平台公开或有分享时须传当前范围确认")
     upload.add_argument("--base-version", help="本次修改基于的已发布版本，共同维护时必填，无可用版本时填 none")
     upload.add_argument("--manifest", required=True, metavar="plugin.json", help="资源清单路径")
     upload.add_argument("--bundle", required=True, metavar="plugin.zip", help="制品 ZIP 路径")

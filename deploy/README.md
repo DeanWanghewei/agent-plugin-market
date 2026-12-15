@@ -35,7 +35,7 @@ curl -fsS http://127.0.0.1:8000/api/health
 
 ## 直接提供 HTTPS
 
-没有反向代理时，升级器支持原生 HTTPS。将 AGPM_UPDATE_TLS_IP 设为本机的具体 IPv4 地址，AGPM_UPDATE_TLS_CERT 和 AGPM_UPDATE_TLS_KEY 设为证书和私钥的绝对路径。三项一起配置，AGPM_PORT 指定监听端口，AGPM_ORIGIN 保持用户访问的 HTTPS 地址。证书须覆盖监听 IP 和外部访问域名或地址。自签证书可直接使用，使用 CA 签发的证书时需在证书链中包含可信根。更新证书后重启升级器。直接监听会禁用代理头，健康检查校验证书与监听 IP。省略三项时继续使用回环 HTTP。
+没有反向代理时，升级器支持原生 HTTPS。将 AGPM_UPDATE_TLS_IP 设为本机的具体 IPv4 地址，AGPM_UPDATE_TLS_CERT 和 AGPM_UPDATE_TLS_KEY 设为证书和私钥的绝对路径。三项一起配置，AGPM_PORT 指定监听端口，AGPM_ORIGIN 保持用户访问的 HTTPS 地址。证书须覆盖 AGPM_ORIGIN 的主机名或地址。证书链需包含可信根或使用自签证书。直接监听会禁用代理头，健康检查连接监听 IP，按 AGPM_ORIGIN 的主机名校验，并在每轮检查前重读证书。续期后重启应用以加载新证书。省略三项时继续使用回环 HTTP。
 
 ## 日常操作
 

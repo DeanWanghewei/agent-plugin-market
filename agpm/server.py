@@ -169,6 +169,8 @@ async def request_policy(request, next_handler):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Content-Security-Policy"] = ("default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
                                                     "form-action 'self'")
+    if request.url.path in ("/", "/index.html", "/market.js"):
+        response.headers["Cache-Control"] = "no-cache"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -449,7 +451,7 @@ def create_tenant(request: Request, body: dict):
 def members(tenant: str, request: Request):
     with database() as db:
         role(db, tenant, actor(db, request, web=True), ("admin",))
-        return [dict(row) for row in db.execute("SELECT user,role FROM members WHERE tenant=? ORDER BY user", (tenant,))]
+        return [dict(row) for row in db.execute("SELECT user,role,user IN (SELECT user FROM disabled_users) AS disabled FROM members WHERE tenant=? ORDER BY user", (tenant,))]
 
 
 @app.put("/api/t/{tenant}/members")
@@ -525,6 +527,8 @@ def maintainer_list(db, tenant, name, request, change=None):
                       (tenant, name, user)).fetchone():
         raise HTTPException(403, "仅 MCP 或 Skill 的所有者可管理共同维护者")
     if change is not None:
+        if "revision" in change:
+            access.check_revision(access.policy(db,tenant,name), change["revision"])
         target, action = field(change, "username", 100), field(change, "action")
         if target == user:
             raise HTTPException(422, "所有者无需添加为维护者")
@@ -544,8 +548,13 @@ def maintainer_list(db, tenant, name, request, change=None):
         if result.rowcount:
             access.bump(db,tenant,name,user)
             log(db, tenant, user, action + "_maintainer", json.dumps([name, target]))
-    return [row["user"] for row in db.execute(
-        "SELECT user FROM plugin_maintainers WHERE tenant=? AND name=? ORDER BY user", (tenant, name))]
+    rows = db.execute("""SELECT user,user IN (SELECT user FROM disabled_users) AS disabled
+                         FROM plugin_maintainers WHERE tenant=? AND name=? ORDER BY user""", (tenant, name)).fetchall()
+    names = [row["user"] for row in rows]
+    if request.query_params.get("details") == "1" or (change and "revision" in change):
+        return dict(names=names, disabled=[row["user"] for row in rows if row["disabled"]],
+                    revision=access.policy(db,tenant,name)["revision"])
+    return names
 
 
 @app.get("/api/t/{tenant}/plugins/{name}/maintainers")
@@ -790,7 +799,7 @@ def reference_states(db, tenant, metadata, user):
         row = db.execute("""SELECT status,json_extract(manifest,'$.type') AS kind FROM releases
                           WHERE tenant=? AND name=? AND version=? AND status IN ('published','withdrawn','revoked')""",
                          (tenant, *ref.split("@"))).fetchone()
-        if not access.paths(db,tenant,*ref.split("@"),user):
+        if not access.paths(db,tenant,*ref.split("@"),user,reference=True):
             row = None
         result.append({"ref": ref, "status": row["status"] if row else "unavailable",
                        "type": row["kind"] if row else None})
@@ -872,19 +881,21 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
         audience = access.policy(db,tenant,name) if exists else None
         scope = audience["scope"] if audience else "team"
         if publication:
-            intent, choice, revision = publication
+            intent, choice, revision, confirmed_scope = publication
             if intent != ("update" if exists else "create"):
                 raise HTTPException(409,"资源已变化，请重新确认创建或更新")
             if exists:
                 access.check_revision(audience,revision)
                 if choice:
                     raise HTTPException(422,"新版继承原范围")
+                if device and direct and confirmed_scope != scope and any(sharing.summary(db,tenant,name).values()):
+                    raise HTTPException(409,"请升级客户端后确认现有分享范围")
             elif choice not in ("platform","team","restricted"):
                 raise HTTPException(422,"请选择使用范围")
             else:
                 scope = choice
-        elif scope == "platform":
-            raise HTTPException(409,"请升级客户端后确认平台公开范围")
+        elif scope == "platform" or (exists and any(sharing.summary(db,tenant,name).values())):
+            raise HTTPException(409,"请升级客户端后确认使用范围和现有分享")
         check_references(db, tenant, metadata, user)
         if direct and not device and not publish_now:
             raise HTTPException(409, "发布方式已变化，请刷新页面，确认直接发布后重试")
@@ -937,6 +948,7 @@ def publication_context(tenant: str,name: str,request: Request):
             return {"intent":"create"}
         row = access.policy(db,tenant,name)
         return {"intent":"update","scope":row["scope"],"revision":row["revision"],
+                "has_shares":any(sharing.summary(db,tenant,name).values()),
                 "base_version":published_version(db.execute("SELECT version,status FROM releases WHERE tenant=? AND name=?",(tenant,name)))}
 
 
@@ -945,12 +957,12 @@ def publication_context(tenant: str,name: str,request: Request):
 def upload_v2(tenant: str, request: Request, manifest: str = Form(...), bundle: UploadFile | None = File(None),
               source: str = Form(""), preview_token: str = Form(""), folder: str = Form(""), publish_now: bool = Form(False),
               document: str | None = Form(None), base_version: str | None = Form(None), intent: str = Form(...),
-              scope: str = Form(""), revision: int | None = Form(None)):
+              scope: str = Form(""), revision: int | None = Form(None), confirmed_scope: str = Form("")):
     device = request.url.path.endswith("/push")
     if device and (not bundle or source or preview_token or document is not None):
         raise HTTPException(422)
     return submit(tenant,request,manifest,bundle,source,device,preview_token,folder,publish_now,document,base_version,
-                  (intent,scope,revision))
+                  (intent,scope,revision,confirmed_scope))
 
 
 @app.post("/api/t/{tenant}/releases")
@@ -998,7 +1010,10 @@ def reviews(tenant: str, request: Request):
         current = {name: published_version(group) for name, group in groups.items()}
         managed = {r["name"] for r in rows if scope=="admin" or (scope=="publisher" and r["owner"]==user)}
         summaries = {name:sharing.summary(db,tenant,name) for name in managed}
-        return [{**dict(row), "sharingState": summaries.get(row["name"]), "descriptor": json.loads(row["descriptor"]), "maintainer": bool(row["maintainer"]),
+        legacy = {}
+        if request.headers.get("X-AGPM-Sharing") != "resource":
+            legacy = {name:sharing.legacy_versions(db,tenant,name,state) for name,state in summaries.items()}
+        return [{**dict(row), "shares":legacy.get(row["name"]), "sharingState": summaries.get(row["name"]), "descriptor": json.loads(row["descriptor"]), "maintainer": bool(row["maintainer"]),
                  "current_version": current.get(row["name"], "none")} for row in rows]
 
 
@@ -1059,7 +1074,7 @@ def review(tenant: str, name: str, version: str, request: Request, body: dict):
         signature = item["signature"]
         if decision == "publish":
             audience = access.policy(db,tenant,name)
-            if "revision" in body or audience["scope"]=="platform":
+            if "revision" in body or audience["scope"]=="platform" or any(sharing.summary(db,tenant,name).values()):
                 access.check_revision(audience,body.get("revision"))
             check_references(db, tenant, json.loads(item["descriptor"])["manifest"],user)
             if item["base_version"]:

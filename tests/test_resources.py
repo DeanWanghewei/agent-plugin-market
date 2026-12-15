@@ -126,5 +126,5 @@ class Resources(unittest.TestCase):
             self.assertEqual(writer.get(root + "/releases/combined/1.0.0/document?review=true").json()["suggestion"], "1.0.2")
             admin.post(root + "/releases/demo-rule/1.0.0/review", json={
                 "decision": "revoke", "note": "更新", "sha256": hashes["demo-rule"]}).raise_for_status()
-            self.assertEqual(reader.get(path + "/document").json()["references"][0]["status"], "unavailable")
-            self.assertEqual(reader.get(path).json()["references"][0]["status"], "unavailable")
+            self.assertEqual(reader.get(path + "/document").json()["references"][0]["status"], "revoked")
+            self.assertEqual(reader.get(path).json()["references"][0]["status"], "revoked")

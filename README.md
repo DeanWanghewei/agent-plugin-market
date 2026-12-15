@@ -77,8 +77,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.2.12.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.12.tgz"
+cp ./agent-plugin-market-0.2.13.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.13.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
@@ -206,7 +206,7 @@ MCP 安装按清单提示填写变量。敏感输入通过终端隐藏输入，�
 
 网页与 CLI 会话分别在连续 30 天未使用后过期，使用时自动续期。个人菜单「已授权设备」可以撤销 CLI 会话。旧版提交授权仍只能提交已有资源，需重新授权一次才能创建和直接发布。
 
-使用 agpm 0.2.11 或更新版本。非交互首次创建须指定 `--access platform|team|restricted` 中的一项，交互默认 platform。更新平台公开资源用 `--access platform` 确认。旧客户端新建仍为本团队，更新公开资源需要升级。发布者和团队管理员可以从网页或 CLI 首次创建资源，提交人成为所有者。第一次发布准备好清单和 ZIP 后执行
+使用 agpm 0.2.13 或更新版本。非交互首次创建须指定 `--access platform|team|restricted` 中的一项，交互默认 platform。更新平台公开资源用 `--access platform` 确认。已有有效分享链接、团队授权或待接受邀请时，更新也须用 `--access` 确认当前范围，新版会继承分享。旧客户端新建仍为本团队，更新公开资源需要升级。发布者和团队管理员可以从网页或 CLI 首次创建资源，提交人成为所有者。第一次发布准备好清单和 ZIP 后执行
 
 ```sh
 agpm login --publish

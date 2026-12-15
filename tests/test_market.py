@@ -241,6 +241,17 @@ class MarketFlow(unittest.TestCase):
                     self.assertEqual(result.status_code, 200, result.text)
                     return result.json()
 
+                args = SimpleNamespace(plugin="data/glossary@1.2.0", manifest=manifest_file, bundle=archive_file)
+                context = dict(intent="update", scope="team", revision=7, has_shares=True)
+                with patch.object(cli, "api", return_value=context) as request:
+                    with self.assertRaisesRegex(cli.ClientError, "--access team"):
+                        cli.push(args)
+                    request.assert_called_once()
+                    args.access = "team"
+                    request.side_effect = [context, dict(name="glossary", version="1.2.0", scope="team")]
+                    cli.push(args)
+                    self.assertIn(b'name="confirmed_scope"\r\n\r\nteam', request.call_args.args[1])
+
                 with patch.object(cli, "api", push_request):
                     cli.push(SimpleNamespace(plugin="data/glossary@1.2.0", manifest=manifest_file, bundle=archive_file))
                 path = root + "/releases/glossary/1.2.0"

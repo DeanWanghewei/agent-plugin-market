@@ -220,10 +220,11 @@ class Updates(unittest.TestCase):
         self.assertEqual((w.host, w.tls_args), ("127.0.0.1", []))
         cert = w.root / "market.crt"
         key = w.root / "market.key"
+        self.assertIn("中断", failure_reason(InterruptedError()))
         cert.touch()
         key.touch()
         with patch.dict(os.environ, AGPM_UPDATE_TLS_IP="192.0.2.1", AGPM_UPDATE_TLS_CERT=str(cert),
-                        AGPM_UPDATE_TLS_KEY=str(key)), patch("ssl.create_default_context") as context:
+                        AGPM_UPDATE_TLS_KEY=str(key), AGPM_ORIGIN="https://hub.test"), patch("ssl.create_default_context") as context:
             w.configure_listener()
             context.assert_called_once_with(cafile=str(cert))
             with patch("subprocess.Popen") as launch, patch("deploy.supervisor.httpx.Client") as client:
@@ -238,7 +239,11 @@ class Updates(unittest.TestCase):
                 get.return_value.json.return_value = dict(version=__version__, commit=self.old["commit"], ready=True)
                 self.assertTrue(w.healthy(self.old))
                 self.assertIs(client.call_args.kwargs["verify"], context.return_value)
-                get.assert_called_once_with(f"https://192.0.2.1:{w.port}/api/health")
+                self.assertEqual(context.call_count, 2)
+                get.assert_called_once_with(f"https://192.0.2.1:{w.port}/api/health",
+                                            extensions={"sni_hostname":"hub.test"})
+            with patch.dict(os.environ, AGPM_UPDATE_TLS_KEY=""), self.assertRaises(ValueError):
+                w.configure_listener()
             os.environ["AGPM_UPDATE_TLS_IP"] = "0.0.0.0"
             with self.assertRaises(ValueError):
                 w.configure_listener()

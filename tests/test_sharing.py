@@ -116,6 +116,18 @@ class Sharing(unittest.TestCase):
             db.execute("UPDATE releases SET signature='invalid'")
         self.assertEqual(self.owner.get(self.v + "/artifact").status_code, 409)
 
+    def test_expiry_is_not_cancellation(self):
+        self.create().raise_for_status()
+        self.target()
+        self.owner.post(self.p + "/team-grants/batch", json=dict(
+            action="invite", revision=self.revision(), target_ids=["beta"])).raise_for_status()
+        rev = self.revision()
+        with self.server.database(write=True) as db:
+            db.execute("UPDATE release_team_grants SET expires_at=1")
+            access.close_grants(db, "consumer_tenant=?", ("beta",), "other")
+            self.assertEqual(db.execute("SELECT status FROM release_team_grants").fetchone()[0], "expired")
+        self.assertEqual(self.revision(), rev)
+
     def test_grants_and_membership(self):
         self.create().raise_for_status()
         self.target()
@@ -260,6 +272,12 @@ class Sharing(unittest.TestCase):
             self.p + "/access", json=dict(scope="restricted", revision=self.revision(), revoke_all=True)
         ).raise_for_status()
         self.assertEqual(self.other.get(path + "/document").json()["references"][0]["status"], "unavailable")
+
+        with self.server.database(write=True) as db:
+            db.execute("UPDATE releases SET status='revoked' WHERE name='story'")
+        self.assertEqual(self.owner.get(path).json()["references"][0]["status"], "revoked")
+        self.assertEqual(self.other.get(path).json()["references"][0]["status"], "unavailable")
+        self.assertEqual(self.owner.get(self.v + "/artifact").status_code, 404)
 
     def test_hidden_and_stale_changes(self):
         self.create("team").raise_for_status()

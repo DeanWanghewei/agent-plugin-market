@@ -38,6 +38,12 @@ def summary(db, tenant, name):
     return dict(links=list(map(dict, links)), grants=list(map(dict, grants)))
 
 
+def legacy_versions(db, tenant, name, state):
+    # Old pages expect the resource audience on each version.
+    link = state["links"][0] if state["links"] else None
+    return [dict(v, link=link, grants=state["grants"]) for v in versions(db, tenant, name)]
+
+
 def available(db, tenant, name):
     if (not access.sharing() or db.execute(
         "SELECT 1 FROM plugin_hides WHERE tenant=? AND name=?", (tenant, name)
@@ -78,9 +84,10 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
     def panel(request: Request, tenant: str, name: str):
         with database(write=True) as db:
             user, row = owner(db, request, tenant, name)
+            state = summary(db, tenant, name)
             return dict(row) | dict(
-                versions=sorted(versions(db, tenant, name), key=lambda v: version_key(v["version"]), reverse=True),
-                sharingState=summary(db, tenant, name),
+                versions=sorted(legacy_versions(db, tenant, name, state), key=lambda v: version_key(v["version"]), reverse=True),
+                sharingState=state,
                 sharing=access.sharing(),
                 hidden=bool(
                     db.execute("SELECT 1 FROM plugin_hides WHERE tenant=? AND name=?", (tenant, name)).fetchone()
@@ -88,7 +95,7 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                 maintainers=[
                     r[0]
                     for r in db.execute(
-                        "SELECT user FROM plugin_maintainers WHERE tenant=? AND name=? AND user NOT IN (SELECT user FROM disabled_users)",
+                        "SELECT user FROM plugin_maintainers WHERE tenant=? AND name=? ORDER BY user",
                         (tenant, name),
                     )
                 ],
