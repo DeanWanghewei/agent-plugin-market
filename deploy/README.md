@@ -33,6 +33,10 @@ curl -fsS http://127.0.0.1:8000/api/health
 
 托管升级要求健康检查通过数据库、npm 包与全部三平台独立客户端检查。普通部署默认只检查数据库与 npm 包，可通过 AGPM_REQUIRE_NATIVE_CLIENTS=1 启用同等检查。
 
+## 直接提供 HTTPS
+
+没有反向代理时，升级器支持原生 HTTPS。将 AGPM_UPDATE_TLS_IP 设为本机的具体 IPv4 地址，AGPM_UPDATE_TLS_CERT 和 AGPM_UPDATE_TLS_KEY 设为证书和私钥的绝对路径。三项一起配置，AGPM_PORT 指定监听端口，AGPM_ORIGIN 保持用户访问的 HTTPS 地址。证书须覆盖监听 IP 和外部访问域名或地址。自签证书可直接使用，使用 CA 签发的证书时需在证书链中包含可信根。更新证书后重启升级器。直接监听会禁用代理头，健康检查校验证书与监听 IP。省略三项时继续使用回环 HTTP。
+
 ## 日常操作
 
 用户在市场首页点击「客户端」即可直接下载。独立客户端走本站的 `/api/client/download/{target}`，npm 包走 `/api/client/download`。两者都由当前服务端安装包提供，用户无需访问 GitHub。反向代理需放行这些路径，避免跨版本缓存。只有服务器检查和下载升级包时才需要访问 GitHub。

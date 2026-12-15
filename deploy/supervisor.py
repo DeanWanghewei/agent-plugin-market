@@ -3,6 +3,7 @@ import argparse
 import base64
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -87,9 +89,24 @@ class Supervisor:
         self.request = self.root / "request.json"
         self.guard = self.root / "maintenance"
         self.port = int(os.getenv("AGPM_PORT", "8000"))
+        self.configure_listener()
         self.state = json.loads(self.path.read_bytes()) if self.path.exists() else {"history": []}
         self.child = None
         self.stopping = False
+
+    def configure_listener(self):
+        self.host = "127.0.0.1"
+        self.tls_args = []
+        self.health_tls = True
+        if any(name in os.environ for name in ("AGPM_UPDATE_TLS_IP", "AGPM_UPDATE_TLS_CERT", "AGPM_UPDATE_TLS_KEY")):
+            ip = ipaddress.IPv4Address(os.environ["AGPM_UPDATE_TLS_IP"])
+            if ip.is_unspecified or ip.is_multicast:
+                raise ValueError("A specific local IPv4 address is required")
+            self.host = str(ip)
+            cert = str(Path(os.environ["AGPM_UPDATE_TLS_CERT"]).resolve(strict=True))
+            key = str(Path(os.environ["AGPM_UPDATE_TLS_KEY"]).resolve(strict=True))
+            self.health_tls = ssl.create_default_context(cafile=cert)
+            self.tls_args = ["--ssl-certfile", cert, "--ssl-keyfile", key, "--no-proxy-headers"]
 
     def fetch(self, endpoint, limit, binary=False):
         headers = {"Accept": "application/octet-stream" if binary else "application/vnd.github+json"}
@@ -163,8 +180,8 @@ class Supervisor:
         env.update(AGPM_DATA=str(self.data), AGPM_UPDATE_DIR=str(self.root),
                    AGPM_RUNNING_COMMIT=release["commit"])
         self.child = subprocess.Popen([str(self.root / release["slot"] / "bin/python"), "-I", "-m", "uvicorn",
-                                      "agpm.server:app", "--host", "127.0.0.1", "--port", str(self.port),
-                                      "--no-access-log"], env=env, cwd=self.root)
+                                      "agpm.server:app", "--host", self.host, "--port", str(self.port),
+                                      "--no-access-log", *self.tls_args], env=env, cwd=self.root)
 
     def stop(self):
         if self.child and self.child.poll() is None:
@@ -177,12 +194,13 @@ class Supervisor:
         self.child = None
 
     def healthy(self, release):
-        with httpx.Client(timeout=2, trust_env=False) as client:
+        scheme = "https" if self.tls_args else "http"
+        with httpx.Client(timeout=2, trust_env=False, verify=self.health_tls) as client:
             for _ in range(60):
                 if self.child.poll() is not None:
                     return False
                 try:
-                    reply = client.get(f"http://127.0.0.1:{self.port}/api/health")
+                    reply = client.get(f"{scheme}://{self.host}:{self.port}/api/health")
                     if reply.status_code == 200 and reply.json() == {
                             "version": release["version"], "commit": release["commit"], "ready": True}:
                         return True
