@@ -1,6 +1,6 @@
 {
   "name": "agent-plugin-market",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "description": "Agent Hub CLI for installing and publishing skills and MCP plugins",
   "license": "UNLICENSED",
   "repository": {
@@ -17,6 +17,7 @@
     "pyproject.toml",
     "agpm/__init__.py",
     "agpm/cli.py",
+    "agpm/cli_help.py",
     "agpm/network.py",
     "agpm/package.py"
   ]

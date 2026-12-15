@@ -49,11 +49,12 @@
 <p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。登录后点击「客户端」选择 npm 并下载同版本安装包，按上文核对页面 SHA-256 后，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
 <pre>client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.2.11.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.11.tgz"
+cp ./agent-plugin-market-0.2.12.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.12.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
 agpm doctor</pre>
+<p>0.2.12 起用 <code>agpm help</code> 查看流程，<code>agpm help install</code> 或 <code>agpm help market add</code> 查看示例。Agent 可用 <code>agpm help --json</code> 读取命令树。旧版使用 <code>agpm --help</code> 和 <code>agpm install --help</code>。</p>
 <p>保留客户端目录和包。新终端需重新执行上面的 export PATH，也可以将该行加入 ~/.zshrc 或 ~/.bashrc。接着按<a href="#markets">多市场管理</a>注册并登录。使用安装提示语时，Agent 可以在用户目录准备客户端，无需你提前全局安装。需 agpm 0.2.5 或更高版本。请在自己的终端完成注册和浏览器授权，再让 Agent 继续。</p></section>
 <section id="markets"><h2>多市场管理</h2>
 <p>每个市场有独立的服务地址，一个市场可包含多个团队。登录页面后点击「客户端」复制本市场的注册命令。也可手动指定两个不同的服务地址。注册时核对管理员提供的公钥，或用 <code>--key</code> 直接传入已知公钥。</p>

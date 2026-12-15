@@ -75,8 +75,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.2.11.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.11.tgz"
+cp ./agent-plugin-market-0.2.12.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.2.12.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
@@ -87,6 +87,12 @@ agpm login
 保留安装目录和包。新终端需重新执行上面的 `export PATH`，也可将该行加入 `~/.zshrc` 或 `~/.bashrc`。首次运行可通过 `PIP_INDEX_URL` 指定可信镜像。离线环境请预备当前系统和 Python 版本所需的全部依赖包，设置 `PIP_NO_INDEX=1` 和 `PIP_FIND_LINKS` 指向依赖目录。
 
 Wheel 内置同版本客户端。源码部署优先使用 `agpm/web/` 或 `dist/` 内的同版本包，缺失时按 package.json 的文件清单自动打包，重启后刷新。可用 `AGPM_CLIENT_TARBALL` 指定同版本文件。服务端可通过 `AGPM_PIP_INDEX_URL` 向用户公开无凭据的 HTTPS 镜像地址，请勿在路径中包含令牌。部署后的在线文档位于 `/guide.html`。
+
+## 查询客户端用法
+
+从 0.2.12 起，运行 `agpm help` 查看流程，运行 `agpm help install` 或 `agpm help market add` 查看参数、示例和排错建议。旧版使用 `agpm --help`、`agpm install --help` 和 `agpm market add --help`。请先替换示例值，启动 MCP 前需单独获得用户同意。
+
+Agent 可用 `agpm help --json` 读取完整命令树，或用 `agpm help install --json` 只读一个命令。标准输出为单个 JSON 对象。`schema_version` 为 1，`version` 为客户端版本，`commands` 按子命令名称索引，`arguments` 列出位置参数和选项。未知主题退出码为 2。查询帮助无需登录，npm 首次启动仍会初始化 Python 依赖。
 
 ## 多市场与在线文档
 

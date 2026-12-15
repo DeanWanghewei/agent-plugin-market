@@ -104,6 +104,7 @@ def check(page):
             copied = page.evaluate("window.copied")
             assert kind.upper() + ".md" in copied
             if kind == "agent":
+                assert "agpm install --help" in copied and "agpm help --json" in copied
                 assert "agpm export one/sdk@2.0.0" in copied and "agpm whoami" in copied
             if kind == "team":
                 assert "--agent AGENT --yes" in copied

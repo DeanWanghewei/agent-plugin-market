@@ -942,6 +942,7 @@ function setupPrompt(team) {
   return `${check}按需申请网络和用户目录写入权限。${prepare}
 任何一步失败请停止并报告。参见 ${location.origin}/guide.html#install 。保留客户端目录供后续维护。每个新终端都要先执行下面的 PATH 命令，发给我的命令也要附带它。未经同意不要修改启动文件。
 ${path}
+不确定命令或参数时，先查 agpm --help 和对应子命令的帮助（如 agpm install --help），不要猜测。0.2.12 起可用 agpm help --json 查看完整命令树。客户端缺少所需参数时停止并报告版本。
 agpm whoami --market ${location.origin}
 若提示市场未注册或未登录，把所需命令发给我，等我在本机交互终端核对公钥、授权设备并回复完成。已注册或已通过环境变量配置市场则跳过注册。不要在非交互子进程中运行登录命令，也不要代我信任公钥。
 ${path}

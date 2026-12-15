@@ -30,6 +30,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from . import __version__
+from .cli_help import build_parser, show_help
 from .package import DOCUMENTS, document_text, executables, skill_header
 from .network import tailnet_origin
 from .package import archive, MAX_ARCHIVE, SLUG, VERSION, digest, inspect_bundle, valid_agent
@@ -1234,61 +1235,10 @@ def push(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="agpm")
-    selector = argparse.ArgumentParser(add_help=False)
-    selector.add_argument("--market", default=argparse.SUPPRESS, help="使用已注册的市场别名或地址")
-    parser.add_argument("--market", help="使用已注册的市场别名或地址")
-    parser.add_argument("--version", action="version", version="agpm " + __version__)
-    commands = parser.add_subparsers(dest="action", required=True)
-    markets = commands.add_parser("market").add_subparsers(dest="operation", required=True)
-    markets.add_parser("list")
-    for operation in ("use", "remove"):
-        markets.add_parser(operation).add_argument("name")
-    add = markets.add_parser("add")
-    add.add_argument("name")
-    add.add_argument("url")
-    add.add_argument("--tenant")
-    add.add_argument("--key", help="可信 Ed25519 公钥")
-    add.add_argument("--tailnet", action="store_true", help="允许该 Tailscale 内网地址使用 HTTP")
-    signin = commands.add_parser("login", parents=[selector])
-    signin.add_argument("--publish", action="store_true", help="创建资源、发布本人资源或提交共同维护的版本")
-    signin.add_argument("--no-browser", action="store_true", help="使用设备码手动授权")
-    upload = commands.add_parser("push", parents=[selector], help="创建资源、发布新版本或提交给所有者确认")
-    upload.add_argument("plugin", metavar="[tenant/]name[@version]")
-    upload.add_argument("--tenant", help="来源团队标识")
-    upload.add_argument("--access", choices=("platform", "team", "restricted"),
-                        help="首次发布范围。已有资源继承范围，平台公开更新需传 platform 确认")
-    upload.add_argument("--base-version", help="本次修改基于的已发布版本，共同维护时必填，无可用版本时填 none")
-    upload.add_argument("--manifest", required=True, metavar="plugin.json")
-    upload.add_argument("--bundle", required=True, metavar="plugin.zip")
-    for command in ("logout", "doctor", "whoami"):
-        commands.add_parser(command, parents=[selector])
-    commands.add_parser("list", parents=[selector]).add_argument("--all", action="store_true")
-    launcher = commands.add_parser("run")
-    launcher.add_argument("binding")
-    export = commands.add_parser("export", parents=[selector], help="校验并输出文档正文")
-    export.add_argument("plugin")
-    export.add_argument("--tenant")
-    search = commands.add_parser("search", parents=[selector])
-    search.add_argument("query", nargs="?", default="")
-    search.add_argument("--tenant")
-    for command in ("install", "update", "verify", "uninstall", "configure", "rollback", "adapt", "inspect"):
-        sub = commands.add_parser(command, parents=[selector])
-        sub.add_argument("plugin")
-        sub.add_argument("--tenant", help="来源团队标识")
-        sub.add_argument("--agent", help="目标 Agent 标识，如 codex、antigravity、dsh，安装时可用逗号分隔")
-        if command == "install":
-            sub.add_argument("--skills-dir", help="Skill 父目录，相对于用户主目录或项目根目录，默认 .agents/skills（ZCode 为 .zcode/skills）")
-        sub.add_argument("--scope", choices=("user", "project"), default="user" if command == "install" else None)
-        sub.add_argument("--yes", action="store_true")
-        if command in ("install", "update", "configure"):
-            sub.add_argument("--set", dest="settings", action="append", metavar="KEY=VALUE",
-                             help="指定非敏感输入项，可重复")
-        if command == "adapt":
-            sub.add_argument("--reset", action="store_true", help="丢弃已登记适配，恢复安装原件")
-        if command in ("install", "update"):
-            sub.add_argument("--dry-run", action="store_true")
+    parser = build_parser()
     args = parser.parse_args()
+    if args.action == "help":
+        show_help(parser, args)
     try:
         if args.action == "market":
             market_command(args)

@@ -83,6 +83,7 @@ def check_install(page):
     args = base + " --scope project --agent AGENT"
     prompt = page.evaluate("window.copied")
     assert prompt == page.locator("#installPrompt").text_content()
+    assert "agpm install --help" in prompt and "agpm help --json" in prompt
     assert f"agpm install {args} --dry-run" in prompt and f"agpm verify {args}" in prompt
     assert "--scope user" not in prompt and "项目根目录" in prompt
     assert page.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth")
