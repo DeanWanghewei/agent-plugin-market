@@ -380,6 +380,10 @@ async function show(next, adminView) {
   }
   const initial = Array.from(user.username.trim())[0]?.toUpperCase() || "?";
   const roles = [user.superAdmin && "平台管理员", roleNames[role]].filter(Boolean);
+  const shortcuts = {
+    ...(role ? {plugins:"本团队发布", shared:"共享给本团队"} : {}),
+    "me/claimed-resources":"我领取的资源", "me/shared-resources":"团队授权给我的资源"
+  };
   $("tools").innerHTML = `<details id="account" class="menu">
     <summary aria-label="用户菜单 · ${escape(user.username)}" title="${escape(user.username)}">
       <span class="avatar">${escape(initial)}</span></summary>
@@ -390,13 +394,17 @@ async function show(next, adminView) {
           `<option value="${escape(item.id)}" ${tenant() === item.id ? "selected" : ""}>${escape(item.label)}</option>`).join("")}</select></label>`
           : selectedTenant ? `<p>${escape(selectedTenant.label)}</p>` : ""}
       </div>
+      ${Object.entries(shortcuts).map(([key,label]) => `<button data-library="${key}">${label}</button>`).join("")}
       <button id="device">授权 CLI</button><button id="sessions">已授权设备</button><button id="logout">退出登录</button>
     </div></details>`;
   if ($("tenant")) $("tenant").onchange = task(async (event) => {
     selectedTenant = user.tenants.find((item) => item.id === event.target.value);
     sessionStorage.setItem("agpmTenant", tenant());
-    await show(page);
+    await show(page, page === "market" ? marketView : undefined);
   });
+  for (const button of $("account").querySelectorAll("[data-library]")) {
+    button.onclick = task(() => show("market", button.dataset.library));
+  }
   $("device").onclick = () => {
     $("account").open = false;
     device();
@@ -425,7 +433,7 @@ async function show(next, adminView) {
     await showLogin();
   });
   $("page").innerHTML = "<p>正在加载…</p>";
-  if (page === "market") return market();
+  if (page === "market") return market(shortcuts, adminView);
   if (page === "releases") return releases(revision);
   if (page === "metrics") return metrics(revision);
   if (page === "updates") return systemUpdates(revision);
@@ -616,20 +624,20 @@ function setupEditor(fields, previous) {
   return {refs, change};
 }
 
-function market() {
-  const views = {catalog:"全部公开资源", "me/resources":"我的资源",
-    ...(selectedTenant ? {plugins:"团队资源 · 本团队发布",shared:"共享给本团队"} : {}),
-    "me/claimed-resources":"分享给我的 · 链接领取","me/shared-resources":"分享给我的 · 通过团队"};
-  if (!views[marketView]) marketView = "catalog";
-  $("page").innerHTML = `<section class="hero">${loginArt()}<h1>发现团队资源</h1>
+function market(shortcuts = {}, library = "") {
+  const views = {catalog:"公开资源", "me/resources":"我管理的资源"};
+  const shortcut = shortcuts[library];
+  if (shortcut) marketView = library;
+  else if (!views[marketView]) marketView = "catalog";
+  $("page").innerHTML = `<section class="hero">${loginArt()}<h1>${shortcut || "发现团队资源"}</h1>
     <p>平台公开资源对所有登录账号开放。资源授权包含全部在架版本和后续发布的版本。</p>
     <label class="search">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <circle cx="10.5" cy="10.5" r="7"/><path d="M16 16l5 5" stroke-linecap="round"/></svg>
       <input type="search" id="query" placeholder="搜索资源名称或用途" aria-label="搜索资源">
     </label>
-    </section><div class="row audience"><label>资源范围 <select id="view">${Object.entries(views).map(([key,label]) =>
-      `<option value="${key}" ${marketView === key ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+    </section><div class="row audience">${shortcut ? '<button id="backMarket">← 返回资源市场</button>' : `<label>资源范围 <select id="view">${Object.entries(views).map(([key,label]) =>
+      `<option value="${key}" ${marketView === key ? "selected" : ""}>${label}</option>`).join("")}</select></label>`}
       <input id="sourceFilter" placeholder="来源团队标识" aria-label="来源团队标识" ${marketView==="catalog"?"":"hidden"}></div>
     <div class="filters"><div id="filter" role="tablist" aria-label="资源类型">
       <button role="tab" aria-selected="true" data-kind="" aria-controls="cards">全部</button>
@@ -642,7 +650,8 @@ function market() {
       ? '<button id="publish" class="primary">发布资源</button>' : ""}</div></div><div class="grid" id="cards" role="tabpanel" aria-live="polite"></div>`;
   $("sort").querySelector('[value="popular"]').hidden = marketView!=="plugins";
   if (marketView!=="plugins") $("sort").value="recent";
-  $("view").onchange = task(() => { marketView = $("view").value; return market(); });
+  if (shortcut) $("backMarket").onclick = task(() => show("market"));
+  else $("view").onchange = task(() => { marketView = $("view").value; return market(); });
   $("sourceFilter").oninput = $("query").oninput = task(catalog);
   const tabs = Array.from($("filter").children);
   tabs.forEach((tab, index) => {
@@ -692,17 +701,22 @@ async function catalog() {
       : '<div class="panel blank"><h2>此范围暂无资源</h2><p>从一个角色或提示词开始，也可以导入 Git 仓库或 ZIP。</p><a href="/guide.html#start">查看首次发布示例 →</a></div>';
     return;
   }
-  $("cards").innerHTML = items.map(({manifest, installs30d, comments}, index) => `<article><div class="cardhead">
+  $("cards").innerHTML = items.map(({manifest, installs30d, comments, scope, owned}, index) => `<article><div class="cardhead">
     <span class="tag ${manifest.type === "mcp" ? "ok" : escape(manifest.type)}">${kinds[manifest.type]}</span>
     <h3>${escape(manifest.title)}</h3></div><p>${escape(manifest.description)}</p>
-    <div class="resource-facts">${versionBadge(manifest.version)} ${scopeBadge(items[index].scope || "team")}
+    <div class="resource-facts">${versionBadge(manifest.version)} <span>权限范围 ${scopeBadge(scope)}</span>
       ${marketView.startsWith("me/") || marketView==="shared" ? escape(pathsLabel(items[index].paths)) : ""}</div>
     <div class="btm"><span>${escape(items[index].tenant)}
       ${comments == null ? "" : ` · ${installs30d} 人安装 · ${comments} 条评论`}
       ${items[index].status && items[index].status!=="published" ? " · 进入版本管理" : ""}</span>
-    <button class="link" data-detail="${index}">查看详情 →</button></div></article>`).join("");
-  $("cards").querySelectorAll("article").forEach((card, index) => card.onclick = task(async () => {
+    <button class="link" data-detail="${index}">查看详情 →</button></div>
+    ${owned && canMaintain(items[index]) ? `<div class="row card-access">
+      ${supportsCollaboration(manifest) ? '<button data-permission="collaborators">添加协作者</button>' : ""}
+      <button class="link" data-permission="link">分享与权限</button></div>` : ""}</article>`).join("");
+  $("cards").querySelectorAll("article").forEach((card, index) => card.onclick = task(async event => {
     const item = items[index], meta = item.manifest;
+    const action = event.target.closest("[data-permission]");
+    if (action) return permissions(item.tenant,meta,"",action.dataset.permission);
     if (item.status && item.status!=="published") {
       selectedTenant = user.tenants.find(t => t.id === item.tenant);
       return show("releases");
@@ -711,6 +725,7 @@ async function catalog() {
   }));
 }
 
+const supportsCollaboration = meta => ["skill","mcp"].includes(meta.type);
 const canOwn = () => ["publisher", "admin"].includes(selectedTenant?.role);
 const canMaintain = item => {
   const role = user.tenants.find(t => t.id === (item.tenant || tenant()))?.role;
@@ -831,7 +846,7 @@ function detail(item) {
     };
     menu.querySelector(".popup").onclick = () => { menu.open = false; };
   }
-  if ($("accessPanel")) $("accessPanel").onclick = task(() => permissions(item.tenant,meta.name));
+  if ($("accessPanel")) $("accessPanel").onclick = task(() => permissions(item.tenant,meta));
   if ($("versions")) $("versions").onchange = task(() => openRelease(item.tenant,meta.name,$("versions").value,item.versions));
   if ($("newVersion")) $("newVersion").onclick = task(async () => {
     if (tenant() !== item.tenant) {
@@ -1430,10 +1445,10 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       await show("releases");
       notify(result.status === "published" ? manifest.title + " v" + manifest.version + " 已发布 · " + scopes[result.scope] : "已提交给资源所有者");
       if (result.status==="published" && page==="releases") {
-        $("page").insertAdjacentHTML("afterbegin", `<div class="row audience"><button id="returnMine">返回我的资源</button>
+        $("page").insertAdjacentHTML("afterbegin", `<div class="row audience"><button id="returnMine">返回我管理的资源</button>
           ${result.scope==="platform"?"":'<button id="sharePublished">分享此资源</button>'}</div>`);
         $("returnMine").onclick = task(()=>{marketView="me/resources"; return show("market");});
-        if ($("sharePublished")) $("sharePublished").onclick = task(()=>permissions(currentTenant,manifest.name));
+        if ($("sharePublished")) $("sharePublished").onclick = task(()=>permissions(currentTenant,manifest));
       }
     } finally {
       button.disabled = false;
@@ -1474,7 +1489,7 @@ async function releases(revision) {
       }).join("")}</tbody></table>` : "<p>暂无版本</p>"}</section>`;
   for (const button of $("page").querySelectorAll("[data-access]")) {
     const meta = items[button.dataset.access].descriptor.manifest;
-    button.onclick = task(()=>permissions(tenant(),meta.name));
+    button.onclick = task(()=>permissions(tenant(),meta));
   }
   if ($("publish")) $("publish").onclick = task(() => publish());
   for (const button of $("page").querySelectorAll("[data-update]")) {
@@ -1486,23 +1501,29 @@ async function releases(revision) {
   }
 }
 
-async function manageMaintainers(name) {
-  const path = tenantAPI("/plugins/" + safe(name) + "/maintainers");
+async function manageMaintainers(name, source = tenant()) {
+  const path = `/t/${safe(source)}/plugins/${safe(name)}/maintainers`;
   const section = $("maintainers");
   const render = (names) => {
     if (!section.isConnected) return;
-    section.innerHTML = `<h3>共同维护者</h3>
-      <p>可查看历史归档、提交升级，由你确认发布。每次只允许一个待确认升级，CLI 需指定原版本。</p>
+    section.innerHTML = `<h3>协作者（共同维护者）</h3>
+      <p>协作者可查看此资源的历史归档、提交升级，由你确认发布。请选择来源团队「${escape(source)}」的成员，审阅者除外。</p>
       ${names.map((username, i) => `<div class="line row spread"><span>${escape(username)}</span>
         <button type="button" data-remove-maintainer="${i}">移除</button></div>`).join("")}
       <form class="row"><label class="field">团队成员账号
-        <input name="username" required maxlength="100" placeholder="不含只读审阅者"></label>
-        <button>添加维护者</button></form>`;
+        <input name="username" required maxlength="100" placeholder="输入团队成员的登录账号"></label>
+        <button>添加协作者</button></form>`;
     const change = async (username, action) => {
-      const result = await post(path, {username, action}, "PUT");
-      if (section.isConnected) {
-        $("dialogError").textContent = "";
-        render(result);
+      if (section.inert) return;
+      section.inert = true;
+      try {
+        const result = await post(path, {username, action}, "PUT");
+        if (section.isConnected) {
+          $("dialogError").textContent = "";
+          render(result);
+        }
+      } finally {
+        section.inert = false;
       }
     };
     section.querySelector("form").onsubmit = task(event => change(event.currentTarget.elements.username.value.trim(), "add"));
@@ -1545,7 +1566,7 @@ function review(item) {
     <ul>${data.files.map((name) => "<li>" + escape(name) + "</li>").join("")}</ul></details>
     ${Object.keys(actions).length ? `<form id="review"><label class="field">操作原因<input name="note" required maxlength="500"></label>
       <div class="row">${Object.entries(actions).map(([key,label]) => `<button name="decision" value="${key}">${label}</button>`).join("")}</div></form>` : ""}`);
-  if ($("reviewAccess")) $("reviewAccess").onclick = task(() => permissions(tenant(),meta.name));
+  if ($("reviewAccess")) $("reviewAccess").onclick = task(() => permissions(tenant(),meta));
   if (owner && !isDocument(meta)) {
     $("drawer").insertAdjacentHTML("beforeend", '<section class="section" id="maintainers"></section>');
     task(() => manageMaintainers(meta.name))();
@@ -1705,7 +1726,8 @@ function governanceSummary(item) {
       .map(v => "v"+v.version+" 引用 "+v.references.join("、"))].join("\n");
 }
 
-async function permissions(source,name,message="",tab="link",snapshot=null) {
+async function permissions(source,meta,message="",tab="link",snapshot=null) {
+  const {name} = meta;
   const path = `/t/${safe(source)}/plugins/${safe(name)}`;
   const wasOpen = $("sheet").open;
   const entry = $("drawer").firstElementChild;
@@ -1751,21 +1773,23 @@ async function permissions(source,name,message="",tab="link",snapshot=null) {
       <button id="clearTargets">清空</button></div>
       <div id="selection"></div><button class="primary" id="invite" disabled>发送邀请</button></section>`:`<p>${reasons}</p>`}</div>`;
   const tabs = {link:"链接分享",team:"团队授权",scope:"基础权限"};
+  if (supportsCollaboration(meta)) tabs.collaborators = "添加协作者";
   dialog("分享与权限", `<div id="sharingPanel">
     <div class="row spread"><strong>${escape(source)}/${escape(name)}</strong>${scopeBadge(scope)}</div>
-    <p>${descriptions[scope]}${scope==="restricted" && maintainers.length ? "（共同维护者："+escape(maintainers.join("、"))+"）":""}</p>
+    <p>${descriptions[scope]}${tab!=="collaborators" && scope==="restricted" && maintainers.length ? "（共同维护者："+escape(maintainers.join("、"))+"）":""}</p>
     <div class="share-tabs">${Object.entries(tabs).map(([key,label])=>
       `<button data-share-tab="${key}" aria-pressed="${key===tab}">${label}</button>`).join("")}</div>
     ${message?`<p role="status">${escape(message)}</p>`:""}
-    ${tab==="scope" ? scopeForm : `<p class="share-coverage">授权整个资源，包含全部在架版本和后续发布的版本。</p>
+    ${tab==="collaborators" ? '<section id="maintainers">正在加载…</section>' : tab==="scope" ? scopeForm : `<p class="share-coverage">授权整个资源，包含全部在架版本和后续发布的版本。</p>
       <p>额外分享　${shareSummary(shares)}</p>
       ${tab==="link"?linkForm:teamForm}
       <p class="share-note">接收人可下载完整归档和脚本。引用资源需单独授权${references.length?"（"+escape(references.join("、"))+"）":""}。MCP 服务仍需自身认证。</p>`}
     </div>`);
   const selector = $("sharingPanel");
   for (const button of selector.querySelectorAll("[data-share-tab]")) {
-    if (button.dataset.shareTab!==tab) button.onclick=task(()=>permissions(source,name,"",button.dataset.shareTab,state));
+    if (button.dataset.shareTab!==tab) button.onclick=task(()=>permissions(source,meta,"",button.dataset.shareTab,tab==="collaborators" ? null : state));
   }
+  if (tab==="collaborators") return manageMaintainers(name,source);
   if ($("ordinary")) attachCopy($("ordinary"), resourceURL(name+"@"+published[0].version,source));
   if ($("newScope")) {
     $("newScope").onchange=$("stopAll").onchange=()=>{
@@ -1774,7 +1798,7 @@ async function permissions(source,name,message="",tab="link",snapshot=null) {
     $("newScope").onchange();
   }
   const refresh = (msg, origin=selector) => origin.isConnected && $("sheet").open &&
-    route===routeVersion && permissions(source,name,msg,tab);
+    route===routeVersion && permissions(source,meta,msg,tab);
   async function change(url,data,method) {
     const controls = [...selector.querySelectorAll("button:enabled, select:enabled, input:enabled")];
     const sheet = $("sheet");

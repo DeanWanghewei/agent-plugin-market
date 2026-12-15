@@ -913,7 +913,7 @@ article .resource-facts + .btm {margin-top:0}
 #sharingPanel > .row strong {font-size:18px}
 #sharingPanel p {color:var(--mut);margin:6px 0 14px}
 #sharingPanel [role=status] {color:var(--g);font-weight:600}
-.share-tabs {display:flex;gap:24px;border-bottom:1px solid var(--b);margin-bottom:20px}
+.share-tabs {display:flex;flex-wrap:wrap;gap:0 16px;border-bottom:1px solid var(--b);margin-bottom:20px}
 .share-tabs button {border:none;border-radius:0;background:transparent;color:var(--mut);padding:12px 4px;border-bottom:3px solid transparent}
 .share-tabs button[aria-pressed=true] {border-color:var(--g);color:var(--g)}
 .share-coverage {background:color-mix(in srgb,var(--g) 6%,transparent);border-radius:10px;padding:14px;display:flex;align-items:center;justify-content:space-between}
@@ -943,3 +943,8 @@ article .resource-facts + .btm {margin-top:0}
   margin: 8px 0;
   accent-color: var(--g);
 }
+.card-access {margin-top:14px;flex-wrap:wrap;gap:14px}
+.card-access button:first-child:not(.link) {padding:6px 12px;font-size:13px}
+#account .popup {max-height:75vh;overflow-y:auto}
+#maintainers form {flex-wrap:wrap;align-items:flex-end}
+#maintainers .field {flex:1 1 200px;min-width:0}

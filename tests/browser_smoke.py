@@ -28,7 +28,7 @@ def fixture(route):
         return route.fulfill(json=dict(name="Laptop", publish=False))
     if path == "api/client":
         return route.fulfill(json={"version": "0.2.5", "available": True, "npm": {"descriptor": {"sha256": "d"*64, "version": "0.2.5"}}})
-    if path in ("api/catalog","api/t/one/plugins") or "/releases/demo/" in path:
+    if path in ("api/catalog","api/t/one/plugins","api/t/two/plugins") or "/releases/demo/" in path:
         kind = parse_qs(urlsplit(route.request.url).query).get("kind", [""])[0]
         if "/releases/demo/" in path:
             kind = "skill" if path.endswith("/1.2.3") else "mcp"
@@ -49,7 +49,13 @@ def fixture(route):
 
 
 def check_install(page):
-    page.select_option("#view","plugins")
+    page.click("#account summary")
+    page.click('[data-library="plugins"]')
+    page.click("#account summary")
+    page.select_option("#tenant", "two")
+    expect(page.locator("#backMarket")).to_be_visible(timeout=1500)
+    page.click("#account summary")
+    page.select_option("#tenant", "one")
     page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text } }")
     page.click('[data-kind="skill"]')
     page.click("[data-detail]")

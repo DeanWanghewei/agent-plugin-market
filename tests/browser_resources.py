@@ -45,7 +45,8 @@ def check(page):
     page.route("**/*", market)
     page.goto("https://hub.test/")
     expect(page.locator("#filter button")).to_have_count(9)
-    page.select_option("#view","plugins")
+    page.click("#account summary")
+    page.click('[data-library="plugins"]')
     page.click('[data-kind="prompt"]')
     page.click("[data-detail]")
     expect(page.locator("#target")).to_have_count(0)
@@ -140,6 +141,10 @@ def check_maintainers(page):
 
     def respond(route):
         path = urlsplit(route.request.url).path
+        if path == "/api/me/resources":
+            return route.fulfill(json=[dict(manifest=meta, tenant="two", scope="restricted", owned=True),
+                                       dict(manifest=prompt, tenant="one", scope="team", owned=True),
+                                       dict(manifest=meta, tenant="one", scope="platform", maintainer=True)])
         if path.endswith("/demo/access"):
             return route.fulfill(json=dict(scope="team", revision=1, hidden=False, sharing=True, maintainers=[],
                 sharingState=dict(links=[], grants=[]),
@@ -147,7 +152,7 @@ def check_maintainers(page):
                           for v, status in [("1.0.0","published"), ("0.9.0","withdrawn")]]))
         if path == "/api/me":
             return route.fulfill(json=dict(username=members["username"],
-                                           tenants=[dict(id="one", label="团队", role=members["role"])]))
+                                           tenants=[dict(id="one", label="团队", role=members["role"]), dict(id="two", label="来源", role="publisher")]))
         if path.endswith("/maintainers"):
             if route.request.method == "PUT":
                 change = route.request.post_data_json
@@ -175,6 +180,21 @@ def check_maintainers(page):
     page.route("**/*", respond)
     page.goto("https://hub.test/")
     expect(page.locator("#cards .blank")).to_be_visible()
+    expect(page.locator("#view option")).to_have_text(["公开资源", "我管理的资源"])
+    page.select_option("#view", "me/resources")
+    expect(page.locator("#cards .scope-badge")).to_have_text(["受限", "本团队", "平台公开"])
+    expect(page.locator('[data-permission="collaborators"]')).to_have_count(1)
+    expect(page.locator('[data-permission="link"]')).to_have_count(2)
+    page.click('[data-permission="collaborators"]')
+    expect(page.locator("#shareVersion")).to_have_count(0)
+    page.fill("#maintainers input", "peer")
+    with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/two/plugins/demo/maintainers")):
+        page.click("#maintainers form button")
+    expect(page.locator("#maintainers .line")).to_contain_text("peer")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.click("[data-remove-maintainer]")
+    expect(page.locator("#maintainers .line")).to_have_count(0)
+    page.click("#close")
     page.click('[data-route="releases"]')
     expect(page.locator(".release-list .version-badge")).to_have_text("v1.0.0")
     expect(page.locator(".release-list .scope-badge")).to_have_text("本团队")
@@ -197,6 +217,8 @@ def check_maintainers(page):
     page.click("#done")
     page.click('[data-share-tab="team"]')
     expect(page.locator("#findTargets")).to_be_visible()
+    page.click('[data-share-tab="collaborators"]')
+    expect(page.locator("#maintainers input")).to_be_visible()
     page.click('[data-share-tab="scope"]')
     expect(page.locator("#newScope")).to_have_value("team")
     page.click('[data-share-tab="link"]')
