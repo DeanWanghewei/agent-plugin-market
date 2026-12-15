@@ -1,13 +1,16 @@
 import base64
 from contextlib import closing
+import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -35,6 +38,32 @@ class Updates(unittest.TestCase):
         self.new = dict(self.old, build=2, commit="b"*40, sha256="b"*64, notes="new")
         w.state.update(current=self.old, latest=self.new, available=True)
         save(w.path, w.state)
+
+    def test_runner_reinstall_preserves_active_on_pip_failure(self):
+        root = self.worker.data / "install"
+        root.mkdir()
+        script = (Path(__file__).resolve().parents[1] / "deploy/install.sh").read_text()
+        # Run only the runner setup, with a fake venv and pip, never system commands as root.
+        runner = script.split("cd /opt/agent-hub\n", 1)[1].split("\n)\n", 1)[0]
+        python = root / "python"
+        python.write_text("""#!/bin/sh
+if [ "$1" = -m ]; then
+  mkdir -p "$4/bin"
+  printf '#!/bin/sh\\nexit "${FAIL:-0}"\\n' > "$4/bin/python"
+  chmod +x "$4/bin/python"
+else
+  exec python3 "$@"
+fi
+""")
+        python.chmod(0o755)
+        active = root / "runner-current"
+        mask = next(line for line in script.splitlines() if line.startswith("umask "))
+        for fail, expected in [(0, "runner-a"), (1, "runner-a"), (0, "runner-b"), (0, "runner-a")]:
+            result = subprocess.run(["sh", "-ec", "umask 077\n" + mask + "\n" + runner],
+                                    cwd=root, env=dict(os.environ, python=str(python), FAIL=str(fail)))
+            self.assertEqual(result.returncode, fail)
+            self.assertEqual(active.readlink(), Path(expected))
+            self.assertTrue((active / "bin/python").stat().st_mode & 0o004)
 
     def test_signature_scope_and_same_version(self):
         w = self.worker
@@ -85,6 +114,10 @@ class Updates(unittest.TestCase):
             w.guard.unlink()
             with patch.dict(os.environ, AGPM_UPDATE_DIR=""):
                 self.assertFalse(updates.status(__version__)["enabled"])
+                with patch.object(server, "native_clients", {}), patch.object(server, "client_package", return_value=b"tgz"):
+                    self.assertTrue(client.get("/api/health").json()["ready"])
+                    with patch.dict(os.environ, AGPM_REQUIRE_NATIVE_CLIENTS="1"):
+                        self.assertFalse(client.get("/api/health").json()["ready"])
 
     def db(self, sql):
         with closing(sqlite3.connect(self.worker.db)) as db, db:
@@ -95,6 +128,18 @@ class Updates(unittest.TestCase):
         state["latest"] = dict(self.new, build=3, commit="c"*40)
         self.assertFalse(updates.enqueue(state, "install", updates.identity(self.new), "admin"))
         self.assertFalse(self.worker.request.exists())
+
+    def test_cannot_rollback_access_schema_to_team_only_server(self):
+        w = self.worker
+        old = dict(self.old, version="0.2.10")
+        w.state["previous"] = old
+        save(w.path,w.state)
+        self.db("CREATE TABLE plugin_access (scope TEXT)")
+        self.assertIsNone(updates.status(__version__)["previous"])
+        with patch("deploy.supervisor.subprocess.Popen") as launch:
+            with self.assertRaises(RuntimeError):
+                w.start(old)
+            launch.assert_not_called()
 
     def test_disk_failure_keeps_original(self):
         w = self.worker
@@ -147,3 +192,66 @@ class Updates(unittest.TestCase):
         w.recover()
         self.assertEqual(self.db("SELECT * FROM items"), [(42,)])
         self.assertFalse(w.guard.exists())
+
+    def test_restore_over_corrupt_trial(self):
+        w = self.worker
+        self.db("CREATE TABLE items (id)")
+        self.db("INSERT INTO items VALUES (42)")
+        w.state["backup"] = w.backup()
+        w.guard.touch()
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            Path(str(w.db) + suffix).write_bytes(b"bad header" * 1000)
+        w.recover()
+        self.assertEqual(self.db("SELECT * FROM items"), [(42,)])
+        self.assertFalse(w.guard.exists())
+
+    def test_missing_latest_and_pruning(self):
+        w = self.worker
+        self.db("CREATE TABLE items (id)")
+        del w.state["latest"]
+        w.state.update(previous=self.new)
+        with patch.object(w, "start"), patch.object(w, "healthy", return_value=True):
+            w.handle(dict(action="rollback", release=self.new))
+            self.assertFalse(w.state["available"])
+        for _ in range(4):
+            w.backup()
+        w.cleanup()
+        self.assertEqual(len(list(w.root.glob("backup-*.sqlite3"))), 3)
+
+    def test_restore_space_checked(self):
+        w = self.worker
+        self.db("CREATE TABLE items (id)")
+        with patch("shutil.disk_usage", side_effect=[type("Disk", (), {"free": 2**40}),
+                                                    type("Disk", (), {"free": 0})]):
+            with self.assertRaises(OSError):
+                w.check_space()
+
+    def test_changed_release_can_be_confirmed_again(self):
+        w = self.worker
+        newer_release = dict(self.new, build=3)
+        self.assertTrue(updates.enqueue(updates.status(__version__), "install", updates.identity(self.new), "admin"))
+        w.child = Mock()
+        w.child.poll.return_value = None
+        with patch("signal.signal"), patch.object(w, "start"), patch.object(w, "stop") as stop, \
+                patch.object(w, "latest", return_value=(newer_release, "asset")), \
+                patch("time.sleep", side_effect=lambda _: w.shutdown(None, None)):
+            w.run()
+            stop.assert_called_once()
+        status = updates.status(__version__)
+        self.assertFalse(status["error"])
+        self.assertTrue(updates.enqueue(status, "install", updates.identity(newer_release), "admin"))
+
+    def test_dependency_network_and_safe_logs(self):
+        w = self.worker
+        info = dict(self.new, sha256=hashlib.sha256(b"wheel").hexdigest())
+        mirror = "https://example.test/simple"
+        failed = subprocess.CompletedProcess(["pip"], 1, stderr=b"ProxyError: secret")
+        with patch.dict(os.environ, PIP_INDEX_URL=mirror, AGPM_UPDATE_TOKEN_FILE="secret"), \
+                patch.object(w, "fetch", return_value=b"wheel"), patch("sys.stderr", new_callable=io.StringIO) as log, \
+                patch("subprocess.run", side_effect=[subprocess.CompletedProcess([], 0), failed]) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                w.prepare(info, "asset")
+            self.assertIn("ProxyError", log.getvalue())
+            self.assertNotIn("secret", log.getvalue())
+            self.assertEqual(run.call_args.kwargs["env"]["PIP_INDEX_URL"], mirror)
+            self.assertNotIn("AGPM_UPDATE_TOKEN_FILE", run.call_args.kwargs["env"])

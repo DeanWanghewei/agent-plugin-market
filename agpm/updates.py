@@ -20,8 +20,11 @@ def status(version):
     current = state["current"]
     if current["version"] != version or current["commit"] != commit:
         return data
+    previous = state.get("previous")
+    if previous and tuple(map(int, previous["version"].split("."))) < (0, 2, 11):
+        previous = None  # Earlier releases ignore resource scopes and disabled accounts.
     return dict(data, enabled=True, busy=bool(state.get("busy")) or (root / "request.json").exists(),
-                repo=state.get("repo"), latest=state.get("latest"), previous=state.get("previous"),
+                repo=state.get("repo"), latest=state.get("latest"), previous=previous,
                 checked=state.get("checked"), history=state["history"], error=state.get("error"),
                 available=state.get("available", False))
 

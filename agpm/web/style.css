@@ -857,3 +857,12 @@ body:has(#sheet[open]){overflow:hidden}
 .client-actions{gap:10px;flex-wrap:wrap}
 .client-hash{overflow-wrap:anywhere;font-size:13px;color:var(--mut)}
 #clientConnect,#clientPath{white-space:pre-wrap}
+
+.audience { margin: 16px 0; flex-wrap: wrap; gap: 12px; }
+.audience input, .audience select { width: auto; max-width: 100%; }
+#page .split { margin-block: 18px; }
+#candidates label, #drawer label.line, #teamSettings label.line { display: block; cursor: pointer; }
+#selection { margin-block: 12px; }
+#selection button { margin: 3px; }
+#secret { width: 100%; min-height: 5em; }
+#page .panel .source { overflow-wrap: anywhere; }

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -48,14 +49,16 @@ class Maintainers(unittest.TestCase):
 
     def submit(self, client, version, base=None, **extra):
         data = dict(manifest=json.dumps(dict(self.meta, version=version)), **extra)
+        if client is self.owner:
+            data.setdefault("publish_now", "true")
         if base is not None:
             data["base_version"] = base
         files = {} if "preview_token" in data else {"bundle": ("demo.zip", self.bundle)}
         return client.post(self.root + "/releases", data=data, files=files)
 
-    def review(self, version, decision="publish"):
+    def review(self, version, decision="publish", client=None):
         row = next(r for r in self.admin.get(self.root + "/reviews").json() if r["version"] == version)
-        return self.admin.post(self.root + "/releases/demo/" + version + "/review",
+        return (client or self.owner).post(self.root + "/releases/demo/" + version + "/review",
                                json=dict(decision=decision, sha256=row["descriptor"]["sha256"], note="checked"))
 
     def create(self, kind="skill"):
@@ -70,7 +73,6 @@ class Maintainers(unittest.TestCase):
                 archive.writestr("bin/demo", b"test")
         self.bundle = blob.getvalue()
         self.submit(self.owner, "1.0.0").raise_for_status()
-        self.review("1.0.0").raise_for_status()
         self.assertEqual(self.grant().json(), ["dev"])
 
     def test_owner_controls_and_tenant_boundary(self):
@@ -83,11 +85,11 @@ class Maintainers(unittest.TestCase):
         self.assertEqual(self.grant("other").status_code, 422)
         self.assertEqual(self.dev.post(self.root + "/preview", data={"source": "private"}).status_code, 403)
         self.assertEqual(self.submit(self.peer, "1.0.1", "1.0.0").status_code, 403)
-        self.assertEqual(self.submit(self.dev, "1.0.1", "1.0.0", publish_now="true").status_code, 404)
+        self.assertEqual(self.submit(self.dev, "1.0.1", "1.0.0", publish_now="true").status_code, 403)
         self.assertEqual(self.dev.post(self.root + "/releases", data={"manifest": '{"name":"new"}'}).status_code, 403)
         self.admin.post("/api/admin/tenants", json=dict(id="second", label="Team 2", admin="admin")).raise_for_status()
         self.admin.put("/api/t/second/members", json=dict(username="dev", role="member")).raise_for_status()
-        data = dict(manifest=json.dumps(self.meta), base_version="none")
+        data = dict(manifest=json.dumps(self.meta), base_version="none", publish_now="true")
         self.admin.post("/api/t/second/releases", data=data, files={"bundle": ("demo.zip", self.bundle)}).raise_for_status()
         self.assertEqual(self.dev.post("/api/t/second/releases", data=data,
                                       files={"bundle": ("demo.zip", self.bundle)}).status_code, 403)
@@ -101,7 +103,9 @@ class Maintainers(unittest.TestCase):
         self.member("dev", "member")
         self.assertEqual(self.submit(self.dev, "1.0.1", "1.0.0").status_code, 403)
         self.assertEqual(self.grant("peer").json(), ["peer"])
-        self.admin.put(self.root + "/plugins/demo/owner", json={"username": "peer"}).raise_for_status()
+        path = self.root + "/plugins/demo/owner"
+        self.assertEqual(self.admin.put(path, json={"username": "peer"}).status_code, 403)
+        self.owner.put(path, json={"username": "peer"}).raise_for_status()
         self.assertEqual(self.peer.get(self.path).json(), [])
         self.assertEqual(self.grant().status_code, 403)
         self.assertEqual(self.submit(self.owner, "1.0.1", "1.0.0").status_code, 403)
@@ -110,13 +114,15 @@ class Maintainers(unittest.TestCase):
         # JSON decoding uses the last occurrence. The signed descriptor is canonical.
         manifest = ('{"type":"skill","type":"role","name":"demo","version":"1.0.0",'
                     '"schemaVersion":1,"title":"Demo","description":"Sample"}')
-        self.owner.post(self.root + "/releases", data=dict(manifest=manifest, document="demo")).raise_for_status()
-        self.review("1.0.0").raise_for_status()
+        self.owner.post(self.root + "/releases", data=dict(manifest=manifest, document="demo", publish_now="true")).raise_for_status()
         self.assertEqual(self.grant().status_code, 403)
 
     def test_owner_demoted_to_read_only(self):
         self.create()
-        self.member("owner", "reviewer")
+        self.assertEqual(self.admin.put(self.root + "/members", json=dict(username="owner", role="reviewer")).status_code, 409)
+        # Simulate an orphaned owner from a pre-migration database.
+        with self.server.database(write=True) as db:
+            db.execute("UPDATE members SET role='reviewer' WHERE user='owner'")
         self.assertEqual(self.grant("peer").status_code, 403)
         self.assertEqual(self.submit(self.owner, "1.0.1", "1.0.0").status_code, 403)
         preview = self.owner.post(self.root + "/preview", files={"bundle": ("demo.zip", self.bundle)})
@@ -124,11 +130,84 @@ class Maintainers(unittest.TestCase):
         self.member("owner", "publisher")
         self.assertEqual(self.owner.get(self.path).json(), ["dev"])
 
+    def test_admin_recovers_ownership_after_removal(self):
+        self.create()
+        self.submit(self.dev, "1.1.0", "1.0.0").raise_for_status()
+        self.assertEqual(self.admin.put(self.root + "/members", json=dict(username="owner", role="remove")).status_code, 409)
+        # Simulate an orphaned owner from a pre-migration database.
+        with self.server.database(write=True) as db:
+            db.execute("DELETE FROM members WHERE user='owner'")
+        path = self.root + "/plugins/demo/owner"
+        body = dict(username="peer", note="offboarding")
+        self.assertEqual(self.peer.put(path, json=body).status_code, 403)
+        self.assertEqual(self.admin.put(path, json=dict(username="peer")).status_code, 403)
+        self.admin.put(path, json=body).raise_for_status()
+        self.review("1.1.0", client=self.peer).raise_for_status()
+        with self.server.database() as db:
+            self.assertIn("offboarding", db.execute("SELECT target FROM audit WHERE action='transfer_owner'").fetchone()[0])
+
+    def test_member_cannot_exercise_owner_powers(self):
+        self.create("mcp")
+        self.assertEqual(self.admin.put(self.root + "/members", json=dict(username="owner", role="member")).status_code, 409)
+        # Simulate an orphaned owner from a pre-migration database.
+        with self.server.database(write=True) as db:
+            db.execute("UPDATE members SET role='member' WHERE user='owner'")
+        self.assertEqual(self.submit(self.owner, "1.1.0", "1.0.0", publish_now="true").status_code, 403)
+        self.assertEqual(self.grant("peer").status_code, 403)
+        self.submit(self.dev, "1.1.0", "1.0.0").raise_for_status()
+        self.assertEqual(self.review("1.1.0").status_code, 403)
+        self.review("1.1.0", "reject", self.admin).raise_for_status()
+
+    def test_single_pending_even_for_legacy_push(self):
+        self.create()
+        self.grant(action="remove").raise_for_status()
+        cli = self.device(self.owner, direct=False)
+        def push(version):
+            return cli.post(self.root + "/push", data=dict(manifest=json.dumps(dict(self.meta, version=version))),
+                            files={"bundle": ("demo.zip", self.bundle)})
+        self.assertEqual(push("1.1.0").json()["status"], "pending")
+        self.assertEqual(push("1.2.0").status_code, 409)
+        self.review("1.1.0", "reject", self.admin).raise_for_status()
+        push("1.2.0").raise_for_status()
+
+    def test_extension_fields_do_not_block_review(self):
+        self.create()
+        self.meta["references"]="manual"
+        self.submit(self.dev,"1.0.1","1.0.0").raise_for_status()
+        self.review("1.0.1","reject",self.admin).raise_for_status()
+
+    def test_revoke_hidden_before_restoring(self):
+        self.create()
+        self.submit(self.owner, "1.1.0", "1.0.0").raise_for_status()
+        path = self.root + "/plugins/demo/visibility"
+        self.admin.put(path, json=dict(hidden=True, note="pause")).raise_for_status()
+        self.review("1.1.0", "revoke", self.admin).raise_for_status()
+        revision = self.admin.get(self.root+"/reviews").json()[0]["revision"]
+        self.assertEqual(self.admin.put(path, json=dict(hidden=False, note="done")).status_code,409)
+        self.admin.put(path, json=dict(hidden=False, note="done", revision=revision)).raise_for_status()
+        self.assertEqual(self.peer.get(self.root + "/plugins/demo/latest").json()["version"], "1.0.0")
+        self.assertEqual(self.peer.get(self.root + "/releases/demo/1.1.0").status_code, 404)
+
+    def test_latest_base_after_maintainer_removed(self):
+        self.create()
+        self.submit(self.dev, "1.1.0", "1.0.0").raise_for_status()
+        self.review("1.1.0").raise_for_status()
+        self.grant(action="remove").raise_for_status()
+        self.submit(self.owner, "1.2.0").raise_for_status()
+        rows = self.dev.get(self.root + "/reviews").json()
+        self.assertEqual(rows, [])
+        self.assertEqual(self.owner.get(self.root + "/releases/demo/1.0.0").json()["current_version"], "1.2.0")
+        preview = self.owner.post(self.root + "/preview", files={"bundle": ("demo.zip", self.bundle)}).json()
+        self.assertEqual(preview["choices"][0]["current_version"], "1.2.0")
+
     def test_legacy_pending_before_first_grant(self):
         self.create()
         self.grant(action="remove").raise_for_status()
         for version in ("1.1.0", "1.2.0"):
             self.submit(self.owner, version).raise_for_status()
+        with self.server.database(write=True) as db:
+            for version in ("1.1.0", "1.2.0"):
+                db.execute("UPDATE releases SET status='pending',signature='' WHERE version=?", (version,))
         self.assertEqual(self.grant().status_code, 409)
         self.assertEqual(self.owner.get(self.path).json(), [])
         self.review("1.1.0").raise_for_status()
@@ -157,7 +236,7 @@ class Maintainers(unittest.TestCase):
         self.assertEqual(archive(artifact), archive(self.bundle))
         self.assertEqual(digest(artifact), row["descriptor"]["sha256"])
         self.assertEqual(self.peer.get(path + "/artifact").status_code, 404)
-        self.assertEqual(self.peer.post(path + "/review", json=dict(decision="publish", note="ok")).status_code, 404)
+        self.assertEqual(self.peer.post(path + "/review", json=dict(decision="publish", note="ok")).status_code, 403)
         self.grant("peer", "remove").raise_for_status()
         self.assertEqual(self.peer.get(path + "/review-artifact").status_code, 404)
         self.review("1.0.0", "withdraw").raise_for_status()
@@ -176,7 +255,8 @@ class Maintainers(unittest.TestCase):
         self.assertEqual(sorted(r.status_code for r in results), [200, 409])
         winner = next(r.json()["version"] for r in results if r.is_success)
         self.assertEqual(len(self.dev.get(self.root + "/reviews").json()), 2)
-        self.review(winner).raise_for_status()
+        if next(r.json()["status"] for r in results if r.is_success) == "pending":
+            self.review(winner).raise_for_status()
         self.assertEqual(self.submit(self.dev, "2.0.0", "1.0.0").status_code, 409)
         self.assertEqual(self.dev.get(self.root + "/plugins/demo/latest").json()["version"], winner)
         self.submit(self.dev, "2.0.0", winner).raise_for_status()
@@ -194,7 +274,12 @@ class Maintainers(unittest.TestCase):
         args.manifest.write_text(json.dumps(dict(self.meta, version="1.0.1")))
         args.bundle.write_bytes(self.bundle)
 
-        def request(path, payload, content_type):
+        def request(path, payload=None, content_type=None):
+            if payload is None:
+                response = terminal.get("/api" + path)
+                if not response.is_success:
+                    raise cli.ClientError(str(response.status_code))
+                return response.json()
             result = terminal.post("/api" + path, content=payload, headers={"Content-Type": content_type})
             if not result.is_success:
                 raise cli.ClientError(str(result.status_code))
@@ -220,3 +305,83 @@ class Maintainers(unittest.TestCase):
             with self.assertRaisesRegex(cli.ClientError, "403"):
                 cli.push(args)
         self.submit(self.owner, "1.0.2").raise_for_status()
+
+    def device(self, browser, direct=True, loopback=False):
+        client = TestClient(self.server.app, base_url=self.server.ORIGIN)
+        self.addCleanup(client.close)
+        grant = client.post("/api/device/start", json=dict(name="Test CLI", publish=True)).json()
+        consent = dict(code=grant["user_code"], action="approve", direct=direct, loopback=loopback)
+        mismatch = dict(consent, account="wrong-account")
+        self.assertEqual(browser.post("/api/device/approve", json=mismatch).status_code, 409)
+        reply = browser.post("/api/device/approve", json=consent).json()
+        exchange = dict(device_code=grant["device_code"])
+        if loopback:
+            self.assertEqual(client.post("/api/device/token", json=exchange).json()["status"], "pending")
+            bad = dict(exchange, proof="invalid")
+            self.assertEqual(client.post("/api/device/token", json=bad).status_code, 403)
+            exchange["proof"] = reply["proof"]
+        token = client.post("/api/device/token", json=exchange).json()["token"]
+        self.assertEqual(client.post("/api/device/token", json=exchange).json()["status"], "expired")
+        client.headers["Authorization"] = "Bearer " + token
+        return client
+
+    def test_sliding_sessions_and_expiration(self):
+        cli = self.device(self.owner, loopback=True)
+        ttl = 30 * 86400
+        start = time.time()
+        with self.server.database(write=True) as db:
+            for row in db.execute("SELECT expires FROM sessions WHERE user='owner'"):
+                self.assertAlmostEqual(row["expires"], start + ttl, delta=10)
+            db.execute("UPDATE sessions SET expires=? WHERE user='owner'", (start + 600,))
+        response = self.owner.get("/api/me")
+        self.assertIn(f"Max-Age={ttl}", response.headers["set-cookie"])
+        self.assertNotIn("set-cookie", cli.get("/api/me").headers)
+        session = self.owner.get("/api/sessions").json()[0]
+        self.assertAlmostEqual(session["expires"], start + ttl, delta=10)
+        self.owner.delete("/api/sessions/" + session["id"]).raise_for_status()
+        self.assertEqual(cli.get("/api/me").status_code, 401)
+        with self.server.database(write=True) as db:
+            db.execute("UPDATE sessions SET expires=? WHERE user='owner'", (start - 1,))
+        self.assertEqual(self.owner.get("/api/me").status_code, 401)
+
+    def test_cli_creates_and_signs_first_release(self):
+        sample = self.owner.get("/api/examples/issue-summary.zip").content
+        files = {"bundle": ("demo.zip", sample)}
+        meta = self.server.candidates(archive(sample))[0]["manifest"]
+        def push(client):
+            return client.post(self.root + "/push", data=dict(manifest=json.dumps(meta)), files=files)
+        self.assertEqual(push(self.device(self.owner, direct=False)).status_code, 403)
+        self.assertEqual(push(self.device(self.dev)).status_code, 403)
+        terminal = self.device(self.owner, loopback=True)
+        self.assertEqual(push(terminal).json()["status"], "published")
+        self.assertTrue(self.owner.get(self.root + "/plugins").json()[0]["owned"])
+        meta["version"] = "1.0.1"
+        self.assertEqual(push(self.device(self.admin)).status_code, 403)
+        self.assertEqual(push(terminal).json()["status"], "published")
+        result = self.dev.get(self.root + "/releases/issue-summary/1.0.1").json()
+        self.assertTrue(result["signature"])
+
+    def test_hide_blocks_all_distribution_and_new_publishes(self):
+        self.create()
+        self.submit(self.owner, "1.1.0", "1.0.0").raise_for_status()
+        self.submit(self.owner, "1.2.0", "1.1.0").raise_for_status()
+        self.review("1.0.0", "withdraw", self.admin).raise_for_status()
+        self.submit(self.dev, "1.3.0", "1.2.0").raise_for_status()
+        self.assertEqual(self.review("1.3.0", client=self.admin).status_code, 403)
+        self.assertEqual(self.review("1.3.0", "reject", self.peer).status_code, 403)
+        path = self.root + "/plugins/demo/visibility"
+        hide = dict(hidden=True, note="pause")
+        self.assertEqual(self.owner.put(path, json=hide).status_code, 404)
+        self.admin.put(path, json=hide).raise_for_status()
+        self.assertEqual(self.peer.get(self.root + "/plugins").json(), [])
+        for suffix in ("/plugins/demo/latest", "/plugins/demo/comments", "/releases/demo/1.1.0",
+                       "/releases/demo/1.2.0/artifact", "/releases/demo/1.2.0/review-artifact"):
+            self.assertEqual(self.peer.get(self.root + suffix).status_code, 404)
+        self.assertEqual(self.review("1.3.0").status_code, 409)
+        self.assertEqual(self.submit(self.owner, "1.4.0", "none").status_code, 409)
+        revision = self.admin.get(self.root+"/reviews").json()[0]["revision"]
+        self.assertEqual(self.admin.put(path, json=dict(hidden=False, note="restore")).status_code,409)
+        self.admin.put(path, json=dict(hidden=False, note="restore", revision=revision)).raise_for_status()
+        self.assertEqual(self.peer.get(self.root + "/releases/demo/1.0.0").status_code, 404)
+        self.assertEqual(self.peer.get(self.root + "/plugins/demo/latest").json()["version"], "1.2.0")
+        self.review("1.3.0").raise_for_status()

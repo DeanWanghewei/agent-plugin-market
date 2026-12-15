@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>分享与权限 · Agent Hub 设计演示</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#162f32;--mut:#576f75;--green:#087565;--line:#d8e5e4;--mint:#e7f6f0;--warn:#875011;--red:#9e4138}
+body{margin:0;background:#f4f7f7;color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft Yahei",sans-serif}
+header{background:#fff;border-bottom:1px solid var(--line)}
+.wrap{width:min(1120px,93%);margin:auto}
+.row,.spread,.brand,button,.tag{display:flex;align-items:center;gap:10px}
+.spread{justify-content:space-between}
+.flow{flex-wrap:wrap}
+header .wrap{min-height:65px}
+.brand{font-size:19px;font-weight:710;letter-spacing:-.6px}
+.brand span{font-size:14px;font-weight:480;letter-spacing:0;color:var(--mut);border-left:1px solid var(--line);padding-left:15px;margin-left:6px}
+h1,h2,h3,p{margin:0}
+h1{font-size:27px;letter-spacing:-.5px}
+h2{font-size:18px}
+h3{font-size:15px}
+p,small,.muted{color:var(--mut)}
+p{font-size:13px}
+small{font-size:12px}
+strong{font-weight:630}
+button,select,input{font:inherit;color:inherit;accent-color:var(--green)}
+button,select,input[type=search]{border:1px solid #cedcdb;border-radius:8px;min-height:36px;padding:6px 12px;background:#fff}
+button,select,label{cursor:pointer}
+button{font-weight:520;justify-content:center;font-size:13px;white-space:nowrap}
+button.primary{background:var(--green);color:white;border-color:var(--green)}
+button:hover:not(:disabled),select:hover{border-color:var(--green);color:var(--green)}
+button.primary:hover:not(:disabled){background:#086153;color:white}
+button:disabled{opacity:.5;cursor:default}
+button.danger{color:var(--red)}
+button.quiet{background:transparent;border-color:transparent;color:var(--green);padding:5px 7px}
+button.mini{min-height:30px;font-size:12px;padding:4px 9px}
+:focus-visible{outline:3px solid #58b8a4;outline-offset:2px}
+.tag{display:inline-flex;flex:none;width:max-content;border-radius:6px;font-size:12px;padding:3px 8px;line-height:1.5;font-weight:540}
+.green{background:var(--mint);color:#006753}
+.amber{background:#fff2d9;color:var(--warn)}
+.gray{background:#eff3f5;color:#52646c}
+.indigo{background:#edf0fb;color:#4d5692}
+.top{padding:27px 0 21px}
+.top p{margin-top:5px}
+.controls{gap:6px}
+.grid{display:grid;grid-template-columns:minmax(0,1.42fr) minmax(0,1fr);gap:20px;align-items:start}
+.card{background:white;border-radius:15px;border:1px solid var(--line);box-shadow:0 4px 14px #103c3704;overflow:hidden}
+.block{padding:20px 23px}
+.block+.block{border-top:1px solid #e5edec}
+.resource{background:linear-gradient(105deg,#f4fbf8,#fff);padding:20px 23px}
+.logo{flex:none;width:42px;height:42px;border-radius:11px;display:grid;place-items:center;background:#dff4ed;color:var(--green)}
+code{font:12px/1.6 ui-monospace,Menlo,monospace;letter-spacing:.1px;color:var(--mut)}
+.options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:13px 0 9px}
+.option{display:flex;gap:5px;padding:12px 9px;border:1px solid var(--line);border-radius:10px}
+.option.on{background:#f1faf7;border-color:#159382;box-shadow:inset 0 0 0 .5px #159382}
+input[type=radio],input[type=checkbox]{flex:none;width:15px;height:15px;margin:3px 4px 0 1px}
+.option.on strong{color:#006c59}
+.option p{margin-top:3px;font-size:12px}
+.sectiontitle{display:flex;align-items:center;gap:8px}
+.space{margin-top:12px}
+.pad{margin-top:6px}
+.tip,.confirm{border-radius:9px;background:#fff7e7;color:#865115;padding:11px 13px;font-size:13px;margin-top:12px}
+.confirm .row{justify-content:flex-end;margin-top:9px}
+.confirm label{display:flex;gap:4px;margin-top:8px}
+.linkrow{background:#f6f9fa;border-radius:9px;padding:12px;margin-top:12px}
+.team{padding:10px 1px;border-bottom:1px solid #edf1f1;min-height:50px}
+.team label{flex:1}
+.team code{margin-left:5px}
+.team input{margin-top:0}
+.picked{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:11px 0 0}
+.picked button{background:#f0faf6;border-color:#cde7de;color:#165e51;white-space:normal}
+.picked code{font-size:11px}
+#query{width:100%;font-size:13px;margin-top:11px;background:#fafcfc}
+.summary{background:#eff9f5;color:#145f4f;font-size:13px;border-top:1px solid #dceee7;padding:14px 23px}
+.side{display:grid;gap:15px}
+.person{display:flex;align-items:center;gap:10px;padding:13px 0;border-bottom:1px solid #edf1f0}
+.person:last-child{border:0;padding-bottom:1px}
+.avatar{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;flex:none;font-size:13px;font-weight:560}
+.who{flex:1;min-width:0}
+.who small{margin-left:7px}
+.who p{font-size:12px;margin-top:2px}
+.person button{flex:none}
+.paneltitle{margin-bottom:5px}
+.explain{border-radius:11px;background:#e6f3ef;color:#1f5b52;font-size:13px;padding:14px 18px}
+.explain p{margin-top:5px;color:inherit}
+#message{margin:16px 0 24px;padding:0 4px;display:flex;gap:10px;font-size:13px;color:var(--mut)}
+#message b{flex:none;color:var(--green)}
+#message span{overflow-wrap:anywhere}
+[hidden]{display:none!important}
+@media(max-width:940px){.grid{grid-template-columns:1fr}.block,.resource{padding:17px 19px}.side{gap:13px}.wrap{max-width:710px}}
+@media(max-width:560px){.options{grid-template-columns:1fr}.top{padding:18px 0 14px}.brand span{display:none}.block,.resource{padding:16px}.summary{padding:13px 16px}.row,.spread{gap:7px}.team code{display:none}h1{font-size:23px}.person{flex-wrap:wrap;gap:7px}.person button{padding:4px 7px}.who{min-width:109px}.who small{margin-left:4px}button,select{padding:6px 10px}.tag{padding:3px 6px}#message{margin-bottom:15px}.person .avatar{width:30px;height:30px}}
+</style>
+</head>
+<body>
+<header><div class="wrap spread">
+<div class="brand"><svg width="31" height="31" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#087565"/><path d="M7 23 14.2 8h3.6L25 23m-14-5h10" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="16" cy="18" r="3.2" fill="#b0f3da" stroke="#087565" stroke-width="1.2"/></svg>Agent Hub<span>资源市场</span></div>
+<div class="row"><span class="tag gray">交互示例 · 模拟数据</span><span class="avatar green">林</span></div>
+</div></header>
+<main class="wrap">
+<div class="top spread flow">
+<div><h1>分享与权限</h1><p>以所有者林舟的身份设置权限，资源归属数据平台团队。</p></div>
+<div class="row controls"><label for="scenario" class="muted">演示场景</label><select id="scenario">
+<option value="new" selected>首次发布</option><option value="legacy">存量资源</option><option value="link">仅链接试用</option><option value="team">批量团队共享</option><option value="mixed">多重授权</option></select>
+<button data-do="reset">重置场景</button></div>
+</div>
+<div class="grid">
+<section class="card" aria-label="所有者设置" id="owner"></section>
+<aside class="side">
+<section class="card block" id="view" aria-live="polite"></section>
+<section class="card block" id="inbox"></section>
+<div class="explain" id="tip"></div>
+</aside>
+</div>
+<div id="message" role="status"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const teams={finance:'财务分析',retail:'零售运营',growth:'用户增长'};
+const people=[['cm','陈默','data','数据平台'],['zhou','小周','finance','财务分析'],['ye','叶琳','finance','财务分析'],['xu','许宁','retail','零售运营'],['lu','卢青','growth','用户增长'],['su','苏乔','','未加入团队']];
+const scopes={platform:'平台公开',team:'本团队',restricted:'受限'};
+const audience={platform:'全平台登录用户',team:'数据平台成员',restricted:'维护人员'};
+let left=false;
+const blank=()=>({link:false,days:7,claimed:[],grants:{},selected:[]});
+let scope,versions,version,editing,publish,confirmAction='',query='',fresh=false,linkNumber=0;
+const current=()=>versions[version];
+const tag=(text,color='gray')=>`<span class="tag ${color}">${text}</span>`;
+const button=(action,label,cls='',disabled=false)=>`<button data-do="${action}" class="${cls}" ${disabled?'disabled':''}>${label}</button>`;
+function preset(){
+  const s=$('scenario').value;
+  version='1.2.0';scope=s==='new'?'platform':s==='legacy'?'team':'restricted';publish=s!=='new';left=false;
+  editing=scope;fresh=false;versions={'1.2.0':blank()};query='';confirmAction='';
+  if(publish)versions['1.3.0']=blank();
+  const v=current();
+  if(s==='link'||s==='mixed')v.link=true;
+  if(s==='mixed'){v.claimed=['zhou'];v.grants={finance:'active',retail:'pending'}}
+  if(s==='team')v.selected=['finance','retail'];
+  render({new:'首次发布默认平台公开。对照右侧名单，选择合适的范围后再发布。',legacy:'升级不会扩大老资源的受众。已发布的历史版和后续新版都继承本团队范围。',link:'点击同事旁的“模拟领取”，再模拟到期。',team:'已选两个团队，发送后可分别模拟对方管理员的决定。',mixed:'小周有两条访问路径。关闭链接后，观察他还能否使用。'}[s]);
+}
+function access(person){
+  const [id,,team]=person,v=current(),paths=[],t=left&&id==='zhou'?'':team;
+  const base=publish?scope:editing;
+  if(base==='platform')paths.push('平台公开');
+  if(t==='data'&&base==='team')paths.push('本团队');
+  if(v.grants[t]==='active')paths.push('团队授权');
+  if(v.link&&v.claimed.includes(id))paths.push('链接领取');
+  return paths;
+}
+function render(note){
+  const v=current(),g=v.grants,active=Object.keys(g).filter(t=>g[t]==='active'),pending=Object.keys(g).filter(t=>g[t]==='pending');
+  const stages={active:'已接受',pending:'待接受',declined:'已拒绝'};
+  const changed=publish&&editing!==scope,isPublic=scope==='platform';
+  const chosen=editing==='platform',openTeam=editing==='team';
+  const stamp=publish?tag(scopes[scope],scope!=='restricted'?'green':'amber'):tag('尚未发布');
+  const options=`<div class="spread"><h3>谁可以使用这项资源？</h3><small>全部版本</small></div>
+    <div class="options">${[['platform','平台公开','所有登录用户可用'],['team','本团队','数据平台成员可用'],['restricted','受限','维护人员及获授权者可用']].map(([id,title,desc])=>`<label class="option ${editing===id?'on':''}"><input type="radio" name="scope" value="${id}" ${editing===id?'checked':''}><div><strong>${title}</strong><p>${desc}</p></div></label>`).join('')}</div>
+    <p>来源团队管理员和审阅者仍可在版本管理中查看归档。</p>${!publish&&chosen?`<div class="tip">平台公开包含尚未加入团队的账号。请确认完整 ZIP 和清单适合公司内部公开。</div>`:''}`;
+  const count=Object.values(versions).reduce((n,w)=>n+Number(w.link)+Object.values(w.grants).filter(s=>s!=='declined').length,0);
+  const changeBox=changed?`<div class="confirm">${chosen?'所有在架版本都会向平台全部登录用户开放，请检查历史包。':openTeam?'基础范围将变更为数据平台团队成员。':'普通成员不再有默认使用权。'}将影响 ${Object.keys(versions).join('、')}，已有 ${count} 项分享或邀请默认保留。
+    ${editing==='restricted'&&count?'<label><input id="revokeAll" type="checkbox">同时撤销所有版本的链接、团队授权和待接受邀请</label>':''}
+    <div class="row">${button('cancelScope','取消')}${button('save','确认修改','primary')}</div></div>`:'';
+  let html=`<div class="resource spread flow"><div class="row"><span class="logo"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/><path d="M6.5 9v6a3 3 0 0 0 3 3H14M10 6h4.5a3 3 0 0 1 3 3v6"/></svg></span><div><h2>数仓血缘查询</h2><code>data/lineage · Skill · ${version}</code></div></div>${stamp}</div>
+    <div class="block">${options}${changeBox}${!publish?`<div class="space">${button('publish',chosen?'发布到全平台':openTeam?'发布到本团队':'发布为受限资源','primary')}</div>`:''}</div>`;
+
+  if(publish){
+    const selected=v.selected.length;
+    html+=`<fieldset style="border:0;padding:0;margin:0;min-width:0" ${changed?'disabled':''}>
+    <div class="block" style="border-top:1px solid var(--line)">
+      <div class="spread flow"><div class="sectiontitle"><h3>${isPublic&&!v.link?'普通地址':'授权链接'}</h3>${isPublic&&!v.link?'':tag(v.link?'已开启':'已关闭',v.link?'green':'gray')}</div>
+      <div class="row"><label for="version" class="muted">分享版本</label><select id="version">${Object.keys(versions).map(n=>`<option ${version===n?'selected':''}>${n}</option>`).join('')}</select></div></div>
+      <div class="spread flow pad"><p>普通地址仅供已有权限的人打开，不授予权限。</p>${button('copyAddress','模拟复制普通地址','mini')}</div>
+      ${isPublic?`<p class="pad">平台所有已登录用户均可使用此版本。</p>`:
+      '<p class="pad">授权链接可转发，持有人登录领取后可使用此版本。</p>'}
+      <div class="linkrow spread flow" ${isPublic&&!v.link?'hidden':''}>${v.link?`<strong>${v.days} 天后到期 · ${v.claimed.length} 人已领取</strong><div class="row">${isPublic?'':button('rotate','重置链接','mini')}${button('close','关闭链接','mini danger')}</div>`:
+      `<select id="days" aria-label="链接有效期">${[1,7,30].map(n=>`<option value="${n}" ${v.days===n?'selected':''}>${n} 天有效</option>`).join('')}</select>${button('create','创建授权链接','primary')}`}</div>
+      ${fresh&&v.link&&!changed?`<div class="space explain" role="status">
+        <strong>授权链接已生成</strong><p>仅本次显示。关闭后需重置才能取得新链接。</p>
+        <div class="spread flow pad"><code style="overflow-wrap:anywhere">https://hub.example/#share=demo-${linkNumber}</code>
+        <div class="row">${button('copyDemo','模拟复制','mini primary')}${button('dismiss','完成','mini')}</div></div></div>`:''}
+      ${confirmAction&&confirmAction!=='all'?`<div class="confirm">旧链接和 ${v.claimed.length} 人的领取权限将立即失效，团队授权不受影响。<div class="row">${button('back','取消')}${button('confirm',confirmAction==='close'?'确认关闭':'确认重置','danger')}</div></div>`:''}
+    </div>
+    <div class="block" ${isPublic&&!active.length&&!pending.length?'hidden':''}><div class="spread"><div class="sectiontitle"><h3>分享给团队</h3>${tag('v'+version)}</div><small>${active.length} 个已接受 · ${pending.length} 个待接受</small></div>
+      <p class="pad">${isPublic?'可撤销原有邀请和团队授权。当前平台公开，成员仍可访问。':'可选择多个团队。各团队管理员接受后，成员即可使用。'}</p>
+      <input type="search" ${isPublic?'hidden':''} id="query" aria-label="搜索团队" placeholder="搜索团队名称或标识">
+      ${Object.entries(teams).filter(([id])=>!isPublic||['pending','active'].includes(g[id])).map(([t,name])=>{
+        const state=g[t],exists=state==='active'||state==='pending';
+        return `<div class="spread team" data-team="${t}"><label class="row"><input type="checkbox" name="team" value="${t}" ${exists?'disabled checked':v.selected.includes(t)?'checked':''}><span>${name} <code>${t}</code></span></label>
+        ${state?tag(stages[state],state==='active'?'green':state==='pending'?'amber':'gray'):''}
+        ${exists?button('revoke:'+t,state==='active'?'撤销授权':'取消邀请','mini danger'):''}</div>`;
+      }).join('')}
+      <p class="space" id="noMatch" hidden>没有匹配的团队</p>
+      <div id="picked" class="picked" aria-live="polite"></div>
+      <div class="space spread flow" ${isPublic?'hidden':''}><span class="muted" id="counter">已选 ${selected} 个团队</span>${button('invite','发送邀请','primary',!selected)}</div>
+    </div></fieldset>
+    <div class="summary"><div class="spread flow"><div><strong>当前可使用</strong>　${isPublic?audience.platform:[audience[scope],...active.map(t=>teams[t]+'成员'),v.link?'有效链接领取人':''].filter(Boolean).join('、')}</div>
+      ${count&&!changed?button('stopAll','停止全部分享','mini danger'):''}</div>
+      ${confirmAction==='all'?`<div class="confirm">将关闭全部版本的链接、团队授权和待接受邀请。基础范围仍为${scopes[scope]}。<div class="row">${button('back','取消')+button('stopConfirmed','确认停止','danger')}</div></div>`:''}</div>`;
+  }
+  $('owner').innerHTML=html;
+  if($('query')){$('query').value=query;filterTeams();refreshPicked()}
+  const allowed=people.filter(p=>access(p).length).length;
+  $('view').innerHTML=`<div class="spread paneltitle"><h2>${publish?'同事能用吗？':'发布后谁能用？'}</h2>${tag(allowed+' / '+people.length+' 人可用',allowed?'green':'gray')}</div>
+  <p>${publish?'按当前已保存的权限判断，版本 '+version+'。':'以下按当前所选范围预览，资源尚未发布。'}</p>
+  ${people.map(person=>{
+    const [id,name,org,desc]=person,paths=access(person),has=v.claimed.includes(id),t=left&&id==='zhou'?'':org,label=left&&id==='zhou'?'已退出财务':desc;
+    return `<div class="person"><div class="avatar ${t==='data'?'gray':t==='finance'?'green':t==='retail'?'indigo':'amber'}">${name.slice(-1)}</div>
+    <div class="who"><strong>${name}</strong><small>${label}</small><p>${paths.join(' + ')||(g[t]==='pending'?'等待团队接受':'暂无使用权限')}</p></div>
+    ${v.link&&!has&&!isPublic?button('claim:'+id,'模拟领取','quiet mini',changed):''}
+    ${tag(paths.length?'可用':'不可用',paths.length?'green':'gray')}</div>`;
+  }).join('')}`;
+  $('inbox').innerHTML=`<h3>模拟接收方操作</h3>${!publish?'<p class="pad">发布后可以切换范围。选“受限”后试试发链接，或同时邀请两个团队。</p>':pending.length?pending.map(t=>`<div class="team spread flow"><span>${teams[t]}管理员</span><div class="row">${button('decline:'+t,'拒绝','mini',changed)}${button('accept:'+t,'接受邀请','primary mini',changed)}</div></div>`).join(''):'<p class="pad">没有待处理邀请。发送邀请后可在这里逐个接受或拒绝。</p>'}
+  ${g.finance==='active'?`<div class="space spread flow"><span>小周 · 财务分析</span>${button('membership',left?'重新加入团队':'模拟退出团队','mini',changed)}</div>`:''}
+  ${v.link?`<div class="space spread flow"><span>个人试用到期</span>${button('expire','模拟链接到期','mini',changed)}</div>`:''}`;
+  const advice=!publish?['先确认受众，再发布','可以在这里选择平台公开、本团队或受限。存量资源升级后保留本团队范围。']:isPublic?['所有登录用户均可访问','只需复制普通地址。要限定给指定团队或链接持有人，先改为受限。']:scope==='team'?['本团队成员无需领链接','存量资源的原有范围未扩大。想只给指定对象使用，请先将范围改为受限。']:v.link&&active.length?['有两种方式可以获得权限','关闭链接只会收回链接领取的权限。若要收回某个团队的访问权，还需单独撤销该团队的授权。']:v.link?['持有授权链接的人可领取','转发普通地址或安装命令不会授予权限。仅向指定团队开放时，请关闭授权链接。']:['团队成员无需领取链接','受限范围下，只有已接受团队的当前成员和维护人员可以使用。'];
+  $('tip').innerHTML=`<strong>${advice[0]}</strong><p>${advice[1]}</p>`;
+  $('message').innerHTML='<b>演示记录</b><span></span>';
+  $('message').lastChild.textContent=note+' 本页不发送邀请或生成真实链接。';
+}
+function refreshPicked(){
+  const selected=current().selected,n=selected.length;
+  $('picked').hidden=!n;
+  $('picked').innerHTML=n?`<strong>v${version}</strong>`+selected.map(t=>
+    `<button class="mini" data-do="unpick:${t}" aria-label="移除${teams[t]}">${teams[t]} <code>${t}</code> ×</button>`).join('')+button('clear','清空','quiet mini'):'';
+  $('counter').textContent='已选 '+n+' 个团队';
+  const send=document.querySelector('[data-do="invite"]');
+  send.disabled=!n;
+  send.textContent=n?'向 '+n+' 个团队发送邀请':'发送邀请';
+}
+function filterTeams(){
+  let matches=0;
+  for(const row of document.querySelectorAll('[data-team]')){
+    const id=row.dataset.team;
+    row.hidden=!(id+' '+teams[id]).includes(query.toLowerCase().trim());
+    if(!row.hidden)matches++;
+  }
+  $('noMatch').hidden=matches>0||scope==='platform';
+}
+document.addEventListener('input',e=>{if(e.target.id==='query'){query=e.target.value;filterTeams()}});
+document.addEventListener('change',e=>{
+  const el=e.target,v=current();
+  if(el.id==='scenario')return preset();
+  if(el.id==='version'){fresh=false;version=el.value;query='';confirmAction='';v.selected=[];return render('仅显示 '+version+' 的分享记录。')}
+  if(el.name==='scope'){fresh=false;editing=el.value;confirmAction='';return render(publish&&editing!==scope?'确认后才会修改全部版本的范围。':'已选择使用范围。')}
+  if(el.id==='days')v.days=Number(el.value);
+  if(el.name==='team'){
+    v.selected=Array.from(document.querySelectorAll('input[name="team"]:checked:not(:disabled)'),x=>x.value);
+    refreshPicked();
+  }
+});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button[data-do]');
+  if(!b||b.matches(':disabled'))return;
+  const [action,t]=b.dataset.do.split(':'),v=current();
+  let note='';
+  switch(action){
+    case 'reset':return preset();
+    case 'publish':scope=editing;publish=true;note='已发布 1.2.0，可继续分享。';break;
+    case 'save':
+      if($('revokeAll')?.checked){for(const n in versions)versions[n]=blank()}
+      if(editing==='platform'){v.selected=[];query=''}
+      scope=editing;note='已更新全部版本的使用范围。';break;
+    case 'cancelScope':editing=scope;note='已取消，原权限保持不变。';break;
+    case 'membership':left=!left;note=left?'小周已离开财务分析，个人领取不受影响。':'小周已重新获得财务团队的有效授权。';break;
+    case 'stopAll':confirmAction='all';return render('请确认是否终止全部版本的授权与待接受邀请。');
+    case 'stopConfirmed':for(const n in versions)versions[n]=blank();fresh=false;note='已停止所有版本的额外分享，基础范围保持不变。';break;
+    case 'copyAddress':b.textContent='已模拟复制，权限不变';return;
+    case 'copyDemo':b.textContent='已模拟复制';return;
+    case 'dismiss':fresh=false;note='本次显示已关闭。已领取的权限不受影响。';break;
+    case 'create':v.link=true;fresh=true;linkNumber++;note='已创建一条模拟授权链接。可为任意同事模拟领取。';break;
+    case 'rotate':case 'close':confirmAction=action;return render('请确认是否使旧链接和领取记录失效。');
+    case 'back':note='已取消，原权限保持不变。';break;
+    case 'confirm':case 'expire':
+      v.link=action==='confirm'&&confirmAction==='rotate';v.claimed=[];fresh=v.link;if(fresh)linkNumber++;
+      note=v.link?'已重置，旧领取人需要通过新链接重新领取。':'链接已失效。团队授权继续生效。';break;
+    case 'claim':if(v.link&&!v.claimed.includes(t))v.claimed.push(t);note='已为该账号模拟领取 '+version+' 的使用权限。';break;
+    case 'unpick':v.selected=v.selected.filter(id=>id!==t);note='已取消选择'+teams[t]+'。';break;
+    case 'clear':v.selected=[];note='已清空待发送名单。';break;
+    case 'invite':note='已向 '+v.selected.length+' 个团队发送模拟邀请。';for(const id of v.selected)v.grants[id]='pending';v.selected=[];query='';break;
+    case 'accept':v.grants[t]='active';note=teams[t]+'已接受，当前成员获得该版本权限。';break;
+    case 'decline':v.grants[t]='declined';note=teams[t]+'已拒绝，可重新选择。';break;
+    case 'revoke':delete v.grants[t];note='已移除'+teams[t]+'的邀请或授权，其他权限不变。';break;
+    default:return;
+  }
+  confirmAction='';render(note);
+});
+preset();
+</script>
+</body>
+</html>

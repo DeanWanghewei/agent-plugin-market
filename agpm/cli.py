@@ -3,11 +3,14 @@ import argparse
 import base64
 from contextlib import contextmanager
 import getpass
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -79,7 +82,7 @@ def api(path, body=None, authenticated=True, binary=False, content_type="applica
             body = json.dumps(body).encode()
     request = Request(SERVER + "/api" + path, body, headers)
     try:
-        if use_tailnet():
+        if use_tailnet() or urlsplit(SERVER).hostname in ("127.0.0.1", "localhost", "::1"):
             from urllib.request import ProxyHandler
             opener = build_opener(ProxyHandler({}), NoRedirect())
         else:
@@ -193,7 +196,7 @@ def market_command(args):
         if args.operation == "add":
             SERVER = args.url.rstrip("/")
             if not SLUG.fullmatch(name) or args.tenant and not SLUG.fullmatch(args.tenant):
-                raise ClientError("市场别名和租户仅支持小写字母、数字与连字符")
+                raise ClientError("市场别名和团队仅支持小写字母、数字与连字符")
             if name in items or any(item["origin"] == SERVER for item in items.values()):
                 raise ClientError("别名或地址已注册，请查看 agpm market list")
             PROFILE = {"origin": SERVER, "tenant": args.tenant, "tailnet": args.tailnet}
@@ -232,29 +235,103 @@ def market_command(args):
         print("默认市场 · " + (config["default"] or "未设置"))
 
 
-def login(publish=False):
+class LoginCallback(BaseHTTPRequestHandler):
+    timeout = 1
+
+    def log_message(self, *args):
+        pass  # Callback paths contain a one-time proof.
+
+    def do_GET(self):
+        host = f"127.0.0.1:{self.server.server_port}"
+        prefix = f"/agpm/{self.server.state}/"
+        proof = self.path.removeprefix(prefix)
+        if (self.headers.get("Host") != host or not self.path.startswith(prefix)
+                or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", proof)):
+            self.send_error(404)
+            return
+        self.server.proof = proof
+        self.send_response(200)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write("已收到授权，请返回终端查看登录结果。可以关闭此页。".encode())
+
+
+@contextmanager
+def login_browser(code, enabled, loopback):
+    listener = None
+    if enabled and loopback:
+        try:
+            listener = HTTPServer(("127.0.0.1", 0), LoginCallback)
+        except OSError:
+            pass
+    try:
+        url = SERVER + "/#device"
+        if listener:
+            listener.state = secrets.token_hex(16)
+            listener.proof = None
+            url += f"={code}.{listener.server_port}.{listener.state}"
+        opened = False
+        if enabled:
+            try:
+                opened = webbrowser.open(url)
+            except (OSError, webbrowser.Error):
+                pass
+        print(f"设备码 {code}（5 分钟有效）。请核对账号、设备码和权限。", flush=True)
+        print(f"若未打开浏览器，请访问 {SERVER}/#device，输入设备码", flush=True)
+        yield listener if opened else None
+    finally:
+        if listener:
+            listener.server_close()
+
+
+def login(publish=False, no_browser=False):
     info = api("/device/start", {"name": socket.gethostname()[:100], "publish": publish}, authenticated=False)
-    url = SERVER + "/#device"
-    print(f"打开 {url}，登录后确认设备码 {info['user_code']}", flush=True)
-    if sys.stdin.isatty():
-        webbrowser.open(url)
     interval = info["interval"]
     deadline = time.monotonic() + 300
-    while time.monotonic() < deadline:
-        time.sleep(interval)
-        reply = api("/device/token", {"device_code": info["device_code"]}, authenticated=False)
-        if reply["status"] == "approved":
-            with lock():
-                save_json(session_path(SERVER), {"origin": SERVER, "token": reply["token"]})
-                forget_legacy(SERVER)
-            print("已登录市场")
-            return
-        if reply["status"] == "slow_down":
-            interval += 5
-        if reply["status"] == "denied":
-            raise ClientError("设备授权已被拒绝")
-        if reply["status"] == "expired":
-            break
+    auto = not no_browser and sys.stdin.isatty() and not os.getenv("SSH_CONNECTION")
+    if sys.platform.startswith("linux") and (not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
+                                             or os.getenv("REMOTE_CONTAINERS") or os.getenv("CODESPACES")):
+        auto = False
+    with login_browser(info["user_code"], auto, info.get("loopback")) as listener:
+        while time.monotonic() < deadline:
+            if listener:
+                poll = min(deadline, time.monotonic() + interval)
+                while not listener.proof and time.monotonic() < poll:
+                    listener.timeout = max(0, poll - time.monotonic())
+                    listener.handle_request()
+            else:
+                time.sleep(interval)
+            data = {"device_code": info["device_code"]}
+            if listener:
+                data["report_callback"] = True
+                if listener.proof:
+                    data["proof"], listener.proof = listener.proof, None
+            reply = api("/device/token", data, authenticated=False)
+            if reply["status"] == "callback_required" and listener:
+                # Allow a late redirect, but never exchange without its proof.
+                listener.timeout = 5
+                listener.handle_request()
+                if listener.proof:
+                    continue
+                print("未收到本机回调，改用新的手动设备码。")
+                return login(publish, no_browser=True)
+            if reply["status"] == "approved":
+                with lock():
+                    save_json(session_path(SERVER), {"origin": SERVER, "token": reply["token"]})
+                    forget_legacy(SERVER)
+                print("已登录市场")
+                return
+            if "proof" in data and reply["status"] in ("pending", "slow_down"):
+                # A premature callback must not bypass the server's polling interval.
+                time.sleep(interval)
+            if reply["status"] == "slow_down":
+                interval += 5
+            if reply["status"] == "denied":
+                raise ClientError("设备授权已被拒绝")
+            if reply["status"] == "expired":
+                break
     raise ClientError("设备码已过期")
 
 
@@ -297,7 +374,7 @@ def coordinates(value, tenant):
     name, at, version = rest.partition("@")
     if (owner != tenant or not SLUG.fullmatch(owner) or not SLUG.fullmatch(name)
             or at and not VERSION.fullmatch(version)):
-        raise ClientError("请使用当前租户的 owner/name[@version]")
+        raise ClientError("请使用当前团队的 owner/name[@version]")
     return name, version
 
 
@@ -343,12 +420,14 @@ def location(agent, kind, scope, name, skills_dir=None):
     if kind == "skill":
         if skills_dir is None:
             skills_dir = ".zcode/skills" if agent == "zcode" else ".agents/skills"
+        if "\\" in skills_dir:
+            raise ClientError("--skills-dir 请使用正斜杠 / 分隔目录")
         if os.name == "nt":
             validate_windows_path(skills_dir)
         directory = Path(skills_dir)
         if (directory.is_absolute() or not directory.parts or ".." in directory.parts
-                or skills_dir.startswith(("~", "-")) or "\\" in skills_dir or not skills_dir.isprintable()):
-            raise ClientError("--skills-dir 须为用户主目录或项目根目录下的相对路径，不能包含 ..")
+                or skills_dir.startswith(("~", "-")) or not skills_dir.isprintable()):
+            raise ClientError("--skills-dir 须为用户主目录或项目根目录下的相对路径，请使用正斜杠 /，不能包含 ..")
         return base / directory / name
     if skills_dir is not None:
         raise ClientError("--skills-dir 仅适用于 Skill")
@@ -357,7 +436,12 @@ def location(agent, kind, scope, name, skills_dir=None):
     if agent == "zcode":
         return base / (".zcode/config.json" if scope == "project" else ".zcode/cli/config.json")
     # Keep the launcher in agpm's own state. The host owns native registration.
-    return STATE / "launchers" / (scope + "-" + digest(str(base).encode())[:16]) / f"{agent}.json"
+    def launcher(root):
+        return STATE / "launchers" / (scope + "-" + digest(root.encode())[:16]) / f"{agent}.json"
+    legacy = launcher(str(base))
+    if os.name == "nt" and scope == "project" and not legacy.exists():
+        return launcher(os.path.normcase(str(base)))
+    return legacy
 
 
 def is_link(path):
@@ -652,6 +736,9 @@ def export_document(args):
     if kind not in DOCUMENTS:
         raise ClientError("仅支持导出文档资源")
     _, files = verified_bundle(args.tenant, descriptor)
+    refs = descriptor["manifest"].get("references")
+    if refs:
+        print("仅导出正文，请单独核对引用资源 · " + ", ".join(refs), file=sys.stderr)
     print(document_text(files, kind), end="")
 
 
@@ -829,7 +916,8 @@ def prepare_run(entry):
         raise ClientError("本地 MCP 文件已改变")
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TMPDIR") if key in os.environ}
     if os.name == "nt":
-        env.update({k: os.environ[k] for k in ("SYSTEMROOT", "TEMP", "TMP", "USERPROFILE") if k in os.environ})
+        env.update({k: os.environ[k] for k in ("SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                                              "PROGRAMDATA", "COMSPEC", "PATHEXT", "WINDIR") if k in os.environ})
     for name, value in entry["env"].items():
         if isinstance(value, dict):
             value = keyring_backend().get_password("agpm:" + entry["secret_scope"], value["secret"])
@@ -911,15 +999,26 @@ def verify_local(handle, entry, handshake):
                 # A one-file launcher has a bootloader parent and an MCP child.
                 if os.name == "nt":
                     taskkill = Path(os.environ["SYSTEMROOT"]) / "System32/taskkill.exe"
-                    subprocess.run([taskkill, "/F", "/T", "/PID", str(process.pid)],
+                    subprocess.run([taskkill, "/T", "/PID", str(process.pid)],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        subprocess.run([taskkill, "/F", "/T", "/PID", str(process.pid)],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 else:
                     import signal
                     try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                        try:
+                            process.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            pass
                         os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-                process.kill()
+                if process.poll() is None:
+                    process.kill()
 
 
 def existing(index, args):
@@ -1107,13 +1206,31 @@ def push(args):
     boundary = "agpm-" + uuid.uuid4().hex
     prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="base_version"\r\n\r\n{base}\r\n'
               if base else "")
+    context = api(f"/t/{tenant}/plugins/{name}/publication-context")
+    chosen = getattr(args, "access", None)
+    fields = {"intent": context["intent"]}
+    if context["intent"] == "create":
+        if not chosen and sys.stdin.isatty():
+            chosen = input("所有登录账号（含外部）均可使用平台公开资源。范围 platform/team/restricted [platform] ").strip() or "platform"
+        if chosen not in ("platform", "team", "restricted"):
+            raise ClientError("首次发布请指定 --access platform、team 或 restricted")
+        fields["scope"] = chosen
+    else:
+        if chosen and chosen != context["scope"]:
+            raise ClientError("新版继承 " + context["scope"] + "，修改范围请使用网页")
+        if context["scope"] == "platform" and not chosen:
+            raise ClientError("所有登录账号（含外部）均可使用，请加 --access platform 确认")
+        fields["revision"] = context["revision"]
+    for key, value in fields.items():
+        prefix += f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
     payload = (
         f'{prefix}--{boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n'.encode() + manifest
         + (f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="bundle"; filename="plugin.zip"\r\n'
            'Content-Type: application/zip\r\n\r\n').encode() + archive + f"\r\n--{boundary}--\r\n".encode()
     )
-    result = api(f"/t/{tenant}/push", payload, content_type=f"multipart/form-data; boundary={boundary}")
-    print(f"{tenant}/{result['name']}@{result['version']} · 已提交审核")
+    result = api(f"/t/{tenant}/v2/push", payload, content_type=f"multipart/form-data; boundary={boundary}")
+    status = "已发布" if result.get("status") == "published" else "已提交，等待确认"
+    print(f"{tenant}/{result['name']}@{result['version']} · {status} · {result['scope']}")
 
 
 def main():
@@ -1133,10 +1250,14 @@ def main():
     add.add_argument("--tenant")
     add.add_argument("--key", help="可信 Ed25519 公钥")
     add.add_argument("--tailnet", action="store_true", help="允许该 Tailscale 内网地址使用 HTTP")
-    commands.add_parser("login", parents=[selector]).add_argument("--publish", action="store_true", help="请求本人维护的插件的版本提交权限")
-    upload = commands.add_parser("push", parents=[selector], help="提交本人维护的插件的新版本以供审核")
+    signin = commands.add_parser("login", parents=[selector])
+    signin.add_argument("--publish", action="store_true", help="创建资源、发布本人资源或提交共同维护的版本")
+    signin.add_argument("--no-browser", action="store_true", help="使用设备码手动授权")
+    upload = commands.add_parser("push", parents=[selector], help="创建资源、发布新版本或提交给所有者确认")
     upload.add_argument("plugin", metavar="[tenant/]name[@version]")
-    upload.add_argument("--tenant")
+    upload.add_argument("--tenant", help="来源团队标识")
+    upload.add_argument("--access", choices=("platform", "team", "restricted"),
+                        help="首次发布范围。已有资源继承范围，平台公开更新需传 platform 确认")
     upload.add_argument("--base-version", help="本次修改基于的已发布版本，共同维护时必填，无可用版本时填 none")
     upload.add_argument("--manifest", required=True, metavar="plugin.json")
     upload.add_argument("--bundle", required=True, metavar="plugin.zip")
@@ -1154,7 +1275,7 @@ def main():
     for command in ("install", "update", "verify", "uninstall", "configure", "rollback", "adapt", "inspect"):
         sub = commands.add_parser(command, parents=[selector])
         sub.add_argument("plugin")
-        sub.add_argument("--tenant")
+        sub.add_argument("--tenant", help="来源团队标识")
         sub.add_argument("--agent", help="目标 Agent 标识，如 codex、antigravity、dsh，安装时可用逗号分隔")
         if command == "install":
             sub.add_argument("--skills-dir", help="Skill 父目录，相对于用户主目录或项目根目录，默认 .agents/skills（ZCode 为 .zcode/skills）")
@@ -1180,9 +1301,9 @@ def main():
             plugin = getattr(args, "plugin", "")
             args.tenant = plugin.split("/", 1)[0] if "/" in plugin else PROFILE.get("tenant")
             if not args.tenant:
-                raise ClientError("请指定 --tenant 或为该市场设置默认租户")
+                raise ClientError("请指定 --tenant 或为该市场设置默认团队")
         if args.action == "login":
-            login(args.publish)
+            login(args.publish, args.no_browser)
         elif args.action == "push":
             push(args)
         elif args.action == "logout":
@@ -1212,7 +1333,7 @@ def main():
         elif args.action == "search":
             from urllib.parse import quote
             if not SLUG.fullmatch(args.tenant):
-                raise ClientError("租户标识无效")
+                raise ClientError("团队标识无效")
             offset = 0
             while True:
                 items = api(f"/t/{args.tenant}/plugins?q={quote(args.query, safe='')}&offset={offset}&limit=50&brief=true")

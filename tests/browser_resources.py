@@ -6,14 +6,14 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_smoke import fixture
 
-prompt = dict(name="summarize", version="1.0.0", title="总结", description="简短摘要", type="prompt")
+prompt = dict(name="summarize", version="1.0.0", title="总结", description="简短摘要", type="prompt", sourceTenant="untrusted")
 item = dict(manifest=prompt, source={"kind": "editor"}, tenant="one", owned=True, comments=0, sha256="abc")
 body = "给{{读者}}写摘要。{{读者}}需要建议。<script>alert(1)</script>"
 
 
 def market(route):
     url = urlsplit(route.request.url)
-    if url.path.endswith("/plugins"):
+    if url.path.endswith(("/plugins","/catalog")):
         kind = parse_qs(url.query).get("kind", ["prompt"])[0]
         if kind in ("team", "workflow", "rule", "agent", "role"):
             meta = dict(prompt, name=kind, type=kind, references=[] if kind in ("rule", "role") else ["sdk@2.0.0"])
@@ -22,11 +22,18 @@ def market(route):
     if url.path.endswith("/comments"):
         return route.fulfill(json={"items": []})
     if url.path.endswith("/document"):
+        assert "/untrusted/" not in url.path
         status = "revoked" if "/workflow/" in url.path else "published"
         return route.fulfill(json={"text": body, "suggestion": "1.3.4",
                                    "references": [{"ref": "sdk@2.0.0", "type": "role" if "/agent/" in url.path else "mcp", "status": status}]})
     if url.path.endswith("/releases/summarize/1.0.0"):
-        return route.fulfill(json={"descriptor": json.dumps(dict(item, owned=False, tenant="two")), "owned": True})
+        return route.fulfill(json={"descriptor": json.dumps(dict(item, tenant=url.path.split("/")[3])), "owned": True, "commentsAllowed":True})
+    if "/releases/" in url.path:
+        kind = url.path.split("/")[-2]
+        meta = dict(prompt, name=kind, type=kind, references=[] if kind in ("rule","role") else ["sdk@2.0.0"])
+        return route.fulfill(json=dict(descriptor=json.dumps(dict(item,manifest=meta)),owned=True))
+    if url.path.endswith("/publication-context"):
+        return route.fulfill(json=dict(intent="update",scope="team",revision=1))
     if url.path.endswith("/releases"):
         return route.fulfill(json={"status": "published"})
     return fixture(route)
@@ -38,6 +45,7 @@ def check(page):
     page.route("**/*", market)
     page.goto("https://hub.test/")
     expect(page.locator("#filter button")).to_have_count(9)
+    page.select_option("#view","plugins")
     page.click('[data-kind="prompt"]')
     page.click("[data-detail]")
     expect(page.locator("#target")).to_have_count(0)
@@ -69,6 +77,7 @@ def check(page):
     with page.expect_request("**/releases") as request:
         page.click("#submitVersion")
     payload = request.value.post_data_buffer.decode()
+    assert 'name="scope"\r\n\r\nplatform' in payload and 'name="intent"\r\n\r\ncreate' in payload
     assert '"references":["summarize@1.0.0"]' in payload and 'name="document"' in payload
     expect(page.locator("#notice")).to_contain_text("已发布")
     page.click('[data-route="market"]')
@@ -77,6 +86,7 @@ def check(page):
         page.click(f'[data-kind="{kind}"]')
         expect(page.locator("article .tag")).to_have_class("tag " + kind)
         page.click("[data-detail]")
+        expect(page.locator("#sheet")).to_be_visible()
         box = page.locator("#sheet").bounding_box()
         assert abs(box["x"] * 2 + box["width"] - page.viewport_size["width"]) < 2
         if kind == "role":
@@ -105,9 +115,10 @@ def check(page):
     expect(page.locator("#documentBody")).to_have_text(body)
     expect(page.locator("#newVersion")).to_be_hidden()
     page.click("#resourceMenu summary")
-    expect(page.locator("#newVersion")).to_be_visible()
+    expect(page.locator("#newVersion")).to_have_count(0)  # demoted owner in team two
+    expect(page.locator("#saveDocument")).to_be_visible()
     page.keyboard.press("Escape")
-    expect(page.locator("#newVersion")).to_be_hidden()
+    expect(page.locator("#saveDocument")).to_be_hidden()
     expect(page.locator("#sheet")).to_be_visible()
     assert page.evaluate("sessionStorage.getItem('agpmTenant')") == "two"
     width = page.viewport_size["width"]
@@ -145,15 +156,19 @@ def check_maintainers(page):
                                             current_version="1.0.0")])
         if path.endswith("/releases/demo/1.0.0"):
             return route.fulfill(json=dict(descriptor=json.dumps(descriptor), owned=False, maintainer=True))
+        if path.endswith("/publication-context"):
+            return route.fulfill(json=dict(intent="update",scope="team",revision=1))
         if path.endswith("/preview"):
             return route.fulfill(json=dict(origin={"kind": "zip"}, token="sample",
-                                           choices=[dict(descriptor, folder="", suggestion="1.0.1")]))
+                                           choices=[dict(descriptor, folder="", suggestion="1.0.1",
+                                                         scope="team",revision=1,current_version="1.0.0", owned=members["username"] == "owner")]))
         if path.endswith("/releases"):
             return route.fulfill(status=409, json={"detail": "原版本已变化"})
         return fixture(route)
 
     page.route("**/*", respond)
     page.goto("https://hub.test/")
+    expect(page.locator("#cards .blank")).to_be_visible()
     page.click('[data-route="releases"]')
     page.click("[data-review]")
     for name in ["peer", "dev"]:
@@ -164,6 +179,15 @@ def check_maintainers(page):
     page.locator("[data-remove-maintainer]").first.click()
     expect(page.locator("#maintainers .line")).to_have_count(1)
     assert names == ["dev"]
+    page.click("#close")
+    page.click("#publish")
+    page.check('input[value="zip"]')
+    page.set_input_files("#zip input", {"name": "test.zip", "mimeType": "application/zip", "buffer": b"test"})
+    page.click("#readSource")
+    with page.expect_request("**/releases") as request:
+        page.click("#submitVersion")
+    payload = request.value.post_data_buffer.decode()
+    assert 'name="base_version"\r\n\r\n1.0.0' in payload and "publish_now" in payload
     members.update(username="dev", role="member")
     page.goto("https://hub.test/?resource=one%2Fdemo%401.0.0")
     expect(page.locator("#drawer")).to_contain_text("agpm login --market https://hub.test --publish")
@@ -172,7 +196,7 @@ def check_maintainers(page):
     page.click("#newVersion")
     page.set_input_files("#zip input", {"name": "test.zip", "mimeType": "application/zip", "buffer": b"test"})
     page.click("#readSource")
-    expect(page.locator("#submitVersion")).to_have_text("校验并送审")
+    expect(page.locator("#submitVersion")).to_have_text("提交给所有者")
     with page.expect_request("**/releases") as request:
         page.click("#submitVersion")
     payload = request.value.post_data_buffer.decode()
@@ -184,6 +208,21 @@ def check_maintainers(page):
     expect(page.locator("[data-update]")).to_be_visible()
     page.click("[data-review]")
     expect(page.locator("#maintainers, #transfer, #review")).to_have_count(0)
+    members.update(username="admin", role="admin")
+    page.goto("https://hub.test/")
+    expect(page.locator("#cards .blank")).to_be_visible()
+    page.click('[data-route="releases"]')
+    page.click("[data-review]")
+    expect(page.locator("#transfer [name=note]")).to_be_visible()
+    expect(page.locator("#maintainers, #review [value=publish]")).to_have_count(0)
+    expect(page.locator("#review [value=withdraw]")).to_be_visible()
+    page.fill("#review input", "暂停分发")
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_request("**/plugins/demo/visibility") as visibility:
+        page.click("#review [value=hide]")
+    assert visibility.value.method == "PUT"
+    assert visibility.value.post_data_json == dict(hidden=True, note="暂停分发")
+    expect(page.locator("#sheet")).not_to_be_visible()
 
 
 
@@ -225,6 +264,11 @@ def check_updates(page):
     expect(page.locator("#installUpdate")).to_be_disabled()
     expect(page.locator("#page")).to_contain_text("正在重新连接", timeout=8000)
     expect(page.locator("#page")).to_contain_text("暂无更高版本", timeout=8000)
+    state.update(previous=dict(release, slot="cached"))
+    page.reload()
+    page.click('[data-route="updates"]')
+    expect(page.locator("#rollbackUpdate")).to_be_visible()
+    expect(page.locator("#installUpdate")).to_have_count(0)
     state.update(enabled=False)
     page.reload()
     page.click('[data-route="updates"]')

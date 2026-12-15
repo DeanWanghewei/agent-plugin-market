@@ -1,0 +1,257 @@
+"""Isolated account, migration, distribution and revocation contracts."""
+import base64
+import json
+import os
+import time
+import unittest
+from unittest.mock import patch
+
+import test_maintainers
+from agpm import access
+
+
+class Sharing(unittest.TestCase):
+    setUp = test_maintainers.Maintainers.setUp
+    member = test_maintainers.Maintainers.member
+    device = test_maintainers.Maintainers.device
+    root = "/api/t/team"
+    p = root + "/plugins/story"
+    v = root + "/releases/story/1.0.0"
+    other_team = "/api/t/beta"
+
+    def create(self, scope="restricted", version="1.0.0", name="story", **fields):
+        meta = dict(name=name, type="role", schemaVersion=1, title="Story", description="Sample", version=version)
+        if not fields:
+            fields = dict(intent="create", scope=scope)
+        return self.owner.post(
+            self.root + "/v2/releases",
+            data=dict(manifest=json.dumps(meta), publish_now="true", document="Body", **fields),
+        )
+
+    def revision(self):
+        return self.owner.get(self.p + "/access").raise_for_status().json()["revision"]
+
+    def link(self, **extra):
+        return (
+            self.owner.post(self.v + "/links", json=dict(revision=self.revision(), **extra))
+            .raise_for_status()
+            .json()
+        )
+
+    def target(self):
+        request = self.other.post(
+            "/api/team-requests", json=dict(requested_slug="beta", label="Beta", purpose="test")
+        ).json()
+        endpoint = f"/api/admin/team-requests/{request['id']}/decision"
+        self.admin.post(endpoint, json=dict(decision="approve")).raise_for_status()
+        self.assertEqual(self.admin.post(endpoint, json=dict(decision="approve")).status_code, 409)
+        self.assertEqual(self.other.post(self.other_team + "/leave").status_code, 409)
+        self.other.put(
+            self.other_team + "/settings",
+            json=dict(revision=1, allow_join_requests=False, accept_invitations=True),
+        ).raise_for_status()
+        self.assertEqual(self.dev.get("/api/teams").json(), [])
+
+    def test_publication_boundaries(self):
+        self.create("platform").raise_for_status()
+        self.assertEqual(self.create(version="1.1.0").status_code, 409)
+        self.assertEqual(self.other.get("/api/catalog").json()[0]["tenant"], "team")
+        self.assertEqual(self.other.get("/api/me").json()["tenants"], [])
+        data = self.other.get(self.v).json()
+        self.server.signing_key.public_key().verify(
+            base64.b64decode(data["signature"]), data["descriptor"].encode()
+        )
+        self.assertEqual(json.loads(data["descriptor"])["source"], {"kind": "shared"})
+        rev = self.revision()
+        self.owner.put(self.p + "/access", json=dict(scope="restricted", revision=rev)).raise_for_status()
+        self.assertEqual(self.create(version="1.1.0", intent="update", revision=rev).status_code, 409)
+        self.assertEqual(self.other.get("/api/catalog").json(), [])
+        self.assertEqual(self.dev.get(self.root + "/plugins?brief=true").json(), [])
+        for url in (
+            self.v,
+            self.v + "/artifact",
+            self.v + "/document",
+            self.v + "/document?review=true",
+            self.v + "/review-artifact",
+            self.p + "/latest",
+            self.p + "/comments",
+        ):
+            self.assertEqual(self.dev.get(url).status_code, 404, url)
+        self.admin.get(self.v + "/review-artifact").raise_for_status()
+        self.assertEqual(self.admin.get(self.v).status_code, 404)
+        with self.server.database(write=True) as db:
+            access.backfill(db)
+            self.assertEqual(access.policy(db, "team", "story")["scope"], "restricted")
+            db.execute("DELETE FROM plugin_access")
+            access.backfill(db)
+        self.assertEqual(self.owner.get(self.v + "/artifact").status_code, 404)
+
+    def test_link_resume_reset_expiry_and_tamper(self):
+        self.create().raise_for_status()
+        link = self.link()
+        token = dict(token=link["token"])
+        self.other.post("/api/share/resume", json=token).raise_for_status()
+        self.other.post("/api/share/preview", json={}).raise_for_status()
+        self.assertEqual(self.other.get(self.v).status_code, 404)
+        self.other.post("/api/share/claim", json={}).raise_for_status()
+        self.assertEqual(self.other.post("/api/share/claim", json={}).status_code, 404)
+        self.other.post("/api/share/claim", json=token).raise_for_status()
+        self.assertEqual(self.owner.get(self.v + "/shares").json()["link"]["claims"], 1)
+        self.create(version="1.1.0", intent="update", revision=self.revision()).raise_for_status()
+        self.assertEqual(self.other.get(self.v).json()["current_version"], "1.0.0")
+        self.assertEqual(self.other.get(self.p + "/latest").status_code, 404)
+        self.assertEqual(self.other.get(self.v + "/document").json()["text"], "Body")
+        self.assertEqual(self.other.get(self.v.replace("1.0.0", "1.1.0")).status_code, 404)
+        new = self.link(replace_id=link["id"])
+        self.assertEqual(self.other.post("/api/share/claim", json=token).status_code, 404)
+        self.assertEqual(self.other.get(self.v + "/artifact").status_code, 404)
+        self.other.post("/api/share/claim", json=dict(token=new["token"])).raise_for_status()
+        with patch.dict(os.environ, AGPM_SHARING="0"):
+            self.assertEqual(self.other.get(self.v).status_code, 404)
+        with self.server.database(write=True) as db:
+            db.execute("UPDATE release_links SET expires_at=?", (time.time() - 1,))
+        self.assertEqual(self.other.get("/api/me/claimed-resources").json(), [])
+        with self.server.database(write=True) as db:
+            db.execute("UPDATE releases SET signature='invalid'")
+        self.assertEqual(self.owner.get(self.v + "/artifact").status_code, 409)
+
+    def test_grants_and_membership(self):
+        self.create().raise_for_status()
+        self.target()
+        self.assertEqual(self.owner.get(self.p + "/share-targets").json()[0]["id"], "beta")
+        rev = self.revision()
+        url = self.v + "/team-grants/batch"
+        self.assertEqual(
+            self.owner.post(
+                url, json=dict(action="invite", revision=rev, target_ids=["beta", "missing"])
+            ).status_code,
+            422,
+        )
+        inbox = self.other_team + "/share-inbox"
+        self.assertEqual(self.other.get(inbox).json(), [])
+        self.owner.post(
+            url, json=dict(action="invite", revision=rev, target_ids=["beta", "beta"])
+        ).raise_for_status()
+        self.assertEqual(self.other.get(self.v).status_code, 404)
+        invitation = self.other.get(inbox).raise_for_status().json()[0]
+        accept = inbox + "/" + str(invitation["id"]) + "/decision"
+        self.other.post(accept, json=dict(decision="accept")).raise_for_status()
+        self.assertEqual(self.other.get("/api/me/shared-resources").json()[0]["versions"], ["1.0.0"])
+        self.other.put(
+            self.other_team + "/settings",
+            json=dict(revision=2, allow_join_requests=True, accept_invitations=False),
+        ).raise_for_status()
+        join = self.other_team + "/join-requests"
+        application = self.dev.post(join, json=dict(reason="test")).raise_for_status().json()
+        self.assertEqual(self.dev.get(self.v).status_code, 404)
+        self.other.post(
+            join + "/" + str(application["id"]) + "/decision", json=dict(decision="approve")
+        ).raise_for_status()
+        self.dev.get(self.v + "/artifact").raise_for_status()
+        token = dict(token=self.link()["token"])
+        self.dev.post("/api/share/claim", json=token).raise_for_status()
+        self.dev.post(self.other_team + "/leave").raise_for_status()
+        self.assertEqual(self.dev.get(self.v).json()["paths"], ["link"])
+        self.owner.put(
+            self.p + "/access", json=dict(scope="restricted", revision=self.revision(), revoke_all=True)
+        ).raise_for_status()
+        for client in (self.dev, self.other):
+            self.assertEqual(client.get(self.v + "/artifact").status_code, 404)
+        self.assertEqual(self.other.post(accept, json=dict(decision="accept")).status_code, 409)
+
+    def test_disable_sessions(self):
+        self.create().raise_for_status()
+        token = dict(token=self.link()["token"])
+        self.other.post("/api/share/claim", json=token).raise_for_status()
+        device = self.device(self.other)
+        device.get(self.v).raise_for_status()
+        path = "/api/admin/users/other/status"
+        for disabled in (True, False):
+            self.admin.put(path, json=dict(disabled=disabled, reason="offboarding")).raise_for_status()
+            self.assertEqual(self.other.get("/api/me").status_code, 401)
+            self.assertEqual(device.get(self.v + "/artifact").status_code, 401)
+            login = self.other.post("/api/login", json=dict(username="other", password="local-other"))
+            self.assertEqual(login.status_code, 403 if disabled else 200)
+        self.assertEqual(self.other.post("/api/share/claim", json=token).status_code, 404)
+
+    def test_logout_invalidates_resume(self):
+        self.create().raise_for_status()
+        self.other.post("/api/share/resume", json=dict(token=self.link()["token"])).raise_for_status()
+        self.dev.cookies.set("share_resume", self.other.cookies["share_resume"])
+        self.other.post("/api/logout", json={}).raise_for_status()
+        self.assertEqual(self.dev.post("/api/share/claim", json={}).status_code, 404)
+
+    def test_invalid_owner_has_no_review_access(self):
+        self.create().raise_for_status()
+        with self.server.database(write=True) as db:
+            db.execute("UPDATE members SET role='member' WHERE user='owner'")
+        self.assertEqual(self.owner.get(self.root + "/reviews").json(), [])
+        self.assertEqual(self.owner.get(self.v + "/document?review=true").status_code, 404)
+
+    def test_reference_is_not_a_grant(self):
+        self.create().raise_for_status()
+        parent = dict(
+            name="parent",
+            type="workflow",
+            version="1.0.0",
+            title="Parent",
+            description="Sample",
+            schemaVersion=1,
+            references=["story@1.0.0"],
+        )
+        data = dict(
+            manifest=json.dumps(parent), publish_now="true", document="text", intent="create", scope="platform"
+        )
+        url = self.root + "/v2/releases"
+        self.assertEqual(self.peer.post(url, data=data).status_code, 409)
+        self.owner.post(url, data=data).raise_for_status()
+        path = self.root + "/releases/parent/1.0.0"
+        self.assertEqual(self.other.get(path).json()["references"][0]["status"], "unavailable")
+        self.other.post("/api/share/claim", json=dict(token=self.link()["token"])).raise_for_status()
+        self.assertEqual(self.other.get(path + "/document").json()["references"][0]["type"], "role")
+        self.owner.put(
+            self.p + "/access", json=dict(scope="restricted", revision=self.revision(), revoke_all=True)
+        ).raise_for_status()
+        self.assertEqual(self.other.get(path + "/document").json()["references"][0]["status"], "unavailable")
+
+    def test_hidden_and_stale_changes(self):
+        self.create("team").raise_for_status()
+        token = dict(token=self.link()["token"])
+        self.other.post("/api/share/claim", json=token).raise_for_status()
+        rev = self.revision()
+        url = self.p + "/visibility"
+        self.admin.put(url, json=dict(hidden=True, note="pause", revision=rev)).raise_for_status()
+        self.assertEqual(self.other.get(self.v + "/artifact").status_code, 404)
+        self.assertEqual(
+            self.owner.put(self.p + "/access", json=dict(scope="platform", revision=self.revision())).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.admin.put(url, json=dict(hidden=False, note="restore", revision=rev)).status_code, 409
+        )
+        self.admin.put(url, json=dict(hidden=False, note="restore", revision=self.revision())).raise_for_status()
+        self.assertEqual(self.other.post("/api/share/claim", json=token).status_code, 404)
+        self.assertEqual(self.other.get(self.v).status_code, 404)
+        self.dev.get(self.v).raise_for_status()
+
+    def test_policy_migration_is_one_time(self):
+        self.create("team").raise_for_status()
+        with self.server.database(write=True) as db:
+            db.execute("DELETE FROM settings WHERE key='access-v1'")
+            db.execute("DELETE FROM plugin_access")
+            access.backfill(db)
+            self.assertEqual(access.policy(db, "team", "story")["scope"], "team")
+        self.owner.put(
+            self.p + "/access", json=dict(scope="platform", revision=self.revision())
+        ).raise_for_status()
+        meta = dict(
+            name="story", type="role", version="1.1.0", title="Story", description="Sample", schemaVersion=1
+        )
+        data = dict(manifest=json.dumps(meta), publish_now="true", document="text")
+        self.assertEqual(self.owner.post(self.root + "/releases", data=data).status_code, 409)
+        with self.server.database(write=True) as db:
+            access.backfill(db)
+            self.assertEqual(access.policy(db, "team", "story")["scope"], "platform")
+        with patch.dict(os.environ, AGPM_PLATFORM_READ="0"):
+            self.assertEqual(self.other.get(self.v).status_code, 404)
+            self.dev.get(self.v).raise_for_status()

@@ -75,7 +75,7 @@ class MarketFlow(unittest.TestCase):
                 preview = alice.post(remote, data={"source":"mirror"}).json()
                 self.assertEqual(alice.post(root + "/releases",
                     data={"manifest":json.dumps(preview["choices"][0]["manifest"]), "preview_token":preview["token"],
-                          "publish_now":"true"}).status_code, 404)
+                          "publish_now":"true", "base_version":"1.0.0"}).status_code, 409)
 
                 device = TestClient(app, base_url=ORIGIN)
                 auth = device.post("/api/device/start", json={"name": "test terminal"}).json()
@@ -92,15 +92,16 @@ class MarketFlow(unittest.TestCase):
                         for name, content in payload.items():
                             bundle.writestr(name, content)
                     res = alice.post(root + "/releases", files={"bundle": ("plugin.zip", archive.getvalue())},
-                                     data={"manifest": json.dumps(meta)})
+                                     data={"manifest": json.dumps(meta), "publish_now": "true"})
                     self.assertEqual(res.status_code, 200, res.text)
                     path = root + "/releases/" + meta["name"] + "/" + meta["version"]
                     row = next(row for row in bob.get(root + "/reviews").json()
                                if row["descriptor"]["manifest"] == meta)
                     action = {"decision": "publish", "note": "checked", "sha256": row["descriptor"]["sha256"]}
-                    self.assertEqual(device.get(path + "/artifact").status_code, 404)
-                    self.assertEqual(alice.post(path + "/review", json=action).status_code, 404)
-                    self.assertEqual(bob.post(path + "/review", json=action).status_code, 200)
+                    self.assertEqual(res.json()["status"], "published")
+                    self.assertEqual(device.get(path + "/artifact").status_code, 200)
+                    self.assertEqual(alice.post(path + "/review", json=action).status_code, 409)
+                    self.assertEqual(bob.post(path + "/review", json=action).status_code, 403)
                     self.assertEqual(eve.get(path + "/artifact").status_code, 404)
                     return path, action
 
@@ -108,7 +109,7 @@ class MarketFlow(unittest.TestCase):
                 base = {"schemaVersion": 1, "name": "glossary", "type": "skill",
                         "title": "团队术语", "description": "查询术语"}
                 imported = alice.post(root + "/releases", data={
-                    "source": "mirror", "manifest": json.dumps({**base, "version": "0.9.0"}),
+                    "source": "mirror", "publish_now": "true", "manifest": json.dumps({**base, "version": "0.9.0"}),
                 })
                 self.assertEqual(imported.status_code, 200, imported.text)
                 imported_source = next(row["descriptor"]["source"] for row in bob.get(root + "/reviews").json() if row["descriptor"]["manifest"]["name"] == "glossary")
@@ -230,7 +231,12 @@ class MarketFlow(unittest.TestCase):
                 self.assertEqual(bob.post(root + "/releases", data={"manifest": json.dumps(proposed)},
                                           files={"bundle": ("plugin.zip", archive_file.read_bytes())}).status_code, 403)
 
-                def push_request(path, payload, content_type):
+                def push_request(path, payload=None, content_type=None):
+                    if payload is None:
+                        response = owner_terminal.get("/api" + path)
+                        if not response.is_success:
+                            raise cli.ClientError(str(response.status_code))
+                        return response.json()
                     result = owner_terminal.post("/api" + path, content=payload, headers={"Content-Type": content_type})
                     self.assertEqual(result.status_code, 200, result.text)
                     return result.json()
@@ -242,7 +248,9 @@ class MarketFlow(unittest.TestCase):
                                 if row["descriptor"]["manifest"] == proposed)
                 decision = {"decision": "publish", "note": "checked", "sha256": approved["descriptor"]["sha256"]}
                 self.assertEqual(device.get(path + "/artifact").status_code, 404)
-                self.assertEqual(bob.post(path + "/review", json=decision).status_code, 200)
+                # Existing submit-only credentials do not silently gain direct publish.
+                self.assertEqual(bob.post(path + "/review", json=decision).status_code, 403)
+                self.assertEqual(alice.post(path + "/review", json=decision).status_code, 200)
                 self.assertEqual(device.get(path + "/artifact").status_code, 200)
                 self.assertEqual(alice.get(root + "/plugins").json()[0]["manifest"]["version"], "1.2.0")
 
@@ -311,9 +319,14 @@ class MarketFlow(unittest.TestCase):
                     self.assertNotIn("artifact", server.release(db, "data", "glossary", "1.2.0").keys())
 
                 change = root + "/plugins/glossary/owner"
-                self.assertEqual(alice.put(change, json={"username": "bob"}).status_code, 404)
-                self.assertEqual(bob.put(root + "/members", json={"username": "alice", "role": "remove"}).status_code, 200)
-                self.assertEqual(bob.put(change, json={"username": "bob"}).status_code, 200)
+                self.assertEqual(bob.put(change, json={"username": "bob"}).status_code, 403)
+                self.assertEqual(alice.put(change, json={"username": "bob"}).status_code, 200)
+                removal = {"username": "alice", "role": "remove"}
+                self.assertEqual(bob.put(root + "/members", json=removal).status_code, 409)
+                for item in alice.get("/api/me/resources").json():
+                    if item["tenant"] == "data" and item["owned"]:
+                        alice.put(root + "/plugins/" + item["manifest"]["name"] + "/owner", json={"username":"bob"}).raise_for_status()
+                self.assertEqual(bob.put(root + "/members", json=removal).status_code, 200)
                 self.assertTrue(bob.get(root + "/plugins?q=glossary").json()[0]["owned"])
                 grant = "/api/admin/tenants/other/admins"
                 body = {"username": "alice", "reason": "test recovery"}

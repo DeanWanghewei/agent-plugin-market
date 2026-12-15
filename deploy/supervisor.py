@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -20,17 +21,25 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
+class StaleTarget(ValueError):
+    pass
+
+
+def sync_directory(directory):
+    fd = os.open(directory, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def save(path, value):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         stream.write(json.dumps(value).encode())
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(stream.name, path)
-    fd = os.open(path.parent, os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    sync_directory(path.parent)
 
 
 def verify(payload, key, repo):
@@ -80,13 +89,14 @@ class Supervisor:
         self.port = int(os.getenv("AGPM_PORT", "8000"))
         self.state = json.loads(self.path.read_bytes()) if self.path.exists() else {"history": []}
         self.child = None
+        self.stopping = False
 
     def fetch(self, endpoint, limit, binary=False):
         headers = {"Accept": "application/octet-stream" if binary else "application/vnd.github+json"}
         if token := os.getenv("AGPM_UPDATE_TOKEN_FILE"):
             headers["Authorization"] = "Bearer " + Path(token).read_text().strip()
         url = f"https://api.github.com/repos/{self.repo}/releases/{endpoint}"
-        with httpx.Client(timeout=30, trust_env=False) as client:
+        with httpx.Client(timeout=30, trust_env=True) as client:
             for _ in range(4):
                 with client.stream("GET", url, headers=headers) as result:
                     if result.is_redirect:
@@ -121,11 +131,23 @@ class Supervisor:
             package = directory / f'agent_hub_market-{info["version"]}-py3-none-any.whl'
             package.write_bytes(wheel)
             env = {"HOME": str(directory), "PATH": "/usr/local/bin:/usr/bin:/bin"}
+            env.update({k: os.environ[k] for k in ("PIP_INDEX_URL", "PIP_FIND_LINKS", "HTTPS_PROXY",
+                                                   "NO_PROXY", "SSL_CERT_FILE", "PIP_CERT") if os.getenv(k)})
+            if "SSL_CERT_FILE" in env:
+                env.setdefault("PIP_CERT", env["SSL_CERT_FILE"])
+            env["PIP_CONFIG_FILE"] = os.devnull
             for cmd in ([sys.executable, "-I", "-m", "venv", str(directory)],
-                        [str(directory / "bin/python"), "-I", "-m", "pip", "--isolated", "install",
+                        [str(directory / "bin/python"), "-I", "-m", "pip", "--no-input", "install",
                          "--only-binary=:all:", "--no-cache-dir", f"{package}[server]"]):
-                subprocess.run(cmd, check=True, env=env, timeout=600, cwd=directory,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                result = subprocess.run(cmd, env=env, timeout=600, cwd=directory,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                if result.returncode:
+                    # Never log pip output verbatim: URLs can include credentials.
+                    reasons = ("CERTIFICATE_VERIFY_FAILED", "ProxyError", "No matching distribution",
+                               "No space left on device", "Permission denied", "Read timed out")
+                    reason = next((r for r in reasons if r.encode() in result.stderr), "installation failed")
+                    print(f"{cmd[3]} exited {result.returncode}: {reason}", file=sys.stderr)
+                    result.check_returncode()
             package.unlink()
             return dict(info, slot=directory.name)
         except Exception:
@@ -133,6 +155,10 @@ class Supervisor:
             raise
 
     def start(self, release):
+        if self.db.exists() and tuple(map(int, release["version"].split("."))) < (0, 2, 11):
+            with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plugin_access'").fetchone():
+                    raise RuntimeError("旧版服务无法执行当前数据库的资源访问策略")
         env = {k: v for k, v in os.environ.items() if not k.startswith("AGPM_UPDATE_")}
         env.update(AGPM_DATA=str(self.data), AGPM_UPDATE_DIR=str(self.root),
                    AGPM_RUNNING_COMMIT=release["commit"])
@@ -174,14 +200,23 @@ class Supervisor:
         if self.guard.exists():
             # An uncommitted trial never accepts traffic. Replay is safe after a crash.
             if backup := self.state.get("backup"):
-                snapshot(self.root / backup, self.db)
+                # Trial is stopped. Never open the possibly damaged database.
+                with tempfile.TemporaryDirectory(dir=self.data) as tmp:
+                    restored = Path(tmp) / self.db.name
+                    snapshot(self.root / backup, restored)
+                    for suffix in ("-wal", "-shm", "-journal"):
+                        Path(str(self.db) + suffix).unlink(missing_ok=True)
+                    os.replace(restored, self.db)
+                    sync_directory(self.data)
                 del self.state["backup"]
                 self.record("升级中断或健康检查失败，已恢复数据库与原版本")
             self.guard.unlink()
 
     def check_space(self):
         required = sum(p.stat().st_size for p in (self.db, Path(str(self.db) + "-wal")) if p.exists())
-        if shutil.disk_usage(self.root).free < 2 * required + 128 * 2**20:
+        same_device = self.root.stat().st_dev == self.data.stat().st_dev
+        if (shutil.disk_usage(self.root).free < (2 if same_device else 1) * required + 128 * 2**20
+                or shutil.disk_usage(self.data).free < required + 128 * 2**20):
             raise OSError("Insufficient space for snapshot and recovery")
 
     def backup(self):
@@ -195,6 +230,12 @@ class Supervisor:
         return path.name
 
     def cleanup(self):
+        backups = sorted((p for p in self.root.glob("backup-*.sqlite3")
+                          if re.fullmatch(r"backup-[0-9]+\.sqlite3", p.name)), reverse=True)
+        for path in backups[3:]:
+            if path.name != self.state.get("backup"):
+                for suffix in ("", "-wal", "-shm", "-journal"):
+                    Path(str(path) + suffix).unlink(missing_ok=True)
         keep = {self.state.get(field, {}).get("slot") for field in ("current", "previous")}
         for path in self.root.glob("build-*"):
             if (path.name not in keep and re.fullmatch(r"build-[a-z0-9_]{8}", path.name)
@@ -214,7 +255,7 @@ class Supervisor:
             if not self.healthy(target):
                 raise RuntimeError("Health check failed")
             updated = dict(self.state, current=target, previous=old,
-                           available=newer(self.state["latest"], target))
+                           available=bool(self.state.get("latest") and newer(self.state["latest"], target)))
             del updated["backup"]
             save(self.path, updated)
             self.state = updated
@@ -227,8 +268,6 @@ class Supervisor:
             raise
         self.guard.unlink()
         self.record(f'已切换至 {target["version"]} · {target["commit"][:10]}')
-        for path in sorted(self.root.glob("backup-*.sqlite3"), reverse=True)[3:]:
-            path.unlink()
         self.cleanup()
 
     def handle(self, job):
@@ -237,7 +276,7 @@ class Supervisor:
         if action == "rollback":
             target = self.state["previous"]
             if job["release"] != target:
-                raise ValueError("Stale target")
+                raise StaleTarget("Stale target")
             self.switch(target)
             return
         info, asset = self.latest()
@@ -246,14 +285,25 @@ class Supervisor:
         save(self.path, self.state)
         if action == "install":
             if not newer(info, current) or info != job["release"]:
-                raise ValueError("Stale target")
+                raise StaleTarget("Stale target")
             self.check_space()
             try:
                 self.switch(self.prepare(info, asset))
             finally:
                 self.cleanup()
 
+    def shutdown(self, signum, frame):
+        self.stopping = True
+
     def run(self):
+        signal.signal(signal.SIGTERM, self.shutdown)
+        signal.signal(signal.SIGINT, self.shutdown)
+        try:
+            self.serve()
+        finally:
+            self.stop()
+
+    def serve(self):
         self.cleanup()
         self.recover()
         if self.state.get("busy"):
@@ -261,7 +311,7 @@ class Supervisor:
             self.state["busy"] = False
             self.record("上次操作中断，请核对当前版本")
         self.start(self.state["current"])
-        while self.child.poll() is None:
+        while not self.stopping and self.child.poll() is None:
             manual = self.request.exists()
             if manual or time.time() - self.state.get("attempt", 0) >= 21600:
                 job = json.loads(self.request.read_bytes()) if manual else {"action": "check"}
@@ -270,6 +320,9 @@ class Supervisor:
                 try:
                     self.handle(job)
                     self.state["error"] = ""
+                except StaleTarget:
+                    self.state["error"] = ""
+                    self.record("目标版本已变化，请核对最新版本后重新确认")
                 except Exception as error:
                     if self.guard.exists() or self.child is None:
                         raise
@@ -281,7 +334,8 @@ class Supervisor:
                 self.state["busy"] = False
                 save(self.path, self.state)
             time.sleep(2)
-        raise RuntimeError("Market exited")
+        if not self.stopping:
+            raise RuntimeError("Market exited")
 
 
 if __name__ == "__main__":

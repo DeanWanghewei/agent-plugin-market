@@ -1,4 +1,5 @@
 """Run with python tests/browser_smoke.py after installing Playwright and Chromium."""
+import json
 import shlex
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -22,11 +23,16 @@ def fixture(route):
     if path == "api/device/approve":
         return route.fulfill(json=dict(name="Laptop", publish=False))
     if path == "api/client":
-        return route.fulfill(json={"version": "0.2.5", "available": True})
-    if path == "api/t/one/plugins":
+        return route.fulfill(json={"version": "0.2.5", "available": True, "npm": {"descriptor": {"sha256": "d"*64, "version": "0.2.5"}}})
+    if path in ("api/catalog","api/t/one/plugins") or "/releases/demo/" in path:
         kind = parse_qs(urlsplit(route.request.url).query).get("kind", [""])[0]
+        if "/releases/demo/" in path:
+            kind = "skill" if path.endswith("/1.2.3") else "mcp"
+            manifest = dict(type=kind, name="demo", title="示例", description="说明内容不应进入指令", version=path.split("/")[-1])
+            return route.fulfill(json=dict(descriptor=json.dumps(dict(tenant="one",manifest=manifest,sha256="a"*64,
+                                            source={"kind":"zip"})),commentsAllowed=True))
         if kind in ("skill", "mcp"):
-            manifest = dict(type=kind, name="demo", title="示例", description="说明内容不应进入指令", version="1.2.3")
+            manifest = dict(type=kind, name="demo", title="示例", description="说明内容不应进入指令", version="1.2.3" if kind=="skill" else "1.2.4")
             return route.fulfill(json=[dict(tenant="one", manifest=manifest, sha256="a"*64,
                                             source={"kind": "zip"}, installs30d=0, comments=0)])
     if path.endswith("/comments"):
@@ -39,6 +45,7 @@ def fixture(route):
 
 
 def check_install(page):
+    page.select_option("#view","plugins")
     page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text } }")
     page.click('[data-kind="skill"]')
     page.click("[data-detail]")
@@ -117,6 +124,7 @@ def check_install(page):
     assert page.evaluate("window.copied") == "https://hub.test/?resource=one%2Fdemo%401.2.3"
     page.click("#close")
 
+    base = base.replace("1.2.3", "1.2.4")
     page.click('[data-kind="mcp"]')
     page.click("[data-detail]")
     expect(page.locator("#target")).to_be_hidden()
@@ -166,7 +174,7 @@ def check(page):
         page.click(f'.top [data-theme-mode="{mode}"]')
         expect(page.locator("html")).to_have_attribute("data-theme", mode)
         page.click("#account summary")
-        expect(page.locator(".identity")).to_contain_text("租户管理员")
+        expect(page.locator(".identity")).to_contain_text("团队管理员")
         page.keyboard.press("Escape")
         expect(page.locator("#logout")).to_be_hidden()
         if width in (320, 1350):
@@ -212,7 +220,7 @@ def check(page):
 
 
 def check_downloads(page):
-    data = {"version": "0.2.6", "available": True, "platforms": {
+    data = {"version": "0.2.6", "available": True, "npm": {"descriptor": {"sha256": "d"*64, "version": "0.2.6"}}, "platforms": {
         target: {"descriptor": {"sha256": "c"*64, "size": 10485760, "version": "0.2.6"}}
         for target in ("darwin-arm64", "linux-amd64", "windows-amd64")
     }}
@@ -235,6 +243,7 @@ def check_downloads(page):
         assert page.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth")
     page.select_option("#clientTarget", "npm")
     expect(page.locator("#clientCommand")).to_contain_text("npm install")
+    expect(page.locator("#clientCommand")).to_contain_text("d"*64)
     page.click("#close")
     page.click('[data-kind="skill"]')
     page.click("[data-detail]")

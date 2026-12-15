@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
+from contextlib import nullcontext
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi.testclient import TestClient
@@ -28,6 +29,41 @@ def stage(root, target, data, version=__version__):
     return path
 
 
+class LoginTests(unittest.TestCase):
+    def test_callback_timeout_restarts_manual_without_reusing_grant(self):
+        grant = dict(user_code="11111111", device_code="one", interval=3, loopback=True)
+        other = dict(grant, device_code="two", user_code="22222222")
+        listener = Mock(proof=None)
+        replies = [grant, {"status": "callback_required"}, other, {"status": "denied"}]
+        with patch.object(cli, "api", side_effect=replies) as api, patch.object(
+                cli, "login_browser", side_effect=[nullcontext(listener), nullcontext(None)]) as browser, \
+                patch.object(cli.time, "sleep"), patch.object(cli.time, "monotonic",
+                    side_effect=[0, 1, 2, 6, 7, 8]):
+            with self.assertRaisesRegex(cli.ClientError, "拒绝"):
+                cli.login(publish=True)
+        self.assertTrue(api.call_args_list[1].args[1]["report_callback"])
+        self.assertEqual(browser.call_args.args[:2], ("22222222", False))
+        self.assertEqual(api.call_args.args[1], {"device_code": "two"})
+
+    def test_premature_proof_respects_interval(self):
+        listener = Mock(proof="a"*43)
+        grant = dict(user_code="11111111", device_code="one", interval=3, loopback=True)
+        with patch.object(cli, "api", side_effect=[grant, {"status": "pending"}, {"status": "denied"}]), \
+                patch.object(cli, "login_browser", return_value=nullcontext(listener)), \
+                patch.object(cli.time, "sleep") as sleep, patch.object(cli.time, "monotonic",
+                    side_effect=[0, 1, 2, 3, 4, 8]):
+            with self.assertRaisesRegex(cli.ClientError, "拒绝"):
+                cli.login()
+        sleep.assert_called_once_with(3)
+        self.assertIsNone(listener.proof)
+
+    def test_loopback_ignores_proxy(self):
+        with patch.object(cli, "SERVER", "http://127.0.0.1:8000"), patch.object(cli, "build_opener") as build:
+            build.return_value.open.return_value.__enter__.return_value.read.return_value = b"{}"
+            cli.api("/health", authenticated=False)
+            self.assertEqual(build.call_args.args[0].proxies, {})
+
+
 class NativeClients(unittest.TestCase):
     def test_download_signed_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
@@ -42,6 +78,15 @@ class NativeClients(unittest.TestCase):
                 info = public.get("/api/client").json()
                 self.assertFalse(info["available"])  # legacy npm flag
                 self.assertEqual(info["platforms"].keys(), HEADERS.keys())
+                npm = Path(tmp) / "client.tgz"
+                npm.write_bytes(b"test-npm")
+                with patch.dict(os.environ, AGPM_CLIENT_TARBALL=str(npm)):
+                    item = public.get("/api/client").json()["npm"]
+                    key.verify(base64.b64decode(item["signature"]), canonical(item["descriptor"]))
+                    npm.write_bytes(b"changed")
+                    data = public.get("/api/client/download").content
+                    self.assertEqual(data, b"test-npm")
+                    self.assertEqual(item["descriptor"]["sha256"], digest(data))
                 for target, item in info["platforms"].items():
                     paths[target].write_bytes(b"changed")
                     response = public.get("/api/client/download/" + target)

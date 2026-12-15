@@ -95,10 +95,14 @@ class Resources(unittest.TestCase):
             meta = dict(metadata("agent"), name="combined", references=["demo-role@1.0.0"])
             data = {"manifest": json.dumps(meta), "document": "助手"}
             self.assertEqual(reader.post(root + "/releases", data=data).status_code, 403)
+            # Old open tabs promised review. A missing confirmation must not sign a release.
+            response = writer.post(root + "/releases", data=data)
+            self.assertEqual(response.status_code, 409)
+            data["publish_now"] = "true"
             writer.post(root + "/releases", data=data).raise_for_status()
             path = root + "/releases/combined/1.0.0"
-            self.assertEqual(reader.get(path + "/document?review=true").status_code, 404)
-            self.assertEqual(writer.get(path + "/document").status_code, 404)
+            self.assertEqual(reader.get(path + "/document").json()["text"], "助手")
+            self.assertTrue(writer.get(path).json()["signature"])
             self.assertEqual(admin.get(path + "/document?review=true").json()["text"], "助手")
             rows = admin.get(root + "/reviews").json()
             hashes = {r["descriptor"]["manifest"]["name"]: r["descriptor"]["sha256"] for r in rows}
@@ -106,14 +110,14 @@ class Resources(unittest.TestCase):
                 "decision": "withdraw", "note": "更新", "sha256": hashes["demo-role"]}).raise_for_status()
             self.assertEqual(reader.get(root + "/releases/demo-role/1.0.0/document").status_code, 404)
             decision = {"decision": "publish", "note": "检查引用", "sha256": hashes["combined"]}
-            self.assertEqual(admin.post(path + "/review", json=decision).status_code, 409)
+            self.assertEqual(admin.post(path + "/review", json=decision).status_code, 403)
+            stale = dict(meta, version="1.0.1")
+            self.assertEqual(writer.post(root + "/releases", data=dict(manifest=json.dumps(stale), document="助手")).status_code, 409)
             meta.update(version="1.0.1", references=["demo-rule@1.0.0"])
             blob = document_bundle(meta, "助手")
             token = writer.post(root + "/preview", files={"bundle": ("agent.zip", blob)}).json()["token"]
-            writer.post(root + "/releases", data={"manifest": json.dumps(meta), "preview_token": token}).raise_for_status()
-            decision["sha256"] = writer.get(root + "/reviews").json()[0]["descriptor"]["sha256"]
+            writer.post(root + "/releases", data={"manifest": json.dumps(meta), "preview_token": token, "publish_now": "true"}).raise_for_status()
             path = root + "/releases/combined/1.0.1"
-            admin.post(path + "/review", json=decision).raise_for_status()
             self.assertTrue(writer.get(path).json()["owned"])
             self.assertFalse(reader.get(path).json()["owned"])
             result = reader.get(path + "/document").json()
@@ -122,5 +126,5 @@ class Resources(unittest.TestCase):
             self.assertEqual(writer.get(root + "/releases/combined/1.0.0/document?review=true").json()["suggestion"], "1.0.2")
             admin.post(root + "/releases/demo-rule/1.0.0/review", json={
                 "decision": "revoke", "note": "更新", "sha256": hashes["demo-rule"]}).raise_for_status()
-            self.assertEqual(reader.get(path + "/document").json()["references"][0]["status"], "revoked")
-            self.assertEqual(reader.get(path).json()["references"][0]["status"], "revoked")
+            self.assertEqual(reader.get(path + "/document").json()["references"][0]["status"], "unavailable")
+            self.assertEqual(reader.get(path).json()["references"][0]["status"], "unavailable")

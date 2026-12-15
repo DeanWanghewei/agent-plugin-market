@@ -1,0 +1,190 @@
+"""Exercise the real local redirect and CLI exchange with disposable accounts."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+from queue import Queue
+import socket
+import sys
+import subprocess
+import tempfile
+import threading
+import time
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+import uvicorn
+
+
+def check(directory, origin):
+    from agpm import cli, server
+    browser_urls = Queue()
+    def launch(url):
+        browser_urls.put(url)
+        return True
+
+    with sync_playwright() as pw, patch.object(cli.webbrowser, "open", launch), \
+            patch.object(sys.stdin, "isatty", return_value=True), ThreadPoolExecutor(1) as pool:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_default_timeout(8000)
+        unnecessary = []
+        page.on("request", lambda r: unnecessary.append(r.url) if r.url.endswith("/api/client") else None)
+        for publish in (False, True):
+            session = pool.submit(cli.login, publish)
+            try:
+                page.goto(browser_urls.get(timeout=5))
+                if publish:
+                    page.click("#switchUser")
+                page.fill('[name="username"]', "owner")
+                page.fill('[name="password"]', "fixture")
+                page.click("#login button[type=submit]")
+                expect(page.locator("#accept")).to_be_visible()
+                page.reload()
+                expect(page.locator("#accept")).to_be_visible()
+                expect(page.locator("#approve")).to_be_hidden()
+                assert ("直接发布" in page.locator("#deviceInfo").inner_text()) == publish
+                page.click("#accept")
+                expect(page.locator("body")).to_contain_text("已收到授权")
+                session.result(timeout=5)
+                assert cli.api("/me")["username"] == "owner"
+            finally:
+                if not session.done():
+                    with server.database(write=True) as db:
+                        db.execute("DELETE FROM devices")
+        page.goto(origin + "/#device=00000000.12345." + "a"*32)
+        expect(page.locator("#approve")).to_be_visible()
+        expect(page.locator("#dialogError")).to_contain_text("设备码已失效")
+        assert not unnecessary
+        browser.close()
+
+    with server.database(write=True) as db:
+        db.execute("INSERT INTO tenants VALUES ('team','Team')")
+        db.execute("INSERT INTO members VALUES ('team','owner','publisher')")
+    blob = cli.api("/examples/issue-summary.zip", binary=True)
+    meta = server.candidates(server.archive(blob))[0]["manifest"]
+    bundle = directory / "demo.zip"
+    manifest = directory / "plugin.json"
+    bundle.write_bytes(blob)
+    manifest.write_text(json.dumps(meta))
+    with patch.object(sys, "argv", ["agpm", "push", "team/issue-summary", "--access", "restricted", "--manifest", str(manifest),
+                                   "--bundle", str(bundle)]):
+        assert cli.main() == 0
+    assert cli.api("/t/team/plugins/issue-summary/latest")["version"] == "1.0.0"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        def login(name, url):
+            page = browser.new_page()
+            page.set_default_timeout(6000)
+            page.goto(url)
+            page.fill('[name="username"]',name)
+            page.fill('[name="password"]',"fixture")
+            page.click("#login button[type=submit]")
+            return page
+
+        owner = login("owner", origin)
+        owner.select_option("#view","me/resources")
+        owner.click("[data-detail]")
+        owner.click("#accessPanel")
+        owner.click("#generate")
+        url = owner.input_value("#secret")
+        assert url.startswith(origin + "/#share=")
+        guest = login("guest",url)
+        expect(guest.locator("#claim")).to_be_visible()
+        assert guest.url == origin + "/"
+        guest.click("#claim")
+        expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.0.0 --tenant team")
+        assert guest.locator("#accessPanel").count()==0
+        # The recipient has a CLI session but no membership in the source team.
+        with server.database(write=True) as db:
+            token = server.issue(db,"guest","cli")
+        guest_state = directory / "guest"
+        cli.save_json(guest_state / cli.session_path(origin).relative_to(cli.STATE), dict(origin=origin,token=token))
+        env=dict(os.environ,AGPM_STATE_DIR=str(guest_state),HOME=str(directory),
+                 AGPM_SIGNING_KEY=server.signing_key.public_key().public_bytes_raw().hex())
+        command = [sys.executable,"-m","agpm.cli"]
+        if os.environ.get("AGPM_TEST_BINARY"):
+            command = [os.environ["AGPM_TEST_BINARY"]]
+        args = ["team/issue-summary@1.0.0","--tenant","team","--agent","codex"]
+        install = [*command,"install",*args]
+        subprocess.run([*install,"--dry-run"],env=env,check=True)
+        target = directory / ".agents/skills/issue-summary/SKILL.md"
+        assert not target.exists()
+        subprocess.run([*install,"--yes"],env=env,check=True)
+        assert target.is_file()
+        guest.click("#close")
+        guest.select_option("#view","me/claimed-resources")
+        expect(guest.locator("article")).to_have_count(1)
+        owner.click("#done")
+        owner.once("dialog",lambda d:d.accept())
+        owner.click("#revokeLink")
+        expect(owner.locator("#generate")).to_have_text("创建授权链接")
+        failed = subprocess.run([*install,"--dry-run"],env=env,capture_output=True)
+        assert failed.returncode and b"404" in failed.stderr
+        subprocess.run([*command,"uninstall",*args,"--yes"],env=env,check=True)
+        assert not target.exists()
+        guest.reload()
+        guest.select_option("#view","me/claimed-resources")
+        expect(guest.locator("#cards .blank")).to_be_visible()
+        guest.click('[data-route="admin"]')
+        guest.fill("#askTeam [name=label]", "Beta")
+        guest.fill("#askTeam [name=requested_slug]", "beta")
+        guest.fill("#askTeam [name=purpose]", "test")
+        guest.click("#askTeam button")
+        expect(guest.locator("[data-cancel]")).to_be_visible()
+        owner.click("#close")
+        owner.click('[data-route="admin"]')
+        owner.click('[data-request="create"][data-action="approve"]')
+        expect(owner.locator('[data-grant="beta"]')).to_be_visible()
+        guest.reload()
+        guest.click('[data-route="admin"]')
+        guest.check('#teamSettings [name="invite"]')
+        guest.click("#teamSettings button")
+        expect(guest.locator('#teamSettings [name="invite"]')).to_be_checked()
+        owner.click('[data-route="market"]')
+        owner.click("[data-detail]")
+        owner.click("#accessPanel")
+        owner.check("#candidates input")
+        owner.click("#invite")
+        expect(owner.locator("#drawer")).to_contain_text("新增 1")
+        guest.click('[data-route="admin"]')
+        guest.click('[data-inbox][data-action="accept"]')
+        expect(guest.locator('[data-action="unsubscribe"]')).to_be_visible()
+        guest.click('[data-route="market"]')
+        guest.select_option("#view","shared")
+        guest.click("[data-detail]")
+        expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.0.0 --tenant team")
+        browser.close()
+    cli.api("/logout", {})
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        origin = "http://127.0.0.1:" + str(sock.getsockname()[1])
+        with patch.dict(os.environ, AGPM_SUPER_ADMINS="owner", AGPM_DEV_USERS='{"owner":"fixture","guest":"fixture"}', AGPM_SSO_HOST="",
+                        AGPM_STATE_DIR=tmp + "/client", AGPM_ORIGIN=origin, AGPM_DATA=tmp + "/server",
+                        AGPM_MARKET="", DISPLAY=":99", SSH_CONNECTION="", NO_PROXY="127.0.0.1"):
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from agpm import auth
+            # The dev provider normally permits only port 8000. Use the same
+            # isolated accounts on a random loopback port to avoid collisions.
+            with patch.object(auth, "providers", return_value=auth.providers("http://127.0.0.1:8000")):
+                from agpm import server
+            service = uvicorn.Server(uvicorn.Config(server.app, access_log=False, log_level="warning"))
+            thread = threading.Thread(target=service.run, kwargs={"sockets": [sock]}, daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if service.started:
+                        break
+                    time.sleep(.05)
+                assert service.started
+                check(Path(tmp), origin)
+            finally:
+                service.should_exit = True
+                thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    main()
