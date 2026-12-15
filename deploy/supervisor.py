@@ -4,6 +4,7 @@ import base64
 import errno
 import fcntl
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -13,6 +14,7 @@ import shutil
 import signal
 import sqlite3
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,10 @@ from urllib.parse import urlsplit
 import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+
+class RestartDownload(ValueError):
+    pass
 
 
 class StaleTarget(ValueError):
@@ -52,6 +58,9 @@ def failure_reason(error):
     if isinstance(error, (KeyError, json.JSONDecodeError)):
         return "发布信息不完整或格式错误，请核对发布文件"
     return {"Release digest mismatch": "安装包 SHA-256 校验不一致，请核对发布文件",
+            "Invalid download range": "发布服务器返回的续传范围不正确，请重新检查更新",
+            "Unexpected download encoding": "下载编码不支持安全续传，请检查代理",
+            "Invalid download cache": "下载缓存文件异常，请检查升级目录",
             "Invalid release": "发布信息与仓库不符或格式错误",
             "Release exceeds limit": "发布文件超过大小限制",
             "Unexpected redirect": "下载地址跳转到不受信任的站点",
@@ -147,8 +156,88 @@ class Supervisor:
             self.state["progress"] = dict(stage=stage, **details)
             save(self.path, self.state)
 
-    def fetch(self, endpoint, limit, binary=False, *, track=False):
-        headers = {"Accept": "application/octet-stream" if binary else "application/vnd.github+json"}
+    def fetch(self, endpoint, limit, binary=False, *, digest=None):
+        if digest is None:
+            with io.BytesIO() as data:
+                return self.download(endpoint, limit, binary, data, None)
+
+        # The supervisor lock serializes writers. Keep only the selected signed artifact.
+        if not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError("Invalid release")
+        path = self.root / f"wheel-{digest}.part"
+        for other in self.root.glob("wheel-*.part"):
+            if other != path and re.fullmatch(r"wheel-[0-9a-f]{64}\.part", other.name) and other.is_file():
+                other.unlink()
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, "r+b") as data:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                raise ValueError("Invalid download cache")
+            if st.st_size > limit:
+                data.truncate(0)
+            elif st.st_size and hashlib.file_digest(data, "sha256").hexdigest() == digest:
+                # A previous process may have received the last byte before exiting.
+                data.seek(0)
+                payload = data.read(limit + 1)
+                path.unlink()
+                return payload
+            try:
+                result = self.download(endpoint, limit, binary, data, digest)
+            except httpx.HTTPError:
+                self.progress("正在下载安装包", downloaded=data.seek(0, os.SEEK_END))
+                raise
+            except ValueError:
+                path.unlink(missing_ok=True)
+                raise
+            path.unlink()
+            return result
+
+    def download(self, endpoint, limit, binary, data, digest):
+        retries = 4
+        for attempt in range(retries + 1):
+            if self.stopping:
+                raise InterruptedError()
+            offset = data.seek(0, os.SEEK_END) if digest else 0
+            if digest:
+                self.progress("正在续传安装包" if offset else "正在下载安装包", downloaded=offset)
+            elif attempt:
+                self.progress("正在检查版本和签名")
+            try:
+                self.transfer(endpoint, limit, binary, data, offset, bool(digest))
+                data.seek(0)
+                payload = data.read(limit + 1)
+                if len(payload) > limit:
+                    raise ValueError("Release exceeds limit")
+                if offset and hashlib.sha256(payload).hexdigest() != digest:
+                    raise RestartDownload("Release digest mismatch")
+                return payload
+            except RestartDownload:
+                reason = "续传校验失败"
+                data.truncate(0)
+                if attempt == retries:
+                    raise
+            except httpx.HTTPStatusError as error:
+                status = error.response.status_code
+                reason = f"HTTP {status}"
+                if status not in (408, 429, 500, 502, 503, 504) or attempt == retries:
+                    raise
+            except httpx.TransportError as error:
+                reason = "网络超时" if isinstance(error, httpx.TimeoutException) else "连接中断"
+                if attempt == retries:
+                    raise
+            delay = 2 ** (attempt + 1)
+            details = {"downloaded": data.seek(0, os.SEEK_END)} if digest else {}
+            step = "下载安装包" if digest else "检查版本和签名"
+            self.progress(f"{step} · {reason}，{delay} 秒后重试（{attempt + 1}/{retries}）", **details)
+            if not self.stopping:
+                time.sleep(delay)
+
+    def transfer(self, endpoint, limit, binary, data, offset, track):
+        # Obtain a fresh signed URL on every attempt. Only range headers cross hosts.
+        transfer_headers = {"Accept-Encoding": "identity"}
+        if offset:
+            transfer_headers["Range"] = f"bytes={offset}-"
+        headers = dict(transfer_headers, Accept="application/octet-stream" if binary else "application/vnd.github+json")
         if token := os.getenv("AGPM_UPDATE_TOKEN_FILE"):
             headers["Authorization"] = "Bearer " + Path(token).read_text().strip()
         url = f"https://api.github.com/repos/{self.repo}/releases/{endpoint}"
@@ -160,21 +249,47 @@ class Supervisor:
                         target = urlsplit(url)
                         if target.scheme != "https" or not (target.hostname or "").endswith(".githubusercontent.com"):
                             raise ValueError("Unexpected redirect")
-                        headers = {}
+                        headers = transfer_headers
                         continue
+                    if offset and result.status_code == 416:
+                        raise RestartDownload("Invalid download range")
                     result.raise_for_status()
-                    data = bytearray()
+                    if result.headers.get("content-encoding", "identity").lower() != "identity":
+                        raise ValueError("Unexpected download encoding")
                     length = result.headers.get("content-length", "")
-                    total = int(length) if re.fullmatch(r"[0-9]{1,10}", length) and not result.headers.get("content-encoding") else None
+                    total = int(length) if re.fullmatch(r"[0-9]{1,10}", length) else None
+                    if result.status_code == 206:
+                        match = re.fullmatch(r"bytes (\d{1,10})-(\d{1,10})/(\d{1,10})",
+                                             result.headers.get("content-range", ""))
+                        if not offset or not match:
+                            raise RestartDownload("Invalid download range")
+                        start, end, size = map(int, match.groups())
+                        if start != offset or end < start or end != size - 1 or total not in (None, size - start):
+                            raise RestartDownload("Invalid download range")
+                        total = size
+                    elif result.status_code == 200:
+                        # Some mirrors ignore Range. Never append a full response.
+                        offset = 0
+                        data.seek(0)
+                        data.truncate()
+                    else:
+                        raise ValueError("Invalid download range")
+                    if total is not None and total > limit:
+                        raise ValueError("Release exceeds limit")
                     next_report = 0
                     for chunk in result.iter_bytes():
-                        data.extend(chunk)
-                        if len(data) > limit:
+                        if self.stopping:
+                            raise InterruptedError()
+                        if data.tell() + len(chunk) > limit:
                             raise ValueError("Release exceeds limit")
+                        data.write(chunk)
                         if track and time.monotonic() >= next_report:
-                            self.progress("正在下载安装包", downloaded=len(data), total=total)
+                            self.progress("正在续传安装包" if offset else "正在下载安装包",
+                                          downloaded=data.tell(), total=total)
                             next_report = time.monotonic() + 0.5
-                    return bytes(data)
+                    if total is not None and data.tell() != total:
+                        raise httpx.RemoteProtocolError("Incomplete download")
+                    return
         raise ValueError("Too many redirects")
 
     def latest(self):
@@ -184,8 +299,7 @@ class Supervisor:
         return info, assets[f'agent_hub_market-{info["version"]}-py3-none-any.whl']
 
     def prepare(self, info, asset):
-        self.progress("正在下载安装包", downloaded=0)
-        wheel = self.fetch(asset, 256 * 2**20, True, track=True)
+        wheel = self.fetch(asset, 256 * 2**20, True, digest=info["sha256"])
         self.progress("正在校验安装包", downloaded=len(wheel), total=len(wheel))
         if hashlib.sha256(wheel).hexdigest() != info["sha256"]:
             raise ValueError("Release digest mismatch")
@@ -407,8 +521,12 @@ class Supervisor:
                 except Exception as error:
                     if self.guard.exists() or self.child is None:
                         raise
-                    stage = self.state["progress"]["stage"].removeprefix("正在")
+                    progress = self.state["progress"]
+                    stage = progress["stage"].removeprefix("正在")
                     self.state["error"] = f"{stage}失败 · {failure_reason(error)}"
+                    if isinstance(error, httpx.HTTPError) and progress.get("downloaded"):
+                        saved = progress["downloaded"] / 2**20
+                        self.state["error"] += f"。已保留约 {saved:.2f} MiB，再次升级同一安装包时将尝试续传"
                     self.record(self.state["error"])
                 finally:
                     if manual:

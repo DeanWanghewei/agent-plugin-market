@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
@@ -39,6 +40,140 @@ class Updates(unittest.TestCase):
         w.state.update(current=self.old, latest=self.new, available=True)
         save(w.path, w.state)
 
+    def mock_downloads(self, handler):
+        client = httpx.Client
+        self.enterContext(patch("deploy.supervisor.httpx.Client",
+                                side_effect=lambda **kw: client(transport=httpx.MockTransport(handler))))
+        self.worker.state["busy"] = True
+        return self.enterContext(patch("deploy.supervisor.time.sleep"))
+
+    def test_timeout_resumes_across_fresh_redirect_without_credentials(self):
+        class Broken(httpx.SyncByteStream):
+            def __iter__(self):
+                yield b"abc"
+                raise httpx.ReadTimeout("secret")
+
+        seen = []
+        def serve(request):
+            seen.append(request.headers.get("Range"))
+            self.assertEqual(request.headers["Accept-Encoding"], "identity")
+            if request.url.host == "api.github.com":
+                self.assertIn("Authorization", request.headers)
+                return httpx.Response(302, headers={"Location": f"https://assets.githubusercontent.com/{len(seen)}"})
+            self.assertNotIn("Authorization", request.headers)
+            if len(seen) == 2:
+                return httpx.Response(200, stream=Broken(), headers={"Content-Length":"6"})
+            self.assertEqual(request.url.path, "/3")
+            return httpx.Response(206, content=b"def", headers={"Content-Range":"bytes 3-5/6"})
+
+        w = self.worker
+        token = w.root / "fake-token"
+        token.write_text("test-only")
+        sleep = self.mock_downloads(serve)
+        with patch.dict(os.environ, AGPM_UPDATE_TOKEN_FILE=str(token)):
+            self.assertEqual(w.fetch("assets/1", 6, True, digest=hashlib.sha256(b"abcdef").hexdigest()), b"abcdef")
+        sleep.assert_called_once_with(2)
+        self.assertEqual(seen, [None, None, "bytes=3-", "bytes=3-"])
+        self.assertEqual(w.state["progress"], dict(stage="正在续传安装包", downloaded=6, total=6))
+        self.assertFalse(list(w.root.glob("*.part")))
+        self.assertNotIn("secret", w.path.read_text())
+
+    def test_retry_budget_and_next_job(self):
+        w = self.worker
+        digest = hashlib.sha256(b"abcdef").hexdigest()
+        seen = []
+        def serve(request):
+            seen.append(request.headers.get("Range"))
+            if len(seen) == 1:
+                return httpx.Response(200, content=b"abc", headers={"Content-Length":"6"})
+            if len(seen) <= 5:
+                return httpx.Response(503)
+            return httpx.Response(206, content=b"def", headers={"Content-Range":"bytes 3-5/6"})
+
+        sleep = self.mock_downloads(serve)
+        with self.assertRaises(httpx.HTTPStatusError):
+            w.fetch("assets/1", 6, True, digest=digest)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [2, 4, 8, 16])
+        w.cleanup()
+        self.assertEqual((w.root / f"wheel-{digest}.part").read_bytes(), b"abc")
+        self.assertEqual(w.fetch("assets/2", 6, True, digest=digest), b"abcdef")
+        self.assertEqual(seen, [None] + ["bytes=3-"] * 5)
+
+    def test_restart_reuses_verified_complete_cache(self):
+        w = self.worker
+        digest = hashlib.sha256(b"abcdef").hexdigest()
+        path = w.root / f"wheel-{digest}.part"
+        path.write_bytes(b"abcdef")
+        with patch("deploy.supervisor.httpx.Client") as client:
+            self.assertEqual(w.fetch("asset", 6, True, digest=digest), b"abcdef")
+            client.assert_not_called()
+        self.assertFalse(path.exists())
+
+    def test_metadata_retries_from_zero_and_shows_reason(self):
+        w = self.worker
+        replies = [httpx.Response(200, content=b"ab", headers={"Content-Length":"6"}),
+                   httpx.Response(502), httpx.Response(200, content=b"ok")]
+        def serve(request):
+            self.assertNotIn("Range", request.headers)
+            return replies.pop(0)
+        sleep = self.mock_downloads(serve)
+        stages = []
+        sleep.side_effect = lambda _: stages.append(w.state["progress"]["stage"])
+        self.assertEqual(w.fetch("latest", 6), b"ok")
+        self.assertIn("连接中断", stages[0])
+        self.assertIn("HTTP 502", stages[1])
+        self.assertIn("2/4", stages[1])
+        self.assertEqual(w.state["progress"]["stage"], "正在检查版本和签名")
+        replies.extend(httpx.Response(502) for _ in range(5))
+        with self.assertRaises(httpx.HTTPStatusError):
+            w.fetch("latest", 6)
+        self.assertEqual(w.state["progress"]["stage"], "正在检查版本和签名")
+        self.assertFalse(list(w.root.glob("*.part")))
+
+    def test_invalid_ranges_ignored_ranges_and_corrupt_prefix(self):
+        w = self.worker
+        digest = hashlib.sha256(b"abcdef").hexdigest()
+        path = w.root / f"wheel-{digest}.part"
+        responses = []
+        seen = []
+        def serve(request):
+            seen.append(request.headers.get("Range"))
+            return responses.pop(0)
+        self.mock_downloads(serve)
+        for reply in [httpx.Response(416),
+                      httpx.Response(206, content=b"def", headers={"Content-Range":"bytes 1-3/4"}),
+                      httpx.Response(206, content=b"def", headers={"Content-Range":"bytes 3-5/6"}),
+                      httpx.Response(200, content=b"abcdef")]:
+            path.write_bytes(b"bad")
+            seen.clear()
+            responses[:] = [reply, httpx.Response(200, content=b"abcdef")]
+            self.assertEqual(w.fetch("asset", 6, True, digest=digest), b"abcdef")
+            self.assertEqual(seen, ["bytes=3-"] if reply.status_code == 200 else ["bytes=3-", None])
+            self.assertFalse(path.exists())
+
+    def test_download_isolation_limits_and_nonretryable_response(self):
+        w = self.worker
+        old = w.root / ("wheel-" + "a"*64 + ".part")
+        old.write_bytes(b"old")
+        digest = "b"*64
+        path = w.root / f"wheel-{digest}.part"
+        replies = [httpx.Response(403), httpx.Response(200, content=b"too big")]
+        def serve(request):
+            self.assertNotIn("Range", request.headers)
+            return replies.pop(0)
+        sleep = self.mock_downloads(serve)
+        with self.assertRaises(httpx.HTTPStatusError):
+            w.fetch("asset", 6, True, digest=digest)
+        self.assertFalse(old.exists())
+        with self.assertRaisesRegex(ValueError, "exceeds limit"):
+            w.fetch("asset", 6, True, digest=digest)
+        self.assertFalse(path.exists())
+        path.symlink_to(w.path)
+        with self.assertRaises(OSError):
+            w.fetch("asset", 6, True, digest=digest)
+        self.assertTrue(json.loads(w.path.read_bytes())["current"])
+        sleep.assert_not_called()
+
     def test_download_progress_and_safe_failure(self):
         w = self.worker
         w.state.update(busy=True)
@@ -50,6 +185,7 @@ class Updates(unittest.TestCase):
         with patch("deploy.supervisor.httpx.Client") as client:
             result = client.return_value.__enter__.return_value.stream.return_value.__enter__.return_value
             result.is_redirect = False
+            result.status_code = 200
             result.headers = {"content-length": "6"}
             result.iter_bytes.return_value = chunks()
             with self.assertRaisesRegex(ValueError, "digest mismatch") as failed:
