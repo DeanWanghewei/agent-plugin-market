@@ -44,6 +44,8 @@ Windows 安装脚本用 .NET SHA256 流式核对新下载及已存在的文件�
 
 ## Verification
 
+分发流水线的 tests/upgrade_smoke.py 用真实 wheel 替代网络响应，要求 prepare 传入对应的 digest、二进制标记和足够的大小上限。只接收位置参数会在升级器新增关键字参数后阻断签名发布，任意吞掉关键字又会漏掉摘要传递错误。发布前还需核对安装、切换、回退与客户端内容检查。
+
 tests/test_updates.py 用 HTTP 模拟传输覆盖中途断流、重定向凭据隔离、错误区间、忽略范围、跨任务续传、损坏缓存与重试上限。
 
 tests/test_updates.py 模拟分块响应和含敏感信息的故障，tests/browser_smoke.py 检查已知与未知长度、安装、重启和错误提示。

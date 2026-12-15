@@ -43,8 +43,14 @@ def check(package):
                           AGPM_ORIGIN=f"http://127.0.0.1:{port}")
         w = Supervisor()
         data = package.read_bytes()
-        w.fetch = lambda *args: data
         info = dict(version=__version__, build=1, commit="a"*40, sha256=hashlib.sha256(data).hexdigest())
+
+        def fetch_fixture(endpoint, limit, binary=False, *, digest=None):
+            assert endpoint == "fixture" and binary and len(data) <= limit
+            assert digest == info["sha256"]
+            return data
+
+        w.fetch = fetch_fixture
         old = w.prepare(info, "fixture")
         new = w.prepare(dict(info, build=2, commit="b"*40), "fixture")
         w.state.update(current=old, latest=new)
