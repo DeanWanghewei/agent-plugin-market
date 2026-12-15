@@ -139,6 +139,10 @@ def check_maintainers(page):
 
     def respond(route):
         path = urlsplit(route.request.url).path
+        if path.endswith("/demo/access"):
+            return route.fulfill(json=dict(scope="team", revision=1, hidden=False, sharing=True, maintainers=[],
+                versions=[dict(version=v, status=status, grants=[], link=None, references=[])
+                          for v, status in [("1.0.0","published"), ("0.9.0","withdrawn")]]))
         if path == "/api/me":
             return route.fulfill(json=dict(username=members["username"],
                                            tenants=[dict(id="one", label="团队", role=members["role"])]))
@@ -152,7 +156,7 @@ def check_maintainers(page):
             return route.fulfill(json=names)
         if path.endswith("/reviews"):
             return route.fulfill(json=[dict(owner="owner", maintainer=members["username"] in names,
-                                            submitter="owner", descriptor=descriptor, status="published",
+                                            submitter="owner", descriptor=descriptor, status="published", scope="team",
                                             current_version="1.0.0")])
         if path.endswith("/releases/demo/1.0.0"):
             return route.fulfill(json=dict(descriptor=json.dumps(descriptor), owned=False, maintainer=True))
@@ -170,6 +174,30 @@ def check_maintainers(page):
     page.goto("https://hub.test/")
     expect(page.locator("#cards .blank")).to_be_visible()
     page.click('[data-route="releases"]')
+    expect(page.locator(".release-list .version-badge")).to_have_text("v1.0.0")
+    expect(page.locator(".release-list .scope-badge")).to_have_text("本团队")
+    page.click("[data-access]")
+    expect(page.locator("#generate")).to_be_visible()
+    expect(page.locator("#newScope")).to_have_count(0)
+    pending = []
+    page.route("**/links", lambda route: pending.append(route))
+    with page.expect_request("**/links"):
+        page.click("#generate")
+    expect(page.locator("#shareVersion")).to_be_disabled(timeout=900)
+    expect(page.locator('[data-share-tab="team"]')).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(page.locator("#sheet")).to_be_visible()
+    pending.pop().fulfill(json=dict(token="example", expires_at=1900000000))
+    expect(page.locator("#secret")).to_have_value("https://hub.test/#share=example")
+    page.click("#done")
+    page.select_option("#shareVersion", "0.9.0")
+    expect(page.locator("#generate")).to_have_count(0)
+    page.click('[data-share-tab="scope"]')
+    expect(page.locator("#shareVersion")).to_have_count(0)
+    expect(page.locator("#newScope")).to_have_value("team")
+    page.click('[data-share-tab="link"]')
+    expect(page.locator("#shareVersion")).to_have_value("0.9.0")
+    page.click("#close")
     page.click("[data-review]")
     for name in ["peer", "dev"]:
         page.fill("#maintainers input", name)

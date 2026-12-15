@@ -18,6 +18,10 @@ def fixture(route):
             {"id": "one", "label": "团队一", "role": "admin"},
             {"id": "two", "label": "团队二", "role": "member"},
         ]})
+    if path == "api/admin/tenants":
+        return route.fulfill(json=[dict(id="one", label="团队一")])
+    if path == "api/t/one/members":
+        return route.fulfill(json=[dict(user="admin", role="admin"), dict(user="dev", role="publisher")])
     if path == "api/sessions":
         return route.fulfill(json=[dict(id="test", label="Laptop", expires=1800000000, kind="cli")])
     if path == "api/device/approve":
@@ -160,7 +164,7 @@ def check(page):
     page.goto("https://hub.test/")
     for width in (320, 390, 768, 910, 1350):
         page.set_viewport_size({"width": width, "height": 800})
-        for route, ready in [("metrics", ".stats"), ("admin", "#member"),
+        for route, ready in [("metrics", ".stats"), ("admin", "[data-grant]"),
                              ("releases", ".panel"), ("market", "#cards .blank")]:
             page.click(f'[data-route="{route}"]')
             page.wait_for_selector(ready)
@@ -179,6 +183,22 @@ def check(page):
         expect(page.locator("#logout")).to_be_hidden()
         if width in (320, 1350):
             check_install(page)
+    page.click('[data-route="admin"]')
+    expect(page.locator("[data-grant]")).to_be_in_viewport()
+    page.click('[data-manage-team="one"]')
+    expect(page.locator("[data-edit]")).to_be_in_viewport()
+    page.click("[data-edit]")
+    expect(page.locator("#member [name=username]")).to_have_value("dev")
+    expect(page.locator("#member [name=role]")).to_have_value("publisher")
+    page.select_option("#member [name=role]", "member")
+    with page.expect_request(lambda r: r.method == "PUT" and r.url.endswith("/one/members")) as change:
+        page.click("#member button")
+    assert change.value.post_data_json == dict(username="dev", role="member")
+    expect(page.locator("#sheet")).to_be_hidden()
+    page.select_option("#adminTenant", "two")
+    expect(page.locator('[data-view="members"]')).to_have_count(0)
+    page.select_option("#adminTenant", "one")
+    expect(page.locator("[data-edit]")).to_be_visible()
     page.click('[data-route="metrics"]')
     page.click("#account summary")
     page.select_option("#tenant", "two")

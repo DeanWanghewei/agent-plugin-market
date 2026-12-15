@@ -8,6 +8,15 @@ const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
 let user, selectedTenant, page = "market", routeVersion = 0;
 let catalogRevision = 0, shareToken = "", marketView = "catalog";
 const scopes = {platform:"平台公开", team:"本团队", restricted:"受限"};
+const statusLabels = {hidden:"已隐藏", pending:"待所有者确认", published:"已发布", rejected:"已驳回", withdrawn:"已下架", revoked:"已撤销"};
+const versionBadge = version => `<code class="version-badge">v${escape(version)}</code>`;
+const scopeBadge = scope => `<span class="scope-badge ${escape(scope)}">${scopes[scope] || "未设置"}</span>`;
+function shareSummary(v) {
+  if (!v) return "—";
+  const accepted = v.grants.filter(g=>g.status==="active").length;
+  const pending = v.grants.length - accepted;
+  return [v.link && "授权链接", accepted && accepted+" 个团队", pending && pending+" 个待接受"].filter(Boolean).join(" · ") || "无额外分享";
+}
 const scopeOptions = value => Object.entries(scopes).map(([key,label]) =>
   `<option value="${key}" ${key === value ? "selected" : ""}>${label}</option>`).join("");
 if (location.hash.startsWith("#share=")) {
@@ -353,7 +362,7 @@ async function openRelease(source, name, version, versions = []) {
   detail({...data, ...result, versions});
 }
 
-async function show(next) {
+async function show(next, adminView) {
   const revision = ++routeVersion;
   const role = selectedTenant?.role;
   const routes = [["market", "资源市场"]];
@@ -419,7 +428,7 @@ async function show(next) {
   if (page === "releases") return releases(revision);
   if (page === "metrics") return metrics(revision);
   if (page === "updates") return systemUpdates(revision);
-  return admin(revision);
+  return admin(revision, adminView);
 }
 
 const kinds = {skill:"Skill", mcp:"MCP", role:"角色", prompt:"提示词", rule:"规则", agent:"智能体", workflow:"工作流", team:"智能体团队"};
@@ -684,9 +693,10 @@ async function catalog() {
   }
   $("cards").innerHTML = items.map(({manifest, installs30d, comments}, index) => `<article><div class="cardhead">
     <span class="tag ${manifest.type === "mcp" ? "ok" : escape(manifest.type)}">${kinds[manifest.type]}</span>
-    <h3>${escape(manifest.title)}</h3></div><p>${escape(manifest.description)}</p><div class="btm">
-    <span>${escape(items[index].tenant)} · v${escape(manifest.version)} · ${scopes[items[index].scope] || "本团队"}
-      ${marketView.startsWith("me/") || marketView==="shared" ? escape(pathsLabel(items[index].paths)) : ""}
+    <h3>${escape(manifest.title)}</h3></div><p>${escape(manifest.description)}</p>
+    <div class="resource-facts">${versionBadge(manifest.version)} ${scopeBadge(items[index].scope || "team")}
+      ${marketView.startsWith("me/") || marketView==="shared" ? escape(pathsLabel(items[index].paths)) : ""}</div>
+    <div class="btm"><span>${escape(items[index].tenant)}
       ${comments == null ? "" : ` · ${installs30d} 人安装 · ${comments} 条评论`}
       ${items[index].status && items[index].status!=="published" ? " · 进入版本管理" : ""}</span>
     <button class="link" data-detail="${index}">查看详情 →</button></div></article>`).join("");
@@ -793,7 +803,7 @@ function detail(item) {
   const doc = isDocument(meta);
   dialog(kinds[meta.type] + "详情", `
     <h1>${escape(meta.title)}</h1>
-    <div class="row audience"><span>${escape(item.tenant)} · ${scopes[item.scope] || "本团队"} · ${escape(pathsLabel(item.paths))}</span>
+    <div class="row audience"><span>${escape(item.tenant)} ${scopeBadge(item.scope || "team")} ${escape(pathsLabel(item.paths))}</span>
       ${item.owned && canMaintain(item) ? '<button id="accessPanel">分享与权限</button>' : ""}
       ${item.versions?.length>1 ? `<select id="versions">${item.versions.map(v => `<option ${v===meta.version?"selected":""}>${escape(v)}</option>`).join("")}</select>` : ""}</div>
     <div id="detailMain">
@@ -1427,13 +1437,26 @@ async function releases(revision) {
   });
   $("page").innerHTML = `<div class="title"><h1>${role === "member" ? "我的提交" : "版本管理"}</h1>${["admin","publisher"].includes(role)
     ? '<button id="publish" class="primary">发布资源</button>' : ""}</div>
-    <section class="panel">${items.map(({descriptor, status, submitter, review_note, scope}, index) => `
-      <div class="line row spread"><span><strong>${escape(descriptor.manifest.title)}</strong> · ${kinds[descriptor.manifest.type]}
-      · ${escape(tenant())} · ${scopes[scope]} · v${escape(descriptor.manifest.version)} · ${escape(submitter)}
-      ${review_note ? "<br>" + escape(review_note) : ""}</span>
-      <span class="tag">${({hidden:"已隐藏", pending:"待所有者确认", published:"已发布", rejected:"已驳回", withdrawn:"已下架", revoked:"已撤销"})[status]}</span>
-      ${updates.get(descriptor.manifest.name) === index ? `<button data-update="${index}">更新版本</button>` : ""}
-      <button data-review="${index}">查看</button></div>`).join("") || "<p>暂无版本</p>"}</section>`;
+    <section class="panel release-list">${items.length ? `<table>
+      <thead><tr><th>资源 / 提交人</th><th>版本</th><th>发布状态</th><th>基础权限</th><th>此版本分享</th><th>操作</th></tr></thead>
+      <tbody>${items.map((item,index)=>{
+        const {descriptor:{manifest:m},status,submitter,review_note,scope,shares} = item;
+        const sharing = shares?.find(v=>v.version===m.version);
+        return `<tr>
+          <td><strong>${escape(m.title)}</strong><small>${kinds[m.type]} · ${escape(tenant())}/${escape(m.name)} · ${escape(submitter)}</small>
+            ${review_note ? `<small>${escape(review_note)}</small>` : ""}</td>
+          <td>${versionBadge(m.version)}${item.current_version===m.version?'<small class="current-version">当前版本</small>':""}</td>
+          <td>${statusLabels[status] || "未知"}</td><td>${scopeBadge(scope)}</td>
+          <td>${shareSummary(sharing)}</td>
+          <td><div class="release-actions">
+            ${updates.get(m.name)===index ? `<button data-update="${index}">更新版本</button>` : ""}
+            ${canOwn() && item.owner===user.username ? `<button data-access="${index}">分享与权限</button>` : ""}
+            <button data-review="${index}">查看</button></div></td></tr>`;
+      }).join("")}</tbody></table>` : "<p>暂无版本</p>"}</section>`;
+  for (const button of $("page").querySelectorAll("[data-access]")) {
+    const meta = items[button.dataset.access].descriptor.manifest;
+    button.onclick = task(()=>permissions(tenant(),meta.name,meta.version));
+  }
   if ($("publish")) $("publish").onclick = task(() => publish());
   for (const button of $("page").querySelectorAll("[data-update]")) {
     const item = items[button.dataset.update];
@@ -1492,7 +1515,7 @@ function review(item) {
     if (item.hidden_reason) actions.restore = "恢复整个资源";
     else actions.hide = "隐藏整个资源";
   }
-  dialog("管理版本", `<p>${escape(tenant())} · ${scopes[item.scope]} ${owner?'<button id="reviewAccess">分享与权限</button>':""}</p><h3>${escape(meta.title)} · v${escape(meta.version)}</h3>
+  dialog("管理版本", `<p>${escape(tenant())} ${scopeBadge(item.scope)} ${owner?'<button id="reviewAccess">分享与权限</button>':""}</p><h3>${escape(meta.title)} · v${escape(meta.version)}</h3>
     ${item.hidden_reason ? `<p class="hint">管理员已隐藏整个资源 · ${escape(item.hidden_reason)}</p>` : ""}
     ${item.base_version ? `<p>提交时的原版本 · ${escape(item.base_version === "none" ? "暂无可用版本" : item.base_version)}</p>` : ""}
     <p>${escape(meta.description)}</p><p class="source">制品摘要 ${escape(data.sha256)}</p>
@@ -1626,56 +1649,6 @@ async function systemUpdates(revision) {
   await refresh();
 }
 
-async function admin(revision) {
-  const canManage = selectedTenant?.role === "admin";
-  const [platform, members] = await Promise.all([
-    user.superAdmin ? api("/admin/tenants") : [],
-    canManage ? api(tenantAPI("/members")) : [],
-  ]);
-  if (revision !== routeVersion) return;
-  $("page").innerHTML = `<div class="title"><h1>团队管理</h1></div><div class="split">
-    ${canManage ? `<section class="panel"><h2>${escape(selectedTenant.label)} · 成员</h2>
-      ${members.map((item) => `<div class="line row spread"><span>${escape(item.user)}</span><span class="tag">${roleNames[item.role]}</span></div>`).join("")}
-      <form id="member"><label class="field">用户名<input name="username" required></label>
-      <label class="field">角色<select name="role">${Object.entries(roleNames).map(([key,label]) =>
-          `<option value="${key}">${label}</option>`).join("")}<option value="remove">移除成员</option></select></label>
-      <button class="primary">保存角色</button></form></section>` : ""}
-    ${user.superAdmin ? `<section class="panel"><h2>平台管理 · 全部团队</h2>
-      ${platform.map((item) => `<div class="line">${escape(item.label)} · ${escape(item.id)} ${item.needs_admin?"待补充管理员":""} <button data-grant="${escape(item.id)}">补充管理员</button></div>`).join("")}
-      <form id="create"><label class="field">团队标识<input name="id" required pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>
-      <label class="field">名称<input name="label" required></label>
-      <label class="field">首位管理员 用户名<input name="admin" required></label>
-      <button class="primary">创建团队</button></form></section>` : ""}</div>`;
-  for (const button of $("page").querySelectorAll("[data-grant]")) {
-    button.onclick = () => {
-      const id = button.dataset.grant;
-      dialog("补充管理员 · " + escape(id), `<form id="grant">
-        <label class="field">已登录的账号<input name="username" required></label>
-        <label class="field">操作理由<input name="reason" required maxlength="500"></label>
-        <button>授予管理员权限</button></form>`);
-      $("grant").onsubmit = task(async event => {
-        await post("/admin/tenants/" + safe(id) + "/admins", Object.fromEntries(new FormData(event.currentTarget)));
-        $("sheet").close();
-        await start();
-      });
-    };
-  }
-  if ($("create")) $("create").onsubmit = task(async (event) => {
-    await post("/admin/tenants", Object.fromEntries(new FormData(event.currentTarget)));
-    if (revision !== routeVersion) return;
-    const updated = await api("/me");
-    if (revision !== routeVersion) return;
-    user = updated;
-    selectedTenant ||= user.tenants[0];
-    await show("admin");
-  });
-  await teamControls(revision,canManage);
-  if ($("member")) $("member").onsubmit = task(async (event) => {
-    await post(tenantAPI("/members"), Object.fromEntries(new FormData(event.currentTarget)), "PUT");
-    if (revision === routeVersion) await show("admin");
-  });
-}
-
 const expiry = seconds => new Date(seconds * 1000).toLocaleString();
 const pathsLabel = paths => (paths || []).map(path => ({
   owner:"所有者", maintainer:"共同维护者", platform:"平台公开", team:"来源团队", link:"个人领取"
@@ -1686,59 +1659,110 @@ function governanceSummary(item) {
     .map(v => `v${v.version} · ${v.link ? "链接已开启" : "无链接"} · ${v.grants.map(g => g.consumer_tenant + (g.status==="pending"?" 待接受":" 已接受")).join("、") || "无团队授权"} · 引用 ${v.references.join("、") || "无"}`)].join("\n");
 }
 
-async function permissions(source,name,version,message="") {
+async function permissions(source,name,version,message="",tab="link",snapshot=null) {
   const path = `/t/${safe(source)}/plugins/${safe(name)}`;
-  const state = await api(path+"/access");
+  const wasOpen = $("sheet").open;
+  const entry = $("drawer").firstElementChild;
+  const route = routeVersion;
+  const state = snapshot || await api(path+"/access");
+  if ((wasOpen && !$("sheet").open) || route!==routeVersion || entry!==$("drawer").firstElementChild) return;
   const {revision,versions,scope,hidden,maintainers} = state;
   const v = versions.find(row => row.version===version);
+  if (!v) throw new Error("找不到此版本，请刷新列表");
   const base = releasePath({sourceTenant:source,name,version});
   const enabled = state.sharing && v.status==="published" && !hidden && scope!=="platform";
   const impact = governanceSummary({...state,shares:versions});
-  const audience = scope==="restricted" ? (maintainers.length ? "仅维护人员" : "仅自己") : scopes[scope];
-  const extra = [v.link && "有效链接领取人", ...v.grants.filter(g=>g.status==="active").map(g=>g.label+"成员")].filter(Boolean);
-  dialog("分享与权限", `<h3>${escape(source)}/${escape(name)}</h3>
-    <p>${escape(message)}</p><p>基础范围 · ${audience} ${escape(maintainers.join("、"))}。管理员和审阅者仍可审查归档。</p>
-    <label class="field">应用于全部在架版本<select id="newScope">${scopeOptions(scope)}</select></label>
-    <label><input type="checkbox" id="stopAll"> 同时撤销所有版本的链接、授权和待接受邀请</label>
-    <pre class="code">${escape(impact)}</pre><button id="applyScope">保存范围</button>
-    <section class="section"><label class="field">分享版本 · 不含后续更新<select id="shareVersion">
-      ${versions.map(r => `<option value="${escape(r.version)}" ${version===r.version?"selected":""}>${escape(r.version)} · ${escape(r.status)}</option>`).join("")}</select></label>
-    <p>${v.status==="published"?"可用受众 · "+escape([extra.length && scope==="restricted"?"维护人员":audience,...extra].join("、")):"当前版本不在架"}</p>
-    <p>接收人可下载完整归档和脚本。引用标识 ${escape(v.references.join("、") || "无")}，引用权限需逐人核验。MCP 服务仍需自身认证。</p>
-    <button id="ordinary"><span>复制普通地址</span></button> 已有权限的人可打开。
-    <h3>授权链接</h3><p>${v.link ? expiry(v.link.expires_at)+" 到期 · "+v.link.claims+" 人领取" : "未开启"}
-    ${scope==="team"?" · 本团队仍可直接使用":""}</p>
-    ${enabled ? `<select id="days"><option>1</option><option selected>7</option><option>30</option></select> 天
-      <button id="generate">${v.link?"重置":"创建"}授权链接</button>` : "<p>仅本团队或受限的在架版本可新建分享。</p>"}
-    ${v.link?'<button id="revokeLink">关闭链接</button>':""}
-    <h3>团队授权</h3>${v.grants.map(g=>`<label class="line"><input type="checkbox" data-grant-id="${g.id}">
-      ${escape(g.label)} · ${escape(g.consumer_tenant)} · ${g.status==="active"?"已接受":"待接受 · "+expiry(g.expires_at)+" 到期"}</label>`).join("") || "暂无团队授权"}
-    ${v.grants.length?'<button id="cancelGrants">取消或撤销选中项</button>':""}
-    ${enabled?`<label class="field">分享给团队<input type="search" id="findTeam" placeholder="搜索名称或团队标识"></label>
+  const reasons = !state.sharing ? "平台已暂停分享。" : hidden ? "资源已隐藏，无法分享。" :
+    v.status!=="published" ? "此版本未在架，无法分享。" : "平台公开的版本可直接复制普通地址，无需新建授权。";
+  const descriptions = {
+    restricted:"仅所有者和共同维护者可直接使用",
+    team:"来源团队的成员可直接使用",
+    platform:"所有登录用户可直接使用"
+  };
+  const scopeForm = `<h3>基础权限 · 全部版本</h3>
+    <p>更改会影响所有在架版本，后续版本也会继承。管理员和审阅者仍可审查归档。</p>
+    <label class="field">谁可以直接使用<select id="newScope">${scopeOptions(scope)}</select></label>
+    <p id="scopeHint"></p>
+    <label class="line"><input type="checkbox" id="stopAll"> 同时撤销所有版本的授权链接、团队授权和待接受邀请</label>
+    <details><summary>查看各版本的分享与引用</summary><pre class="code">${escape(impact)}</pre></details>
+    <button class="primary" id="applyScope">保存基础权限</button>`;
+  const linkForm = `<div class="row spread share-block"><div><strong>普通地址</strong><p>仅已有权限的人能打开，不授予新权限。</p></div>
+    <button id="ordinary"><span>复制普通地址</span></button></div>
+    <div class="share-block"><strong>授权链接</strong>
+    <p>${v.link ? expiry(v.link.expires_at)+" 到期 · "+v.link.claims+" 人领取" : "未开启"}</p>
+    ${enabled ? `<p>获得链接的登录用户可领取此版本，转发后他人也能领取。</p>
+      <div class="row"><label>有效期 <select id="days"><option value="1">1 天</option><option value="7" selected>7 天</option><option value="30">30 天</option></select></label>
+      <button class="primary" id="generate">${v.link?"重置":"创建"}授权链接</button></div>` : `<p>${reasons}</p>`}
+    ${v.link?'<button id="revokeLink">关闭链接</button>':""}</div>`;
+  const teamForm = `<div class="share-block"><div class="row spread"><strong>团队授权（${v.grants.length}）</strong>
+    ${enabled?'<button id="findTargets" class="primary">邀请团队</button>':""}</div>
+    ${v.grants.map(g=>`<label class="line"><input type="checkbox" data-grant-id="${g.id}">
+      ${escape(g.label)} · ${escape(g.consumer_tenant)} · ${g.status==="active"?"已接受":"待接受 · "+expiry(g.expires_at)+" 到期"}</label>`).join("") || "<p>此版本还没有团队授权或待接受邀请。</p>"}
+    ${v.grants.length?'<button id="cancelGrants">撤销选中授权或邀请</button>':""}
+    ${enabled?`<section id="targetPicker" hidden><label class="field">选择接收团队<input type="search" id="findTeam" placeholder="搜索名称或团队标识"></label>
       <div id="candidates"></div><div class="row"><button id="prevTargets">上一页</button><button id="nextTargets">下一页</button>
       <button id="reuse">沿用上一版已接受团队</button><button id="clearTargets">清空</button></div>
-      <div id="selection"></div><button class="primary" id="invite" disabled>发送邀请</button>`:""}</section>`);
-  const selector = $("shareVersion");
-  selector.onchange = task(() => permissions(source,name,selector.value));
-  attachCopy($("ordinary"), resourceURL(name+"@"+version,source));
-  const refresh = msg => permissions(source,name,version,msg);
+      <div id="selection"></div><button class="primary" id="invite" disabled>发送邀请</button></section>`:`<p>${reasons}</p>`}</div>`;
+  const tabs = {link:"链接分享",team:"团队授权",scope:"基础权限"};
+  dialog("分享与权限", `<div id="sharingPanel">
+    <div class="row spread"><strong>${escape(source)}/${escape(name)}</strong>${scopeBadge(scope)}</div>
+    <p>${descriptions[scope]}${scope==="restricted" && maintainers.length ? "（共同维护者："+escape(maintainers.join("、"))+"）":""}</p>
+    <div class="share-tabs">${Object.entries(tabs).map(([key,label])=>
+      `<button data-share-tab="${key}" aria-pressed="${key===tab}">${label}</button>`).join("")}</div>
+    ${message?`<p role="status">${escape(message)}</p>`:""}
+    ${tab==="scope" ? scopeForm : `<div class="share-version">
+      <label>分享版本 <select id="shareVersion">${versions.map(r=>`<option value="${escape(r.version)}" ${version===r.version?"selected":""}>v${escape(r.version)} · ${statusLabels[r.status]}</option>`).join("")}</select></label>
+      <span>仅此版本，不含后续更新</span></div>
+      <p>额外分享　${shareSummary(v)}</p>
+      ${tab==="link"?linkForm:teamForm}
+      <p class="share-note">接收人可下载完整归档和脚本。引用资源需单独授权${v.references.length?"（"+escape(v.references.join("、"))+"）":""}。MCP 服务仍需自身认证。</p>`}
+    </div>`);
+  const selector = $("sharingPanel");
+  for (const button of selector.querySelectorAll("[data-share-tab]")) {
+    if (button.dataset.shareTab!==tab) button.onclick=task(()=>permissions(source,name,version,"",button.dataset.shareTab,state));
+  }
+  if ($("shareVersion")) $("shareVersion").onchange = task(e=>permissions(source,name,e.target.value,"",tab,state));
+  if ($("ordinary")) attachCopy($("ordinary"), resourceURL(name+"@"+version,source));
+  if ($("newScope")) {
+    $("newScope").onchange=$("stopAll").onchange=()=>{
+      $("scopeHint").textContent=descriptions[$("newScope").value]+($("stopAll").checked?"。将撤销所有额外分享。":"。保留现有分享。");
+    };
+    $("newScope").onchange();
+  }
+  const refresh = (msg, origin=selector) => origin.isConnected && $("sheet").open &&
+    route===routeVersion && permissions(source,name,version,msg,tab);
   async function change(url,data,method) {
+    const controls = [...selector.querySelectorAll("button:enabled, select:enabled, input:enabled")];
+    const sheet = $("sheet");
+    const preventClose = event => event.preventDefault();
+    // The server returns the link token only once.
+    if (url===base+"/links") {
+      controls.push($("close"));
+      sheet.addEventListener("cancel",preventClose);
+    }
+    controls.forEach(control=>control.disabled=true);
     try {
-      return await post(url,{...data,revision},method);
+      const result = await post(url,{...data,revision},method);
+      if (page==="releases" && route===routeVersion) {
+        task(()=>releases(route))();
+      }
+      return result;
     } catch (err) {
       if ((err.status===409 || !err.status) && selector.isConnected && $("sheet").open) await refresh("请核对最新授权状态，未自动重试。");
       throw err;
+    } finally {
+      sheet.removeEventListener("cancel",preventClose);
+      controls.forEach(control=>control.disabled=false);
     }
   }
-  $("applyScope").onclick = task(async () => {
+  if ($("applyScope")) $("applyScope").onclick = task(async () => {
     const next = $("newScope").value, revoke = $("stopAll").checked;
     if (!confirm(impact+"\n改为"+scopes[next]+"，影响全部在架历史版及后续版本。"+
       (next==="platform"?"所有登录账号（含外部）可下载完整 ZIP。":"")+
       (next!=="restricted"?"本团队可见历史评论。":"")+(revoke?"撤销所有分享，基础范围仍生效。":"保留现有分享。"))) return;
     await change(path+"/access",{scope:next,revoke_all:revoke},"PUT");
     await refresh("范围已保存");
-    if (page==="market") await catalog();
-    else if (page==="releases") await releases(routeVersion);
+    if (page==="market" && route===routeVersion) await catalog();
   });
   if ($("generate")) $("generate").onclick = task(async () => {
     if (v.link && !confirm("旧链接及所有领取权限将失效，确认重置？")) return;
@@ -1750,7 +1774,7 @@ async function permissions(source,name,version,message="") {
     secret.value = location.origin + "/#share=" + result.token;
     $("copySecret").onclick = task(async () => {secret.select(); await copyText(secret.value,$("copySecret")); $("copySecret").textContent="已复制";});
     $("sheet").addEventListener("close",()=>{secret.value="";},{once:true});
-    $("done").onclick = task(()=>{secret.value=""; return refresh();});
+    $("done").onclick = task(()=>{secret.value=""; return refresh("",secret);});
   });
   if ($("revokeLink")) $("revokeLink").onclick = task(async () => {
     if (!confirm("关闭链接并终止所有依赖该链接的领取权限？")) return;
@@ -1763,7 +1787,7 @@ async function permissions(source,name,version,message="") {
     await change(base+"/team-grants/batch",{action:"revoke",grant_ids:ids});
     await refresh();
   });
-  if (!enabled) return;
+  if (!$("findTargets")) return;
   const picked = new Map();
   let offset=0, serial=0;
   const used = id => v.grants.some(g=>g.consumer_tenant===id);
@@ -1805,81 +1829,342 @@ async function permissions(source,name,version,message="") {
     const result=await change(base+"/team-grants/batch",{action:"invite",target_ids:[...picked.keys()]});
     await refresh(`新增 ${result.created.length}，跳过 ${result.unchanged.length}`);
   });
-  await search();
+  $("findTargets").onclick=task(async()=>{
+    $("targetPicker").hidden=false;
+    $("findTeam").focus();
+    await search();
+  });
 }
-async function teamControls(revision,manage) {
+
+async function admin(revision, requested) {
   const root = tenantAPI("");
-  const [directory,mine,settings,joins,inbox,creates,accounts] = await Promise.all([
-    api("/teams?purpose=join"),api("/me/team-requests"),
-    manage && api(root+"/settings"),manage && api(root+"/join-requests"),manage && api(root+"/share-inbox"),
-    user.superAdmin && api("/admin/team-requests"),user.superAdmin && api("/admin/users")
-  ]);
-  if (revision!==routeVersion) return;
-  const decisions = (rows,type) => rows.map(r=>`<div class="line">${escape(r.label)} · ${escape(r.tenant)} · ${escape(r.applicant)}
-    <p>${escape(r.reason)}</p>${["approve","reject"].map((action,i)=>`<button data-request="${type}" data-id="${r.id}" data-action="${action}">${i?"驳回":"批准"}</button>`).join("")}</div>`).join("") || "暂无申请";
-  $("page").insertAdjacentHTML("afterbegin",`<div class="split">
-    <section class="panel"><h2>我的团队</h2>${user.tenants.map(t=>`<p>${escape(t.label)} · ${escape(t.id)} · ${roleNames[t.role]}
-      <button data-leave="${escape(t.id)}">退出团队</button></p>`).join("") || "尚未加入团队"}
-      <h3>加入团队</h3><form id="joinTeam"><label class="field">搜索开放申请的团队<input id="joinQuery" type="search"></label>
-      <select required name="team" aria-label="选择团队"></select><label class="field">理由<input name="reason" required maxlength="500"></label><button>申请加入</button></form></section>
-    <section class="panel"><h2>申请创建团队</h2><form id="askTeam">
+  const groups = [
+    ["平台", user.superAdmin && { teams: "全部团队", creates: "建队审批", accounts: "用户管理" }],
+    [
+      "当前团队",
+      selectedTenant?.role === "admin" && {
+        members: "成员管理",
+        joins: "入队审批",
+        inbox: "共享邀请",
+        settings: "基本设置",
+      },
+    ],
+    ["个人", { mine: "已加入的团队", requests: "申请记录" }],
+  ].filter(([, items]) => items);
+  const views = Object.assign({}, ...groups.map(([, items]) => items));
+  const view = Object.hasOwn(views, requested) ? requested : Object.keys(views)[0];
+  $("page").innerHTML = `<div class="title"><h1>团队管理</h1>
+    ${
+      user.tenants.length
+        ? `<label>当前团队 <select id="adminTenant">${user.tenants
+            .map(
+              (t) =>
+                `<option value="${escape(t.id)}" ${tenant() === t.id ? "selected" : ""}>${escape(t.label)} · ${escape(t.id)} · ${roleNames[t.role]}</option>`,
+            )
+            .join("")}</select></label>`
+        : ""
+    }</div>
+    <div class="team-layout"><aside>${groups
+      .map(
+        ([label, items]) => `<strong>${label}</strong>
+      ${Object.entries(items)
+        .map(
+          ([key, name]) =>
+            `<button data-view="${key}" ${view === key ? 'aria-current="page"' : ""}>${name}</button>`,
+        )
+        .join("")}`,
+      )
+      .join("")}</aside>
+      <section class="panel" id="teamPanel"><h2>${views[view]}</h2>正在加载…</section></div>`;
+  const actions = (attribute, fn) => {
+    for (const el of $("page").querySelectorAll("[data-" + attribute + "]"))
+      el.onclick = task(() => fn(el.dataset));
+  };
+  actions("view", (d) => show("admin", d.view));
+  const selectTeam = (id) => {
+    selectedTenant = user.tenants.find((t) => t.id === id);
+    sessionStorage.setItem("agpmTenant", tenant());
+    return show("admin", selectedTenant.role === "admin" ? "members" : "mine");
+  };
+  if ($("adminTenant")) $("adminTenant").onchange = task((event) => selectTeam(event.target.value));
+  const managed = new Set(user.tenants.filter((t) => t.role === "admin").map((t) => t.id));
+  const manageButton = (id) => managed.has(id) ? `<button data-manage-team="${escape(id)}">管理成员</button> ` : "";
+  const paths = {
+    teams: "/admin/tenants",
+    creates: "/admin/team-requests",
+    accounts: "/admin/users",
+    members: root + "/members",
+    joins: root + "/join-requests",
+    inbox: root + "/share-inbox",
+    settings: root + "/settings",
+    requests: "/me/team-requests",
+  };
+  const panel = $("teamPanel");
+  let rows;
+  try {
+    rows = view === "mine" ? user.tenants : await api(paths[view]);
+  } catch (error) {
+    if (revision !== routeVersion) return;
+    panel.innerHTML = `<h2>${views[view]}</h2><p>${escape(error.message)}</p><button id="retryTeam">重新加载</button>`;
+    $("retryTeam").onclick = task(() => show("admin", view));
+    return;
+  }
+  if (revision !== routeVersion) return;
+  const refresh = async (path, data, method, next = view) => {
+    await post(path, data, method);
+    if (revision !== routeVersion) return;
+    const updated = await api("/me");
+    if (revision !== routeVersion) return;
+    $("sheet").close();
+    selectedTenant = updated.tenants.find((t) => t.id === tenant()) || updated.tenants[0];
+    user = updated;
+    await show("admin", next);
+  };
+  const render = (body, buttons = "") => {
+    panel.innerHTML = `<div class="row spread"><h2>${views[view]} ${Array.isArray(rows) ? `<small>${rows.length}</small>` : ""}</h2>${buttons}</div>${body}`;
+  };
+  const list = (headers, cells, empty) =>
+    rows.length
+      ? `<table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
+    <tbody>${rows
+      .map(
+        (r, i) =>
+          `<tr>${cells(r, i)
+            .map((c) => `<td>${c}</td>`)
+            .join("")}</tr>`,
+      )
+      .join("")}</tbody></table>`
+      : `<p class="muted">${empty}</p>`;
+  if (view === "teams") {
+    render(
+      list(
+        ["团队名称", "标识", "管理员", "操作"],
+        (t) => [
+          escape(t.label),
+          escape(t.id),
+          t.needs_admin ? "待补充" : "已配置",
+          `${manageButton(t.id)}<button data-grant="${escape(t.id)}">补充管理员</button>`,
+        ],
+        "暂无团队",
+      ),
+      '<button class="primary" id="newTeam">创建团队</button>',
+    );
+    $("newTeam").onclick = () => {
+      dialog(
+        "创建团队",
+        `<form id="create"><label class="field">团队标识<input name="id" required pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>
+      <label class="field">名称<input name="label" required></label>
+      <label class="field">首位管理员 用户名<input name="admin" required></label>
+      <button class="primary">创建团队</button></form>`,
+      );
+      $("create").onsubmit = task((e) => refresh(paths.teams, Object.fromEntries(new FormData(e.currentTarget))));
+    };
+    actions("grant", (d) => {
+      const id = d.grant;
+      dialog(
+        "补充管理员 · " + escape(id),
+        `<form id="grant">
+        <label class="field">已登录的账号<input name="username" required></label>
+        <label class="field">操作理由<input name="reason" required maxlength="500"></label>
+        <button>授予管理员权限</button></form>`,
+      );
+      $("grant").onsubmit = task((e) =>
+        refresh(paths.teams + "/" + safe(id) + "/admins", Object.fromEntries(new FormData(e.currentTarget))),
+      );
+    });
+  } else if (view === "members") {
+    render(
+      list(
+        ["用户名", "角色", "操作"],
+        (r, i) => [
+          escape(r.user),
+          roleNames[r.role],
+          r.user === user.username
+            ? "本人"
+            : `<button data-edit="${i}">修改角色</button> <button data-remove="${i}">移除</button>`,
+        ],
+        "暂无成员",
+      ),
+      '<button class="primary" id="newMember">添加成员</button>',
+    );
+    const edit = (item) => {
+      dialog(
+        item ? "修改角色" : "添加成员",
+        `<form id="member"><label class="field">用户名<input name="username" required
+        ${item ? `readonly value="${escape(item.user)}"` : 'placeholder="已登录过市场的账号"'}></label>
+        <label class="field">角色<select name="role">${Object.entries(roleNames)
+          .map(
+            ([key, label]) =>
+              `<option value="${key}" ${key === (item?.role || "member") ? "selected" : ""}>${label}</option>`,
+          )
+          .join("")}</select></label>
+        <button class="primary">保存角色</button></form>`,
+      );
+      $("member").onsubmit = task((e) => {
+        const data = Object.fromEntries(new FormData(e.currentTarget));
+        if (!item && rows.some((r) => r.user === data.username.trim()))
+          throw new Error("该账号已在团队中，请从列表修改角色");
+        return refresh(paths.members, data, "PUT");
+      });
+    };
+    $("newMember").onclick = () => edit();
+    actions("edit", (d) => edit(rows[d.edit]));
+    actions("remove", (d) => {
+      const username = rows[d.remove].user;
+      if (confirm("确认从 " + selectedTenant.label + " 移除 " + username + "？"))
+        return refresh(paths.members, { username, role: "remove" }, "PUT");
+    });
+  } else if (view === "mine" || view === "requests") {
+    render(
+      view === "mine"
+        ? list(
+            ["名称", "标识", "角色", "操作"],
+            (t) => [
+              escape(t.label),
+              escape(t.id),
+              roleNames[t.role],
+              `${manageButton(t.id)}<button data-leave="${escape(t.id)}">退出团队</button>`,
+            ],
+            "尚未加入团队",
+          )
+        : `${
+            rows
+              .map(
+                (
+                  r,
+                  i,
+                ) => `<p>${escape(r.tenant)} · ${r.kind === "join" ? "加入" : "创建"} · ${{ pending: "待处理", approved: "已批准", rejected: "已驳回", cancelled: "已撤回" }[r.status]}
+      ${escape(r.decision_reason)} ${r.status === "pending" ? `<button data-cancel="${i}">撤回</button>` : ""}</p>`,
+              )
+              .join("") || "暂无申请"
+          }`,
+      '<div class="row"><button id="askCreate">申请创建团队</button><button class="primary" id="askJoin">加入团队</button></div>',
+    );
+    $("askCreate").onclick = () => {
+      dialog(
+        "申请创建团队",
+        `<form id="askTeam">
       <label class="field">名称<input name="label" required></label><label class="field">团队标识<input name="requested_slug" maxlength="50" required></label>
-      <label class="field">用途<input name="purpose" required maxlength="500"></label><button>提交申请</button></form>
-      <h3>我的申请</h3>${mine.map((r,i)=>`<p>${escape(r.tenant)} · ${r.kind==="join"?"加入":"创建"} · ${({pending:"待处理",approved:"已批准",rejected:"已驳回",cancelled:"已撤回"})[r.status]}
-      ${escape(r.decision_reason)} ${r.status==="pending"?`<button data-cancel="${i}">撤回</button>`:""}</p>`).join("")||"暂无申请"}</section>
-    ${manage?`<section class="panel"><h2>团队设置 · ${escape(tenant())}</h2><form id="teamSettings">
+      <label class="field">用途<input name="purpose" required maxlength="500"></label><button>提交申请</button></form>`,
+      );
+      $("askTeam").onsubmit = task((e) =>
+        refresh("/team-requests", Object.fromEntries(new FormData(e.currentTarget)), "POST", "requests"),
+      );
+    };
+    $("askJoin").onclick = task(async () => {
+      const directory = await api("/teams?purpose=join");
+      if (revision !== routeVersion) return;
+      dialog(
+        "加入团队",
+        `<form id="joinTeam"><label class="field">搜索开放申请的团队<input id="joinQuery" type="search"></label>
+      <select required name="team" aria-label="选择团队"></select><label class="field">理由<input name="reason" required maxlength="500"></label><button>申请加入</button></form>`,
+      );
+      $("joinQuery").oninput = () => {
+        const q = $("joinQuery").value.toLowerCase();
+        $("joinTeam").elements.team.innerHTML =
+          directory
+            .filter((t) => !user.tenants.some((r) => r.id === t.id) && (t.label + t.id).toLowerCase().includes(q))
+            .map((t) => `<option value="${escape(t.id)}">${escape(t.label)} · ${escape(t.id)}</option>`)
+            .join("") || '<option value="">暂无可申请的团队</option>';
+      };
+      $("joinQuery").oninput();
+      $("joinTeam").onsubmit = task((e) =>
+        refresh(
+          "/t/" + safe(e.currentTarget.elements.team.value) + "/join-requests",
+          { reason: e.currentTarget.elements.reason.value },
+          "POST",
+          "requests",
+        ),
+      );
+    });
+    actions(
+      "leave",
+      (d) =>
+        confirm("退出 " + d.leave + "？团队授予的权限将失效。") && refresh("/t/" + safe(d.leave) + "/leave", {}),
+    );
+    actions("cancel", (d) => {
+      const r = rows[d.cancel];
+      return refresh(
+        (r.kind === "join" ? "/t/" + safe(r.tenant) + "/join-requests" : "/team-requests") + "/" + r.id + "/cancel",
+        {},
+      );
+    });
+  } else if (view === "settings") {
+    const settings = rows;
+    render(`<form id="teamSettings">
       <label class="field">名称<input name="label" required value="${escape(settings.label)}"></label>
       <label class="field">简介<input name="description" value="${escape(settings.description)}"></label>
-      <label class="line"><input type="checkbox" name="join" ${settings.allow_join_requests?"checked":""}> 允许搜索并申请加入</label>
-      <label class="line"><input type="checkbox" name="invite" ${settings.accept_invitations?"checked":""}> 接收共享邀请（关闭会取消未决邀请）</label>
-      <button>保存团队设置</button></form><h3>加入申请</h3>${decisions(joins,"join")}</section>
-      <section class="panel"><h2>共享邀请</h2>${inbox.map(r=>`<div class="line"><strong>${escape(r.title)}</strong> · ${escape(r.type)}
-      <p>${escape(r.tenant)}/${escape(r.name)}@${escape(r.version)} · ${r.status==="active"?"已接受":expiry(r.expires_at)+" 到期"}</p>
+      <label class="line"><input type="checkbox" name="join" ${settings.allow_join_requests ? "checked" : ""}> 允许搜索并申请加入</label>
+      <label class="line"><input type="checkbox" name="invite" ${settings.accept_invitations ? "checked" : ""}> 接收共享邀请（关闭会取消未决邀请）</label>
+      <button>保存团队设置</button></form>`);
+    $("teamSettings").onsubmit = task((e) => {
+      const f = e.currentTarget.elements;
+      return refresh(
+        root + "/settings",
+        {
+          label: f.label.value,
+          description: f.description.value,
+          allow_join_requests: f.join.checked,
+          accept_invitations: f.invite.checked,
+          revision: settings.revision,
+        },
+        "PUT",
+      );
+    });
+  } else if (view === "accounts") {
+    render(
+      `${rows
+        .map(
+          (r, i) => `<div class="line">${escape(r.label)} · ${escape(r.name)} · ${escape(r.roles)}
+      ${r.name !== user.username ? `<button data-status="${i}">${r.disabled_at ? "恢复" : "停用"}</button>` : ""}</div>`,
+        )
+        .join("")}`,
+    );
+    actions("status", (d) => {
+      const r = rows[d.status],
+        reason = prompt(
+          r.disabled_at
+            ? "请复核原角色 " + (r.roles || "无") + "，填写恢复原因"
+            : "将撤销所有会话和个人领取，请填写停用原因",
+        );
+      if (reason)
+        return refresh("/admin/users/" + safe(r.name) + "/status", { disabled: !r.disabled_at, reason }, "PUT");
+    });
+  } else if (view === "inbox") {
+    render(
+      `${
+        rows
+          .map(
+            (r) => `<div class="line"><strong>${escape(r.title)}</strong> · ${escape(r.type)}
+      <p>${escape(r.tenant)}/${escape(r.name)}@${escape(r.version)} · ${r.status === "active" ? "已接受" : expiry(r.expires_at) + " 到期"}</p>
       <p class="source">权限 ${escape(r.permissions || "无")} · SHA256 ${escape(r.sha256)}</p>
-      ${(r.status==="active"?["unsubscribe"]:["accept","decline"]).map(a=>`<button data-inbox="${r.id}" data-action="${a}">${({accept:"接受",decline:"拒绝",unsubscribe:"退订"})[a]}</button>`).join("")}</div>`).join("")||"暂无共享邀请"}</section>`:""}
-    ${user.superAdmin?`<section class="panel"><h2>平台管理 · 创建申请</h2>${decisions(creates,"create")}</section>
-      <section class="panel"><h2>用户管理</h2>${accounts.map((r,i)=>`<div class="line">${escape(r.label)} · ${escape(r.name)} · ${escape(r.roles)}
-      ${r.name!==user.username?`<button data-status="${i}">${r.disabled_at?"恢复":"停用"}</button>`:""}</div>`).join("")}</section>`:""}
-    </div>`);
-  const refresh = async(path,data,method) => {
-    await post(path,data,method);
-    if (revision!==routeVersion) return;
-    const updated = await api("/me");
-    if (revision!==routeVersion) return;
-    selectedTenant = updated.tenants.find(t=>t.id===tenant()) || updated.tenants[0];
-    user=updated;
-    await show("admin");
-  };
-  const actions = (attribute,fn) => {
-    for (const el of $("page").querySelectorAll("[data-"+attribute+"]")) el.onclick=task(()=>fn(el.dataset));
-  };
-  actions("leave",d=>confirm("退出 "+d.leave+"？团队授予的权限将失效。") && refresh("/t/"+safe(d.leave)+"/leave",{}));
-  actions("status",d=>{
-    const r=accounts[d.status], reason=prompt(r.disabled_at?"请复核原角色 "+(r.roles||"无")+"，填写恢复原因":"将撤销所有会话和个人领取，请填写停用原因");
-    if (reason) return refresh("/admin/users/"+safe(r.name)+"/status",{disabled:!r.disabled_at,reason},"PUT");
-  });
-  actions("cancel",d=>{
-    const r=mine[d.cancel];
-    return refresh((r.kind==="join"?"/t/"+safe(r.tenant)+"/join-requests":"/team-requests")+"/"+r.id+"/cancel",{});
-  });
-  actions("request",d=>{
-    const reason=d.action==="reject"?prompt("驳回理由"):"";
-    if (reason!==null) return refresh((d.request==="join"?root+"/join-requests":"/admin/team-requests")+"/"+d.id+"/decision",{decision:d.action,reason});
-  });
-  actions("inbox",d=>refresh(root+"/share-inbox/"+d.inbox+"/decision",{decision:d.action}));
-  $("joinQuery").oninput=()=>{
-    const q=$("joinQuery").value.toLowerCase();
-    $("joinTeam").elements.team.innerHTML=directory.filter(t=>!user.tenants.some(r=>r.id===t.id) && (t.label+t.id).toLowerCase().includes(q))
-      .map(t=>`<option value="${escape(t.id)}">${escape(t.label)} · ${escape(t.id)}</option>`).join("");
-  };
-  $("joinQuery").oninput();
-  $("joinTeam").onsubmit=task(e=>refresh("/t/"+safe(e.currentTarget.elements.team.value)+"/join-requests",{reason:e.currentTarget.elements.reason.value}));
-  $("askTeam").onsubmit=task(e=>refresh("/team-requests",Object.fromEntries(new FormData(e.currentTarget))));
-  if (manage) $("teamSettings").onsubmit=task(e=>{
-    const f=e.currentTarget.elements;
-    return refresh(root+"/settings",{label:f.label.value,description:f.description.value,allow_join_requests:f.join.checked,
-      accept_invitations:f.invite.checked,revision:settings.revision},"PUT");
-  });
+      ${(r.status === "active" ? ["unsubscribe"] : ["accept", "decline"]).map((a) => `<button data-inbox="${r.id}" data-action="${a}">${{ accept: "接受", decline: "拒绝", unsubscribe: "退订" }[a]}</button>`).join("")}</div>`,
+          )
+          .join("") || "暂无共享邀请"
+      }`,
+    );
+    actions("inbox", (d) => refresh(root + "/share-inbox/" + d.inbox + "/decision", { decision: d.action }));
+  } else {
+    const decisions = (rows, type) =>
+      rows
+        .map(
+          (r) => `<div class="line">${escape(r.label)} · ${escape(r.tenant)} · ${escape(r.applicant)}
+    <p>${escape(r.reason)}</p>${["approve", "reject"].map((action, i) => `<button data-request="${type}" data-id="${r.id}" data-action="${action}">${i ? "驳回" : "批准"}</button>`).join("")}</div>`,
+        )
+        .join("") || "暂无申请";
+    render(decisions(rows, view === "joins" ? "join" : "create"));
+    actions("request", (d) => {
+      const reason = d.action === "reject" ? prompt("驳回理由") : "";
+      if (reason !== null)
+        return refresh(
+          (d.request === "join" ? root + "/join-requests" : "/admin/team-requests") + "/" + d.id + "/decision",
+          { decision: d.action, reason },
+          "POST",
+          d.request === "create" && d.action === "approve" ? "teams" : view,
+        );
+    });
+  }
+  actions("manage-team", (d) => selectTeam(d.manageTeam));
 }
 
 task(start)();
