@@ -233,7 +233,7 @@ def check_downloads(page):
     page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text }")
     page.click("#client")
     expect(page.locator("#clientTarget")).to_have_value("windows-amd64")
-    for target, check in (("windows-amd64", "Get-FileHash"), ("linux-amd64", "sha256sum"), ("darwin-arm64", "shasum")):
+    for target, check in (("windows-amd64", "Get-AgpmSha256"), ("linux-amd64", "sha256sum"), ("darwin-arm64", "shasum")):
         page.select_option("#clientTarget", target)
         expect(page.locator("#drawer a[download]")).to_have_attribute("href", "/api/client/download/" + target)
         page.click("#copyClient")
@@ -248,9 +248,11 @@ def check_downloads(page):
     page.click('[data-kind="skill"]')
     page.click("[data-detail]")
     prompt = page.locator("#installPrompt").text_content()
-    assert "Get-FileHash" in prompt and "windows-amd64" in prompt and "npm install" not in prompt
+    assert "Get-AgpmSha256" in prompt and "windows-amd64" in prompt and "npm install" not in prompt
     assert "先执行下方 PATH" not in prompt
-    assert prompt.index("Get-FileHash") < prompt.index("$env:Path")
+    assert "[System.Security.Cryptography.SHA256]::Create()" in prompt and "Get-FileHash" not in prompt
+    for path in ("$tmp", "$dest"):
+        assert prompt.index("Get-AgpmSha256 " + path) < prompt.index("& $dest --version") < prompt.index("$env:Path")
     page.click("#manual summary")
     page.fill("#skillsDir", "agent's folder")
     expect(page.locator("#command")).to_contain_text("--skills-dir 'agent''s folder'")

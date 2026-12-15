@@ -868,6 +868,14 @@ function nativeInstall(info, target) {
     const command = String.raw`& {
   $ErrorActionPreference = 'Stop'
   if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Requires Windows x64' }
+  function Get-AgpmSha256([string]$filePath) {
+    $algorithm = [System.Security.Cryptography.SHA256]::Create()
+    try {
+      $stream = [IO.File]::OpenRead($filePath)
+      try { [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '') }
+      finally { $stream.Dispose() }
+    } finally { $algorithm.Dispose() }
+  }
   $dir = "${dir}"
   [IO.Directory]::CreateDirectory($dir) | Out-Null
   $tmp = Join-Path $dir ("agpm-" + [guid]::NewGuid() + ".exe")
@@ -876,10 +884,10 @@ function nativeInstall(info, target) {
     if (Test-Path -LiteralPath $dest) {
       $file = Get-Item -LiteralPath $dest
       if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-          (Get-FileHash -LiteralPath $dest).Hash -ne '${sha256}') { throw 'Existing file differs' }
+          (Get-AgpmSha256 $dest) -ne '${sha256}') { throw 'Existing file differs' }
     } else {
       curl.exe -fsS${bypass} '${url}' -o $tmp
-      if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $tmp).Hash -ne '${sha256}') { throw 'Download or SHA-256 check failed' }
+      if ($LASTEXITCODE -ne 0 -or (Get-AgpmSha256 $tmp) -ne '${sha256}') { throw 'Download or SHA-256 check failed' }
       [IO.File]::Move($tmp, $dest)
     }
     & $dest --version
