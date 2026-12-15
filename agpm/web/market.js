@@ -766,16 +766,19 @@ function installOptions(id, legend, choices) {
 
 function installPanel(item) {
   const {manifest, source, sha256, tenant} = item;
+  const scopes = [["user", "个人全局"], ["project", "当前项目"]];
+  if (manifest.type === "skill") scopes.push(["universal", "个人通用"]);
   return `<section class="install-block">
     <div class="install-config">
       <h3>让 Agent 安装</h3>
       <p>把提示语发给你正在使用的 Agent。它会核对安装方式、准备客户端并检查结果。首次登录需授权。</p>
-      ${installOptions("scope", "安装范围", [["user", "个人全局"], ["project", "当前项目"]])}
+      ${installOptions("scope", "安装范围", scopes)}
       <p id="pathTip"></p>
     </div>
     <details class="fold" id="installPreview"><summary>预览 Agent 安装提示语</summary>
       <pre class="code" id="installPrompt"></pre></details>
     <details class="fold" id="manual"><summary>手动安装</summary>
+      <div id="manualTarget">
       <label class="field">目标 Agent
         <input id="target" list="agentExamples" placeholder="输入标识，如 dsh，留空在终端选择" autocomplete="off" spellcheck="false">
         <datalist id="agentExamples"><option value="codex">Codex</option><option value="zcode">ZCode</option></datalist>
@@ -784,6 +787,7 @@ function installPanel(item) {
         <input id="skillsDir" placeholder="默认 .agents/skills，ZCode 默认 .zcode/skills" spellcheck="false">
       </label><p id="dirHint"></p>` :
       "<p>Codex 和 ZCode 由客户端写入配置。其他 Agent 请按自身的 MCP 接入方式注册命令输出的 stdio 启动参数。</p>"}
+      </div>
       <div class="code" id="command"></div>${actionButton("copy", "复制命令")}</details>
     <details class="fold"><summary>来源与权限</summary>
       <p class="source">${sourceLabel(source)}</p>
@@ -952,13 +956,15 @@ agpm login --market ${location.origin}`;
 
 function installPrompt(item, args, scope) {
   const skill = item.manifest.type === "skill";
-  const destination = scope === "project" ? "当前项目，请在项目根目录执行" : "个人全局";
+  const universal = scope === "universal";
+  const destination = universal ? "个人通用" : scope === "project" ? "当前项目，请在项目根目录执行" : "个人全局";
   const inputs = skill ? "" : " 按预演结果用 --set KEY=VALUE 指定非敏感输入，或采用有效默认值。含 secret 时把命令交给我在本机交互终端完成，绝不通过参数或聊天传递密钥。";
   const adapt = skill ?
     `检查 SKILL.md、脚本和配置中的绝对路径（如 /Users/、/home/、C:\\Users\\）和失效引用。区分示例和真实引用。优先通过目录外的本地配置或环境变量修复。不要在 Skill 目录内增删文件。不要把本机绝对路径写进共享文件。若必须改文件，先验证安装，再在原目录中把包内引用改为相对插件或脚本位置的路径。不要新增副本、改名、改校验记录或覆盖已有修改。只有在实际修改文件且核对全部差异后，才运行 agpm adapt ${args} --yes 登记适配。` :
     `运行 agpm inspect ${args} 核对入口及脱敏变量。只通过声明的输入项适配失效的绝对路径，必要时运行 agpm configure ${args} --set KEY=VALUE（非交互配置加 --yes，保留已有密钥，更换密钥由我在终端交互完成）。不要改启动器、运行目录或安装记录。`;
-  return `请帮我安装并适配这个 ${kinds[item.manifest.type]}，范围为${destination}。${chooseAgent}
-${skill ? skillTarget : trustMcp}
+  return `请帮我安装并适配这个 ${kinds[item.manifest.type]}，范围为${destination}。${universal ?
+    `安装到 ~/.agents/skills/${item.manifest.name}，保留 --agent universal 作为维护标识。只安装一次，不要改装到其他目录。已有同名安装时先核对原标识。` :
+    chooseAgent + "\n" + (skill ? skillTarget : trustMcp)}
 
 1. ${setupPrompt(item.tenant)}
 
@@ -969,7 +975,7 @@ agpm install ${args}
 3. ${scanLimits}
 ${adapt}
 
-4. ${skill ? "另行确认当前 Agent 能发现该 Skill。" : "仅在我同意启动后执行以下命令。"}验证安装，复查引用能否解析，报告安装位置、修改内容、验证结果和未解决项。未测试的功能请明确标注。
+4. ${universal ? "仅支持该目录的 Agent 可发现此技能，未确认加载时不要宣称已生效。" : skill ? "另行确认当前 Agent 能发现该 Skill。" : "仅在我同意启动后执行以下命令。"}验证安装，复查引用能否解析，报告安装位置、修改内容、验证结果和未解决项。未测试的功能请明确标注。
 agpm verify ${args}${skill ? "" : " --yes"}`;
 }
 
@@ -997,7 +1003,14 @@ function attachInstall(item) {
   const resetCommand = attachCopy($("copy"), $("command"));
   const base = `${item.tenant}/${item.manifest.name}@${item.manifest.version} --tenant ${item.tenant} --market ${location.origin}`;
   const scope = () => $("scope").querySelector(":checked").value;
+  const universalArgs = base + " --scope user --agent universal";
   const renderCommand = () => {
+    if (scope() === "universal") {
+      $("copy").disabled = false;
+      $("command").textContent = "agpm install " + universalArgs;
+      resetCommand();
+      return;
+    }
     const target = $("target").value.trim();
     const directory = $("skillsDir")?.value.trim();
     let error = "";
@@ -1016,9 +1029,14 @@ function attachInstall(item) {
   };
   const renderScope = () => {
     const selected = scope();
-    $("installPrompt").textContent = installPrompt(item, base + " --scope " + selected + " --agent AGENT", selected);
+    const universal = selected === "universal";
+    $("manualTarget").hidden = universal;
+    const args = universal ? universalArgs : base + " --scope " + selected + " --agent AGENT";
+    $("installPrompt").textContent = installPrompt(item, args, selected);
     resetPrompt();
-    $("pathTip").textContent = (selected === "project" ? "请在目标项目中发起对话。" : "安装后可跨项目使用。") +
+    $("pathTip").textContent = universal ?
+      `安装到 ~/.agents/skills/${item.manifest.name}，供支持该目录的 Agent 跨项目使用。后续用 --agent universal 维护。` :
+      (selected === "project" ? "请在目标项目中发起对话。" : "安装后可跨项目使用。") +
       (item.manifest.type === "skill" ? "多个 Agent 可能读取 .agents/skills 下的技能。" : "");
     if ($("dirHint")) $("dirHint").textContent = "请填写相对于" + (selected === "project" ? "项目根目录" : "用户主目录") + "的路径，无需附加技能名。";
     renderCommand();

@@ -77,6 +77,7 @@ agpm list --all</pre>
 <p>打开 Skill 或 MCP 详情，点击「复制 Agent 安装提示语」，粘贴到正在使用的 Agent 对话中。默认给当前 Agent 安装，范围为「个人全局」。如果只想在一个项目中使用，复制前切换到「当前项目」，在目标项目里发起对话。提示语会带上市场、团队和版本，也可以先展开预览。</p>
 <p>目标 Agent 可自行填写，例如 <code>antigravity</code>、<code>dsh</code>。标识由小写字母或数字组成，单词间可加连字符，最长 64 个字符。<code>agpm doctor</code> 只检测内置适配。请先确认目标 Agent 支持所选资源和范围。</p>
 <ul>
+<li>在 Skill 详情选择「个人通用」，可安装到 <code>~/.agents/skills/技能名</code>，供支持该目录的 Agent 跨项目使用。维护时沿用 <code>--scope user --agent universal</code>。若已安装，运行 <code>agpm list --all</code> 核对并沿用原标识。</li>
 <li>Skill 默认放在 <code>.agents/skills</code>，ZCode 默认放在 <code>.zcode/skills</code>。如有不同，在手动安装中填写 Skill 父目录或用 <code>--skills-dir</code> 指定相对路径。个人范围从用户主目录算起，项目范围从项目根目录算起。多个 Agent 共用同一目录时只需安装一次，后续用原标识维护。</li>
 <li>Codex 和 ZCode 的原生 MCP 配置由客户端维护。其他支持本地 stdio 的 Agent 需在确认信任后，按自身方式注册 <code>agpm inspect</code> 输出的 <code>command</code> 和 <code>args</code>。参数变化时同步更新，卸载时在 Agent 中移除注册。请在 Agent 内确认加载情况。</li>
 </ul>

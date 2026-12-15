@@ -1,4 +1,5 @@
 .venv/
+# Local runtime data and environment-specific notes (.var/notes/)
 .var/
 __pycache__/
 *.egg-info/

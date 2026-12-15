@@ -312,6 +312,30 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}'
         self.assertFalse(Path(".zcode").exists())
         self.assertFalse(Path(".agents").exists())
 
+    def test_universal_user_skill(self):
+        data = bundle({"SKILL.md": skill()})
+        self.release(data)
+        options = " --scope user --agent universal"
+        args = " team/demo@1.0.0" + options
+        target = Path.home() / ".agents/skills/demo"
+        self.assertEqual(self.command("install" + args + " --dry-run"), 0)
+        self.assertFalse(target.exists())
+        for _ in range(2):
+            self.assertEqual(self.command("install" + args + " --yes"), 0)
+        self.assertTrue((target / "SKILL.md").is_file())
+        self.assertEqual(self.command("install team/demo --scope user --agent codex --yes"), 1)
+        self.assertEqual(self.command("verify" + args), 0)
+        self.meta["version"] = "2.0.0"
+        self.release(bundle({"SKILL.md": skill() + b"next"}))
+        self.assertEqual(self.command("update team/demo@2.0.0" + options + " --yes"), 0)
+        self.assertEqual((target / "SKILL.md").read_bytes(), skill() + b"next")
+        self.meta["version"] = "1.0.0"
+        self.release(data)
+        self.assertEqual(self.command("rollback team/demo" + options + " --yes"), 0)
+        self.assertEqual((target / "SKILL.md").read_bytes(), skill())
+        self.assertEqual(self.command("uninstall" + args + " --yes"), 0)
+        self.assertFalse(target.exists())
+
     def test_shared_skill_and_invalid_paths(self):
         self.release(bundle({"SKILL.md": skill()}))
         install = "install team/demo --scope user --agent dsh --yes"

@@ -165,6 +165,7 @@ python -m zipfile -c /tmp/agpm-glossary.zip /tmp/agpm-glossary/SKILL.md
 
 `--agent` 接受自定义标识，例如 `antigravity`、`dsh` 或 `my-agent`。用小写字母或数字，单词之间可加连字符，最长 64 个字符。标识用于本机维护和安装统计。`agpm doctor` 仅探测内置适配的 Codex 和 ZCode。新 Agent 无需在市场登记，先核对其支持的资源类型和范围。
 
+- **个人通用 Skill** 在详情页选择「个人通用」，或运行 `agpm install team/demo --scope user --agent universal`（替换团队和技能名）。只安装一份到 `~/.agents/skills/demo`，支持该目录的 Agent 可跨项目读取。更新、回退和卸载沿用 `--scope user --agent universal`。已有同名安装请用 `agpm list --all` 查看原标识并沿用。
 - **Skill** 默认使用 `.agents/skills`，ZCode 使用 `.zcode/skills`。其他目录用 `--skills-dir` 指定相对用户主目录或项目根目录的父目录，客户端会追加技能名。多个 Agent 读取同一目录时只安装一次，用原标识维护。更新、回退、验证和卸载沿用登记的目录。
 - **本地 stdio MCP** 对 Codex 和 ZCode，客户端直接维护原生配置。对其他 Agent，客户端在自己的状态目录保存启动参数。确认信任后，按目标 Agent 的方式注册 `agpm inspect` 输出的 `command` 和 `args`，保留参数顺序和边界。更新、重配或回退后核对参数，卸载时同步移除原生注册。安装统计记录本机写入，握手通过只说明启动器可用，加载结果需在 Agent 中确认。
 

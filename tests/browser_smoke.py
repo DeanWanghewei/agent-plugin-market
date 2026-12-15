@@ -71,6 +71,16 @@ def check_install(page):
     assert "agpm market add hub-test https://hub.test --tenant one" in prompt and "--tailnet" not in prompt
     assert "不要在非交互子进程" in prompt and "~/.ssh" in prompt
     assert "不要把本机绝对路径写进共享文件" in prompt
+    expect(page.locator('#scope [value="universal"]')).to_have_count(1)
+    page.check('#scope [value="universal"]')
+    primary.click()
+    shared = page.evaluate("window.copied")
+    command = "one/demo@1.2.3 --tenant one --market https://hub.test --scope user --agent universal"
+    assert "agpm install " + command + " --dry-run" in shared
+    assert "agpm install " + command in shared.splitlines()
+    assert "agpm verify " + command in shared and "agpm adapt " + command in shared
+    assert "~/.agents/skills/demo" in shared and "--agent AGENT" not in shared
+    expect(page.locator("#command")).to_have_text("agpm install " + command)
     page.check('#scope [value="project"]')
     expect(page.locator("#copyInstallPrompt")).to_have_text("复制 Agent 安装提示语")
     box = page.locator("#sheet").bounding_box()
@@ -103,6 +113,14 @@ def check_install(page):
     page.fill("#target", "antigravity")
     page.fill("#skillsDir", "../elsewhere")
     expect(page.locator("#copy")).to_be_disabled()
+    page.check('#scope [value="universal"]')
+    expect(page.locator("#target")).to_be_hidden()
+    expect(page.locator("#skillsDir")).to_be_hidden()
+    page.click("#copy")
+    assert page.evaluate("window.copied") == "agpm install " + command
+    page.check('#scope [value="project"]')
+    expect(page.locator("#skillsDir")).to_have_value("../elsewhere")
+    expect(page.locator("#copy")).to_be_disabled()
     folder = "custom agent's/skills"
     page.fill("#skillsDir", folder)
     page.click("#copy")
@@ -134,6 +152,7 @@ def check_install(page):
     page.click("[data-detail]")
     expect(page.locator("#target")).to_be_hidden()
     page.click("#manual summary")
+    expect(page.locator('#scope [value="universal"]')).to_have_count(0)
     expect(page.locator("#skillsDir")).to_have_count(0)
     page.fill("#target", "zcode")
     expect(page.locator("#command")).to_have_text(f"agpm install {base} --agent zcode --scope user")
