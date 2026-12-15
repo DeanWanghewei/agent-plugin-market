@@ -1591,22 +1591,45 @@ async function metrics(revision) {
   await load();
 }
 
+function updateProgress(progress) {
+  const {stage, downloaded, total, packageSize} = progress || {};
+  const bytes = n => n < 1024 ? n + " B" : n < 1048576 ?
+    (n / 1024).toFixed(1) + " KiB" : (n / 1048576).toFixed(2) + " MiB";
+  const known = total > 0 && downloaded <= total;
+  const percent = known ? Math.floor(downloaded * 100 / total) : null;
+  const detail = downloaded != null ?
+    `已下载 ${bytes(downloaded)}${known ? ` / ${bytes(total)} · ${percent}%` : " · 总大小未知"}` :
+    stage === "即将重启服务" ? "服务将短暂中断，随后会自动重连，请勿重复提交。" :
+    packageSize ? `已下载 ${bytes(packageSize)}，校验通过。旧版本仍可使用，安装可能需要几分钟。` : "页面会自动更新，请稍候。";
+  return `<div class="update-status" role="status">
+    <strong>${escape(stage || "正在等待升级器处理")}…</strong>
+    <progress aria-label="${known ? "下载进度" : "操作进度"}" ${known ? `value="${downloaded}" max="${total}"` : ""}></progress>
+    ${detail}</div>`;
+}
+
 async function systemUpdates(revision) {
   const active = () => revision === routeVersion && page === "updates";
   const time = at => at ? new Date(at * 1000).toLocaleString() : "尚未检查";
   const label = item => "v" + item.version + " · " + (item.commit || "本地部署").slice(0, 10);
+  let reconnects = 0;
   const refresh = async (retry = false) => {
     if (!active()) return;
     let data;
     try {
       data = await api("/admin/updates");
     } catch (err) {
-      if (!active() || !retry || [401,403].includes(err.status)) throw err;
-      $("page").textContent = "服务切换中，正在重新连接…";
+      if (!active()) return;
+      if (!retry || (err.status && err.status < 500)) throw err;
+      reconnects++;
+      $("page").innerHTML = `<h1>系统升级</h1><section class="panel" role="status">
+        <strong>正在重新连接服务…</strong>
+        <p>服务可能正在重启或网络暂时中断。第 ${reconnects} 次连接未成功${err.status ? "（HTTP " + err.status + "）" : ""}，3 秒后自动重试。</p>
+        ${reconnects >= 10 ? "仍无法确认升级结果，请检查网络和服务日志。" : ""}</section>`;
       setTimeout(task(() => refresh(true)), 3000);
       return;
     }
     if (!active()) return;
+    reconnects = 0;
     const {enabled, busy, latest, previous, error} = data;
     const cached = latest && previous && ["build", "commit", "sha256"].every(key => latest[key] === previous[key]);
     $("page").innerHTML = `<div class="title"><h1>系统升级</h1>
@@ -1615,8 +1638,9 @@ async function systemUpdates(revision) {
       <h2>当前版本 · ${escape(label(data))}</h2>
       ${!enabled ? "<p>尚未启用 Linux 升级器。请参考仓库 deploy/README.md 完成首次部署。</p>" : `
         <p>${escape(data.repo || "GitHub Releases")} · 上次检查 ${time(data.checked)}</p>
-        ${busy ? '<p role="status">正在处理，请稍候。服务重启时页面将自动重连。</p>' : ""}
-        ${error && !busy ? `<p role="alert">${escape(error)}</p>` : ""}
+        ${busy ? updateProgress(data.progress) : ""}
+        ${!busy && !error && data.result ? `<div class="update-status" role="status">${escape(data.result)}</div>` : ""}
+        ${error && !busy ? `<div class="update-status" role="alert"><strong>${escape(error)}</strong><br>排查后点击“检查更新”，再确认目标版本。</div>` : ""}
         ${latest ? `<h3>${data.available ? "可升级" : "暂无更高版本"} · ${escape(label(latest))}</h3>
           <p>${escape(latest.notes)}</p>` : ""}
         <div class="row">
@@ -1645,7 +1669,7 @@ async function systemUpdates(revision) {
         }
       });
     }
-    if (busy) setTimeout(task(() => refresh(true)), 2500);
+    if (busy) setTimeout(task(() => refresh(true)), 800);
   };
   await refresh();
 }

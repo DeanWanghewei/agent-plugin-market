@@ -284,9 +284,37 @@ def check_downloads(page):
     expect(page.locator("#clientTarget option[value=windows-amd64]")).to_be_disabled()
 
 
+def check_updates(page):
+    state = dict(enabled=True, busy=True, version="1.0.0", history=[],
+                 progress=dict(stage="正在下载安装包", downloaded=1048576, total=4194304))
+    page.route("**/*", fixture)
+    page.route("**/api/admin/updates", lambda route: route.fulfill(json=state))
+    page.goto("https://hub.test/")
+    page.click('[data-route="updates"]')
+    expect(page.locator(".update-status")).to_contain_text("1.00 MiB / 4.00 MiB · 25%")
+    expect(page.locator("progress")).to_have_attribute("value", "1048576")
+    expect(page.locator("#checkUpdate")).to_be_disabled()
+    del state["progress"]["total"]
+    expect(page.locator(".update-status")).to_contain_text("总大小未知")
+    expect(page.locator("progress[value]")).to_have_count(0)
+    state.update(progress=dict(stage="正在安装服务和依赖"))
+    expect(page.locator(".update-status")).to_contain_text("正在安装")
+    state.update(progress=dict(stage="即将重启服务"))
+    expect(page.locator(".update-status")).to_contain_text("即将重启")
+    page.route("**/api/admin/updates", lambda route: route.fulfill(status=503), times=1)
+    expect(page.locator("#page")).to_contain_text("正在重新连接服务")
+    state.update(busy=False, error="启动目标版本并检查服务失败 · 目标版本未通过健康检查")
+    expect(page.locator(".update-status")).to_contain_text("未通过健康检查")
+    expect(page.locator("#checkUpdate")).to_be_enabled()
+    state.update(error="", result="升级成功，服务已恢复")
+    page.click('[data-route="updates"]')
+    expect(page.locator(".update-status")).to_contain_text("升级成功")
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
+        check_updates(browser.new_page())
         check(browser.new_page())
         check_downloads(browser.new_page())
         browser.close()

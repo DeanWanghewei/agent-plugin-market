@@ -927,3 +927,20 @@ article .resource-facts + .btm {margin-top:0}
 #candidates {max-height:200px;overflow:auto;margin-bottom:12px}
 #selection {display:flex;flex-wrap:wrap;gap:6px}
 #sharingPanel .share-note {border-top:1px solid var(--b);padding-top:14px;margin-bottom:0}
+
+.update-status {
+  margin: 16px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--b);
+  border-left: 4px solid var(--g);
+  border-radius: 9px;
+  font-variant-numeric: tabular-nums;
+}
+.update-status[role="alert"] { border-left-color: #d66a31; }
+.update-status progress {
+  display: block;
+  width: 100%;
+  height: 16px;
+  margin: 8px 0;
+  accent-color: var(--g);
+}

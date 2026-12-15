@@ -1,6 +1,7 @@
 """Single-node Linux release supervisor. Runs under a dedicated, non-root systemd user."""
 import argparse
 import base64
+import errno
 import fcntl
 import hashlib
 import ipaddress
@@ -20,11 +21,44 @@ from contextlib import closing
 from urllib.parse import urlsplit
 
 import httpx
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
 class StaleTarget(ValueError):
     pass
+
+
+def failure_reason(error):
+    # Only expose known messages. URLs and subprocess output can contain secrets.
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"发布服务器返回 HTTP {error.response.status_code}，请检查发布地址、访问权限和请求限额"
+    if isinstance(error, (httpx.TimeoutException, subprocess.TimeoutExpired)):
+        return "操作超时，请检查网络和软件源后重试"
+    if isinstance(error, httpx.HTTPError):
+        return "无法完成下载，请检查网络、代理和证书"
+    if isinstance(error, InvalidSignature):
+        return "发布签名无效，请核对发布公钥和来源"
+    if isinstance(error, PermissionError):
+        return "文件访问被拒绝，请检查升级器账号权限"
+    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+        return "磁盘空间不足，请清理后重试"
+    if isinstance(error, subprocess.CalledProcessError):
+        reasons = {b"ProxyError": "代理连接失败", b"CERTIFICATE_VERIFY_FAILED": "证书验证失败",
+                   b"No matching distribution": "软件源没有兼容的依赖包", b"Read timed out": "软件源响应超时",
+                   b"No space left on device": "磁盘空间不足", b"Permission denied": "安装目录权限不足"}
+        return next((msg for key, msg in reasons.items() if key in (error.stderr or b"")),
+                    f"安装命令退出码 {error.returncode}，请检查 Python 环境和软件源")
+    if isinstance(error, (KeyError, json.JSONDecodeError)):
+        return "发布信息不完整或格式错误，请核对发布文件"
+    return {"Release digest mismatch": "安装包 SHA-256 校验不一致，请核对发布文件",
+            "Invalid release": "发布信息与仓库不符或格式错误",
+            "Release exceeds limit": "发布文件超过大小限制",
+            "Unexpected redirect": "下载地址跳转到不受信任的站点",
+            "Too many redirects": "下载地址重定向次数过多",
+            "Insufficient space for snapshot and recovery": "备份和恢复所需磁盘空间不足",
+            "Health check failed": "目标版本未通过健康检查，请核对当前版本和服务日志"
+            }.get(str(error), f"{type(error).__name__}，请查看升级器日志")
 
 
 def sync_directory(directory):
@@ -108,7 +142,12 @@ class Supervisor:
             self.health_tls = ssl.create_default_context(cafile=cert)
             self.tls_args = ["--ssl-certfile", cert, "--ssl-keyfile", key, "--no-proxy-headers"]
 
-    def fetch(self, endpoint, limit, binary=False):
+    def progress(self, stage, **details):
+        if self.state.get("busy"):
+            self.state["progress"] = dict(stage=stage, **details)
+            save(self.path, self.state)
+
+    def fetch(self, endpoint, limit, binary=False, *, track=False):
         headers = {"Accept": "application/octet-stream" if binary else "application/vnd.github+json"}
         if token := os.getenv("AGPM_UPDATE_TOKEN_FILE"):
             headers["Authorization"] = "Bearer " + Path(token).read_text().strip()
@@ -125,10 +164,16 @@ class Supervisor:
                         continue
                     result.raise_for_status()
                     data = bytearray()
+                    length = result.headers.get("content-length", "")
+                    total = int(length) if re.fullmatch(r"[0-9]{1,10}", length) and not result.headers.get("content-encoding") else None
+                    next_report = 0
                     for chunk in result.iter_bytes():
                         data.extend(chunk)
                         if len(data) > limit:
                             raise ValueError("Release exceeds limit")
+                        if track and time.monotonic() >= next_report:
+                            self.progress("正在下载安装包", downloaded=len(data), total=total)
+                            next_report = time.monotonic() + 0.5
                     return bytes(data)
         raise ValueError("Too many redirects")
 
@@ -139,7 +184,9 @@ class Supervisor:
         return info, assets[f'agent_hub_market-{info["version"]}-py3-none-any.whl']
 
     def prepare(self, info, asset):
-        wheel = self.fetch(asset, 256 * 2**20, True)
+        self.progress("正在下载安装包", downloaded=0)
+        wheel = self.fetch(asset, 256 * 2**20, True, track=True)
+        self.progress("正在校验安装包", downloaded=len(wheel), total=len(wheel))
         if hashlib.sha256(wheel).hexdigest() != info["sha256"]:
             raise ValueError("Release digest mismatch")
         directory = Path(tempfile.mkdtemp(prefix="build-", dir=self.root))
@@ -156,6 +203,8 @@ class Supervisor:
             for cmd in ([sys.executable, "-I", "-m", "venv", str(directory)],
                         [str(directory / "bin/python"), "-I", "-m", "pip", "--no-input", "install",
                          "--only-binary=:all:", "--no-cache-dir", f"{package}[server]"]):
+                self.progress("正在创建安装环境" if cmd[3] == "venv" else "正在安装服务和依赖",
+                              packageSize=len(wheel))
                 result = subprocess.run(cmd, env=env, timeout=600, cwd=directory,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 if result.returncode:
@@ -262,13 +311,19 @@ class Supervisor:
 
     def switch(self, target):
         old = self.state["current"]
+        self.progress("正在检查备份空间")
         self.check_space()
+        if self.state.get("busy"):
+            self.progress("即将重启服务")
+            time.sleep(2)  # Give the polling page time to display the interruption warning.
         self.stop()
         try:
+            self.progress("正在备份数据库")
             backup = self.backup()
             self.guard.touch()
             self.state["backup"] = backup
             save(self.path, self.state)
+            self.progress("正在启动目标版本并检查服务")
             self.start(target)
             if not self.healthy(target):
                 raise RuntimeError("Health check failed")
@@ -304,6 +359,7 @@ class Supervisor:
         if action == "install":
             if not newer(info, current) or info != job["release"]:
                 raise StaleTarget("Stale target")
+            self.progress("正在检查磁盘空间")
             self.check_space()
             try:
                 self.switch(self.prepare(info, asset))
@@ -327,29 +383,38 @@ class Supervisor:
         if self.state.get("busy"):
             self.request.unlink(missing_ok=True)
             self.state["busy"] = False
-            self.record("上次操作中断，请核对当前版本")
+            self.state.pop("progress", None)
+            self.state["error"] = "上次操作中断，请核对当前版本"
+            self.record(self.state["error"])
         self.start(self.state["current"])
         while not self.stopping and self.child.poll() is None:
             manual = self.request.exists()
             if manual or time.time() - self.state.get("attempt", 0) >= 21600:
                 job = json.loads(self.request.read_bytes()) if manual else {"action": "check"}
                 self.state.update(busy=True, actor=job.get("actor", "system"), attempt=int(time.time()))
-                save(self.path, self.state)
+                self.state.pop("result", None)
+                self.progress("正在准备回退" if job["action"] == "rollback" else "正在检查版本和签名")
                 try:
                     self.handle(job)
+                    if manual:
+                        self.state["result"] = {"check": "已完成更新检查", "install": "升级成功，服务已恢复",
+                                                "rollback": "回退成功，服务已恢复"}[job["action"]]
                     self.state["error"] = ""
                 except StaleTarget:
                     self.state["error"] = ""
-                    self.record("目标版本已变化，请核对最新版本后重新确认")
+                    self.state["result"] = "目标版本已变化，请核对最新版本后重新确认"
+                    self.record(self.state["result"])
                 except Exception as error:
                     if self.guard.exists() or self.child is None:
                         raise
-                    self.state["error"] = "操作失败，请检查网络、签名、磁盘和目标版本"
-                    self.record(f'操作失败 · {type(error).__name__}')
+                    stage = self.state["progress"]["stage"].removeprefix("正在")
+                    self.state["error"] = f"{stage}失败 · {failure_reason(error)}"
+                    self.record(self.state["error"])
                 finally:
                     if manual:
                         self.request.unlink(missing_ok=True)
                 self.state["busy"] = False
+                self.state.pop("progress", None)
                 save(self.path, self.state)
             time.sleep(2)
         if not self.stopping:

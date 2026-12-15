@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
 from agpm import __version__, updates
-from deploy.supervisor import Supervisor, newer, save, snapshot, verify
+from deploy.supervisor import Supervisor, failure_reason, newer, save, snapshot, verify
 
 
 class Updates(unittest.TestCase):
@@ -38,6 +38,46 @@ class Updates(unittest.TestCase):
         self.new = dict(self.old, build=2, commit="b"*40, sha256="b"*64, notes="new")
         w.state.update(current=self.old, latest=self.new, available=True)
         save(w.path, w.state)
+
+    def test_download_progress_and_safe_failure(self):
+        w = self.worker
+        w.state.update(busy=True)
+        def chunks():
+            yield b"abc"
+            self.assertEqual(updates.status(__version__)["progress"],
+                             dict(stage="正在下载安装包", downloaded=3, total=6))
+            yield b"def"
+        with patch("deploy.supervisor.httpx.Client") as client:
+            result = client.return_value.__enter__.return_value.stream.return_value.__enter__.return_value
+            result.is_redirect = False
+            result.headers = {"content-length": "6"}
+            result.iter_bytes.return_value = chunks()
+            with self.assertRaisesRegex(ValueError, "digest mismatch") as failed:
+                w.prepare(self.new, "asset")
+        self.assertIn("SHA-256", failure_reason(failed.exception))
+        self.assertEqual(updates.status(__version__)["progress"]["stage"], "正在校验安装包")
+        self.assertNotIn("secret", failure_reason(ValueError("https://example.test/?token=secret")))
+
+    def test_install_failure_publishes_safe_stage_and_clears_progress(self):
+        w = self.worker
+        info = dict(self.new, sha256=hashlib.sha256(b"wheel").hexdigest())
+        w.state.update(latest=info)
+        save(w.path, w.state)
+        self.assertTrue(updates.enqueue(updates.status(__version__), "install", updates.identity(info), "admin"))
+        w.child = Mock()
+        w.child.poll.return_value = None
+        failed = subprocess.CompletedProcess(["pip"], 1, stderr=b"ProxyError: secret")
+        with patch.object(w, "start"), patch.object(w, "latest", return_value=(info, "asset")), \
+                patch.object(w, "fetch", return_value=b"wheel"), patch("sys.stderr", new_callable=io.StringIO), \
+                patch("subprocess.run", side_effect=[subprocess.CompletedProcess([], 0), failed]), \
+                patch("time.sleep", side_effect=lambda _: w.shutdown(None, None)):
+            w.serve()
+        status = updates.status(__version__)
+        self.assertFalse(status["busy"])
+        self.assertIsNone(status["progress"])
+        self.assertEqual(status["error"], "安装服务和依赖失败 · 代理连接失败")
+        self.assertEqual(status["history"][0]["message"], status["error"])
+        self.assertNotIn("secret", w.path.read_text())
 
     def test_direct_tls_listener_and_health(self):
         w = self.worker
@@ -279,6 +319,7 @@ fi
                 patch("subprocess.run", side_effect=[subprocess.CompletedProcess([], 0), failed]) as run:
             with self.assertRaises(subprocess.CalledProcessError):
                 w.prepare(info, "asset")
+            self.assertEqual(failure_reason(subprocess.CalledProcessError(1, "pip", stderr=failed.stderr)), "代理连接失败")
             self.assertIn("ProxyError", log.getvalue())
             self.assertNotIn("secret", log.getvalue())
             self.assertEqual(run.call_args.kwargs["env"]["PIP_INDEX_URL"], mirror)
