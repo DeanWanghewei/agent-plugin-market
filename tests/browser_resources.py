@@ -111,10 +111,10 @@ def check(page):
     page.fill('[name="title"]', "更新")
     page.fill('[name="description"]', "团队写作")
     page.click("#insertTemplate")
-    page.once("dialog", lambda dialog: dialog.accept())
     page.fill('[name="release_notes"]', "改进示例")
     with page.expect_request("**/releases") as request:
         page.click("#submitVersion")
+        page.click("#acceptDecision")
     payload = request.value.post_data_buffer.decode()
     for key, value in [("intent","update"),("revision","1"),("base_version","1.0.0")]:
         assert f'name="{key}"\r\n\r\n{value}' in payload
@@ -297,8 +297,12 @@ def check_maintainers(page):
     with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/two/plugins/demo/maintainers")):
         page.click("#maintainers form button")
     expect(page.locator("#maintainers .line")).to_contain_text("peer")
-    page.once("dialog", lambda dialog: dialog.accept())
     page.click("[data-remove-maintainer]")
+    page.keyboard.press("Escape")
+    expect(page.locator("#sheet")).to_be_visible()
+    expect(page.locator("#maintainers .line")).to_contain_text("peer")
+    page.click("[data-remove-maintainer]")
+    page.click("#acceptDecision")
     expect(page.locator("#maintainers .line")).to_have_count(0)
     page.click('[aria-controls="detailMain"]')
     expect(page.locator("#scope")).to_be_visible()
@@ -313,8 +317,8 @@ def check_maintainers(page):
     with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/one/plugins/summarize/maintainers")):
         page.click("#maintainers form button")
     expect(page.locator("#maintainers .line")).to_contain_text("doc-collaborator")
-    page.once("dialog", lambda dialog: dialog.accept())
     page.click("[data-remove-maintainer]")
+    page.click("#acceptDecision")
     expect(page.locator("#maintainers .line")).to_have_count(0)
     page.click("#close")
     page.click('[data-route="releases"]')
@@ -352,8 +356,8 @@ def check_maintainers(page):
         page.fill("#maintainers input", name)
         page.click("#maintainers form button")
         expect(page.locator("#maintainers .line").last).to_contain_text(name)
-    page.once("dialog", lambda dialog: dialog.accept())
     page.locator("[data-remove-maintainer]").first.click()
+    page.click("#acceptDecision")
     expect(page.locator("#maintainers .line")).to_have_count(1)
     assert names == ["dev"]
     assert revisions[-3:] == list(range(len(revisions)-2, len(revisions)+1))
@@ -415,9 +419,9 @@ def check_maintainers(page):
     expect(page.locator("#maintainers, #review [value=publish]")).to_have_count(0)
     expect(page.locator("#review [value=withdraw]")).to_be_visible()
     page.fill("#review input", "暂停分发")
-    page.once("dialog", lambda dialog: dialog.accept())
     with page.expect_request("**/plugins/demo/visibility") as visibility:
         page.click("#review [value=hide]")
+        page.click("#acceptDecision")
     assert visibility.value.method == "PUT"
     assert visibility.value.post_data_json == dict(hidden=True, note="暂停分发", revision=len(revisions)+1)
     expect(page.locator("#sheet")).not_to_be_visible()
@@ -450,14 +454,15 @@ def check_updates(page):
     page.route("**/*", respond)
     page.goto("https://hub.test/")
     page.click('[data-route="settings"]')
+    page.click('[data-view="updates"]')
     expect(page.locator("#page")).to_contain_text("fix <script>test</script>")
     page.click("#checkUpdate")
-    page.once("dialog", lambda d: d.dismiss())
     page.click("#installUpdate")
+    page.click("#cancelDecision")
     assert actions == [{"action": "check"}]
-    page.once("dialog", lambda d: d.accept())
     with page.expect_response(lambda r: r.url.endswith("/admin/updates") and r.request.method == "POST"):
         page.click("#installUpdate")
+        page.click("#acceptDecision")
     assert actions[-1] == {"action": "install", "target": "2:" + release["commit"] + ":" + release["sha256"]}
     expect(page.locator("#installUpdate")).to_be_disabled()
     expect(page.locator("#page")).to_contain_text("正在重新连接", timeout=8000)
@@ -465,11 +470,13 @@ def check_updates(page):
     state.update(previous=dict(release, slot="cached"))
     page.reload()
     page.click('[data-route="settings"]')
+    page.click('[data-view="updates"]')
     expect(page.locator("#rollbackUpdate")).to_be_visible()
     expect(page.locator("#installUpdate")).to_have_count(0)
     state.update(enabled=False)
     page.reload()
     page.click('[data-route="settings"]')
+    page.click('[data-view="updates"]')
     expect(page.locator("#page")).to_contain_text("尚未启用")
     expect(page.locator("#installUpdate")).to_have_count(0)
 

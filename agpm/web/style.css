@@ -883,22 +883,81 @@ body:has(#sheet[open]){overflow:hidden}
 #secret { width: 100%; min-height: 5em; }
 #page .panel .source { overflow-wrap: anywhere; }
 
-.team-layout {display:grid;grid-template-columns:minmax(0, 18%) minmax(0, 1fr);gap:22px;align-items:start}
-.team-layout aside {display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
-.team-layout aside strong {font-size:12px;color:var(--mut);padding:16px 12px 4px}
-.team-layout aside button {text-align:left;border:0;background:transparent;white-space:normal;padding:9px 12px}
-.team-layout aside button:is(:hover,[aria-current]) {color:var(--g);background:color-mix(in srgb,var(--g) 10%,transparent);font-weight:600}
-#teamPanel {min-width:0;overflow:auto;min-height:280px}
+body:has(#decision[open]) {overflow:hidden}
+#decision {width:min(440px,92vw);padding:24px;overflow-wrap:anywhere}
+#decision p {white-space:pre-line;margin:10px 0 18px}
+#decision .row {justify-content:flex-end;margin-top:22px}
+#decision .row button {min-width:76px}
+#decision textarea {font:inherit;min-height:94px;resize:vertical}
+#decision input {width:100%}
+#decision .alert:empty {display:none}
+#decision .destructive {background:#b73532;color:white;border-color:transparent}
+#decision .destructive:hover {background:#942623}
+
+.settings-title {margin-bottom:24px}
+.team-picker {display:flex;align-items:center;gap:10px;color:var(--mut);white-space:nowrap;max-width:100%}
+#adminTenant {max-width:340px;flex:1;color:var(--g)}
+.team-layout {display:grid;grid-template-columns:190px minmax(0,1fr);gap:28px;align-items:start}
+.team-layout aside {display:grid;gap:3px}
+.team-layout aside strong {font-size:12px;color:var(--mut);padding:6px 12px;letter-spacing:1px}
+.team-layout aside strong:not(:first-child) {border-top:1px solid var(--b);margin-top:12px;padding-top:16px}
+.team-layout aside button {display:flex;align-items:center;gap:10px;border:0;background:transparent;padding:9px 12px}
+.team-layout aside button:hover {background:color-mix(in srgb,var(--mut) 8%,transparent)}
+.team-layout aside button[aria-current] {color:var(--g);background:color-mix(in srgb,var(--g) 11%,transparent);font-weight:600}
+#settingsView {display:none}
+#teamPanel,#systemUpdates {min-width:0;overflow-wrap:anywhere}
+#teamPanel {min-height:280px}
+#teamPanel .row,#systemUpdates .row {flex-wrap:wrap}
 #teamPanel h2 {margin:0}
-#teamPanel small {font-weight:400;color:var(--mut);margin-left:6px}
-#teamPanel table {margin-top:20px;width:100%;border-collapse:collapse;text-align:left}
-#teamPanel :is(th,td) {padding:12px;border-bottom:1px solid var(--b);overflow-wrap:anywhere}
-#teamPanel th {font-weight:500;color:var(--mut);background:color-mix(in srgb,var(--mut) 6%,transparent)}
+#teamPanel h2 small {font-weight:500;margin-left:4px;background:color-mix(in srgb,var(--mut) 10%,transparent);padding:3px 9px;border-radius:16px;vertical-align:middle}
+.directory-tools {display:flex;gap:12px;margin:20px 0;flex-wrap:wrap}
+.directory-tools .search {flex:1 1 230px;max-width:420px}
+.directory-pages {margin-top:18px;color:var(--mut);font-size:13px}
+.directory-pages span {margin-right:auto}
+.directory-empty {padding:30px 0;text-align:center}
+#teamPanel table {width:100%;border-collapse:collapse;text-align:left}
+#teamPanel :is(th,td) {padding:13px 12px;border-bottom:1px solid var(--b);overflow-wrap:anywhere}
+#teamPanel th {font-size:13px;font-weight:500;color:var(--mut);background:color-mix(in srgb,var(--mut) 7%,transparent);white-space:nowrap}
 #teamPanel :is(th,td):last-child {text-align:right;white-space:nowrap}
 #teamPanel tbody tr:hover {background:color-mix(in srgb,var(--g) 4%,transparent)}
+#teamPanel td button,.directory-pages button {padding:6px 10px;min-height:34px;font-size:13px}
+.account-name {display:flex;align-items:center;gap:10px}
+.account-name .avatar {flex:none;color:var(--g);background:color-mix(in srgb,var(--g) 12%,transparent)}
+.account-name > div {min-width:0}
+#teamPanel .account-name p {margin:0;font-size:13px}
+.membership {display:inline-block;margin:2px 5px 2px 0;border:1px solid var(--b);border-radius:6px;padding:2px 7px;font-size:13px}
+.account-status {color:var(--g);white-space:nowrap;font-size:13px}
+.account-status::before {content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px;vertical-align:2px}
+#teamPanel .warning-text {color:#b73532}
+[data-theme=dark] #teamPanel .warning-text {color:#ffa89a}
+#teamPanel button.warning-text:hover {border-color:currentColor;background:color-mix(in srgb,currentColor 6%,transparent)}
 #teamSettings {max-width:580px;margin-top:18px}
 #teamSettings button {margin-top:16px}
-#adminTenant {max-width:100%}
+@media(max-width:900px) {
+  .team-layout {grid-template-columns:minmax(0,1fr);gap:14px}
+  .team-layout aside {display:none}
+  #settingsView {display:block;width:100%}
+  .settings-title {margin-bottom:14px}
+}
+@media(max-width:640px) {
+  .team-picker,#adminTenant {width:100%;max-width:100%}
+  #teamPanel {padding:16px}
+  #teamPanel table,#teamPanel tbody {display:block}
+  #teamPanel thead {position:absolute;clip-path:inset(50%);width:1px;overflow:hidden}
+  #teamPanel tr {display:grid;gap:7px;border-block-start:1px solid var(--b);padding:16px 0}
+  #teamPanel td {display:flex;align-items:center;gap:6px;padding:0;border:0}
+  #teamPanel td:not(:first-child,:last-child) {flex-wrap:wrap;color:var(--mut);font-size:13px}
+  #teamPanel td:not(:first-child,:last-child)::before {content:attr(data-label);margin-right:4px}
+  #teamPanel td:last-child {justify-content:flex-end;flex-wrap:wrap}
+  #teamPanel td:empty {display:none}
+  #teamPanel tr:has(.account-status) {grid-template-columns:minmax(0,1fr) auto}
+  #teamPanel tr:has(.account-status) td:nth-child(-n+2) {grid-column:1/-1}
+  #teamPanel tr:has(.account-status) td:last-child {grid-column:2}
+  .directory-tools {gap:8px;margin:16px 0}
+  .directory-tools .search {max-width:none}
+  .directory-tools select {flex:auto}
+  .directory-pages {border-top:1px solid var(--b);padding-top:14px;margin-top:0}
+}
 
 /* Resource versions and access */
 .version-badge,.scope-badge {display:inline-block;padding:3px 9px;border-radius:6px;font-size:13px;font-weight:600;vertical-align:middle}

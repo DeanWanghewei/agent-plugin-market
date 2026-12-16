@@ -224,6 +224,10 @@ def check_install(page):
     page.check('#scope [value="user"]')
     page.click("#manual summary")
     page.evaluate("() => { navigator.clipboard.writeText = async () => { throw Error('denied') } }")
+    page.click("#share")
+    expect(page.locator("#decision input[readonly]")).to_have_value("https://hub.test/?resource=one%2Fdemo")
+    page.click("#acceptDecision")
+    expect(page.locator("#sheet")).to_be_visible()
     page.click("#copyInstallPrompt")
     expect(page.locator("#installPrompt")).to_be_visible()
     prompt = page.evaluate("getSelection().toString()")
@@ -283,7 +287,7 @@ def check(page):
     page.goto("https://hub.test/")
     for width in (320, 390, 768, 910, 1350):
         page.set_viewport_size({"width": width, "height": 800})
-        for route, ready in [("metrics", ".stats"), ("admin", "[data-grant]"),
+        for route, ready in [("metrics", ".stats"), ("settings", "[data-grant]"),
                              ("releases", ".panel"), ("market", "#cards .blank")]:
             page.click(f'[data-route="{route}"]')
             page.wait_for_selector(ready)
@@ -317,7 +321,7 @@ def check(page):
         expect(page.locator("#logout")).to_be_hidden()
         if width in (320, 1350):
             check_install(page)
-    page.click('[data-route="admin"]')
+    page.click('[data-route="settings"]')
     expect(page.locator("[data-grant]")).to_be_in_viewport()
     page.click('[data-manage-team="one"]')
     expect(page.locator("[data-edit]")).to_be_in_viewport()
@@ -430,6 +434,91 @@ def check_downloads(page):
     expect(page.locator("#clientTarget option[value=windows-amd64]")).to_be_disabled()
 
 
+def check_settings(page):
+    accounts = [dict(name="admin", label="管理员", roles="one/admin"),
+                dict(name="dev", label="林晓", roles="one/publisher,two/member"),
+                dict(name="visitor", label="访客", disabled_at=1, roles=None)]
+    accounts.extend(dict(name=f"user{i}", label="普通成员", roles=None) for i in range(20))
+    changes, dialogs = [], []
+
+    def respond(route):
+        path = urlsplit(route.request.url).path
+        if path == "/api/admin/users":
+            return route.fulfill(json=accounts)
+        if path == "/api/admin/users/dev/status":
+            assert route.request.method == "PUT"
+            changes.append(route.request.post_data_json)
+            if len(changes) == 1:
+                return route.fulfill(status=503, json={"detail": "暂时无法保存"})
+            accounts[1]["disabled_at"] = 2 if changes[-1]["disabled"] else None
+            return route.fulfill(json={})
+        if path == "/api/admin/team-requests":
+            return route.fulfill(json=[dict(id=3, applicant="dev", tenant="demo", label="示例", reason="开发")])
+        if path.endswith("/3/decision"):
+            changes.append(route.request.post_data_json)
+            return route.fulfill(json={})
+        return fixture(route)
+
+    page.on("dialog", lambda dialog: (dialogs.append(dialog.type), dialog.dismiss()))
+    page.route("**/*", respond)
+    page.goto("https://hub.test/")
+    page.click('[data-route="settings"]')
+    expect(page.locator('[data-route="admin"]')).to_have_count(0)
+    page.click('[data-view="accounts"]')
+    expect(page.locator("[data-status='0']")).to_have_count(0)
+    visible = page.locator("#teamPanel tbody tr:visible")
+    expect(visible).to_have_count(20)
+    page.click("#nextPage")
+    expect(visible).to_have_count(3)
+    page.fill("#directoryQuery", "发布者")
+    expect(visible).to_have_count(1)
+    expect(visible).to_contain_text("林晓")
+    page.select_option("#directoryFilter", "disabled")
+    page.click("#clearDirectory")
+    page.select_option("#directoryFilter", "disabled")
+    expect(visible).to_contain_text("访客")
+    page.select_option("#directoryFilter", "active")
+    page.fill("#directoryQuery", "DEV")
+    page.click("[data-status='1']")
+    expect(page.locator("#decision")).to_contain_text("dev")
+    page.keyboard.press("Escape")
+    expect(page.locator("#decision")).to_have_count(0)
+    assert not changes
+    page.click("[data-status='1']")
+    page.fill("#decision textarea", "   ")
+    expect(page.locator("#acceptDecision")).to_be_disabled()
+    page.fill("#decision textarea", " 离职 ")
+    page.click("#acceptDecision")
+    expect(page.locator("#decision .alert")).to_contain_text("暂时无法保存")
+    expect(page.locator("#decision textarea")).to_have_value(" 离职 ")
+    page.click("#acceptDecision")
+    expect(page.locator("#clearDirectory")).to_be_visible()
+    expect(page.locator("#directoryQuery")).to_have_value("DEV")
+    assert changes == [dict(disabled=True, reason="离职")] * 2
+    page.set_viewport_size({"width": 320, "height": 680})
+    page.select_option("#directoryFilter", "disabled")
+    expect(visible).to_have_count(1)
+    assert page.evaluate("document.documentElement.scrollWidth") <= 320
+    page.click("[data-status='1']")
+    expect(page.locator("#decision")).to_contain_text("two · 成员")
+    page.fill("#decision textarea", "复核通过")
+    page.route("**/api/me", lambda route: route.fulfill(status=503), times=1)
+    page.click("#acceptDecision")
+    expect(page.locator("#teamPanel")).to_contain_text("操作已成功")
+    expect(page.locator("#decision")).to_have_count(0)
+    page.click("#retryTeam")
+    expect(page.locator("#clearDirectory")).to_be_visible()
+    assert len(changes) == 3
+    assert changes[-1] == dict(disabled=False, reason="复核通过")
+    page.select_option("#settingsView", "creates")
+    page.click('[data-action="reject"]')
+    page.fill("#decision textarea", "请补充说明")
+    page.click("#acceptDecision")
+    expect(page.locator("#decision")).to_have_count(0)
+    assert changes[-1] == dict(decision="reject", reason="请补充说明")
+    assert not dialogs
+
+
 def check_updates(page):
     state = dict(enabled=True, busy=True, version="1.0.0", history=[],
                  progress=dict(stage="正在下载安装包", downloaded=1048576, total=4194304))
@@ -437,6 +526,7 @@ def check_updates(page):
     page.route("**/api/admin/updates", lambda route: route.fulfill(json=state))
     page.goto("https://hub.test/")
     page.click('[data-route="settings"]')
+    page.click('[data-view="updates"]')
     expect(page.locator(".update-status")).to_contain_text("1.00 MiB / 4.00 MiB · 25%")
     expect(page.locator("progress")).to_have_attribute("value", "1048576")
     expect(page.locator("#checkUpdate")).to_be_disabled()
@@ -454,6 +544,7 @@ def check_updates(page):
     expect(page.locator("#checkUpdate")).to_be_enabled()
     state.update(error="", result="升级成功，服务已恢复")
     page.click('[data-route="settings"]')
+    page.click('[data-view="updates"]')
     expect(page.locator(".update-status")).to_contain_text("升级成功")
 
 
@@ -462,6 +553,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch()
         check_dropdowns(browser.new_page(viewport={"width": 360, "height": 480}, has_touch=True, is_mobile=True))
         check_layout(browser.new_page())
+        check_settings(browser.new_page())
         check_updates(browser.new_page())
         check(browser.new_page())
         check_downloads(browser.new_page())

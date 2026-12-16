@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>文档中心 · Agent Hub</title>
 <script src="/theme.js"></script>
-<link rel="stylesheet" href="/style.css?v=0.6.0">
+<link rel="stylesheet" href="/style.css?v=0.7.0">
 </head>
 <body class="guide">
 <div class="top"><header class="wide spread"><a class="brand" href="/">Agent Hub</a><div class="row"><details class="menu theme-picker"></details><a href="/">返回市场 →</a></div></header></div>
@@ -26,7 +26,9 @@
 <div class="paper">
 <h1>Agent Hub 文档中心</h1>
 <section id="resources"><h2>分享和复用资源</h2>
-<p>登录后可以浏览全部公开资源，无需先加入团队。进入「团队管理 → 已加入的团队」申请加入或创建团队。平台管理员在「全部团队」补充管理员，在「建队审批」处理申请。通过页面顶部切换当前团队，团队管理员在「成员管理」添加成员、修改角色或移除成员。团队管理员在「基本设置」中分别开启入队申请和共享邀请，在「入队审批」中处理加入申请，在「共享邀请」中接受、拒绝或退订共享。</p>
+<p>登录后可以浏览全部公开资源，无需先加入团队。进入「系统设置 → 我的团队」申请加入或创建团队。平台管理员在「团队管理」补充管理员，在「建队审批」处理申请。</p>
+<p>平台管理员进入「系统设置 → 用户管理」，可按姓名、账号、团队标识或角色搜索，并按账号状态筛选。停用和恢复都需要填写理由。停用会撤销所有会话和个人领取权限。恢复前请复核原角色，恢复后需要重新登录。</p>
+<p>通过系统设置顶部切换当前团队，团队管理员在「成员管理」添加成员、修改角色或移除成员。团队管理员在「基本设置」中分别开启入队申请和共享邀请，在「入队审批」中处理加入申请，在「共享邀请」中接受、拒绝或退订共享。</p>
 <p>首次发布默认平台公开，所有可登录的账号（含外部账号）都可查看和下载。选「本团队」限来源团队，选「受限」限维护人员及另行获授权的人。管理员和审阅者仍可审查。已有资源更新沿用原范围，变更范围会影响所有在架版本。</p>
 <p>「全部资源」汇总你能看到的所有资源，包含个人领取和团队授权。「我管理的」只显示你拥有或参与维护的资源。可搜索来源团队、资源标识、标题或描述，按最近更新、名称等排序。在排序旁切换列表和卡片，浏览器会记住选择。平台管理员在「系统设置 → 系统升级」检查更新、升级或回退。</p>
 <p>点资源名称进入详情。所有者可直接点「协作者」，输入对方的平台登录账号，选择「添加协作者」，也可以在这里移除。协作者可查看历史归档和提交升级，发布由所有者确认。</p>
@@ -51,8 +53,8 @@
 <p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。登录后点击「客户端」选择 npm 并下载同版本安装包，按上文核对页面 SHA-256 后，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
 <pre>client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.6.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.6.0.tgz"
+cp ./agent-plugin-market-0.7.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.7.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
 agpm doctor</pre>

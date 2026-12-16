@@ -86,6 +86,10 @@ const symbols = {
   download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
   edit: '<path d="m4 16 12-12a3 3 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/>',
   book: '<path d="M5 20a2 2 0 0 1 0-4h15V3H5a2 2 0 0 0-2 2v13m2 2h15v-4M7 4v11"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-5h4a6 6 0 0 1 6 5v2"/>',
+  check: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 12 3 3 5-6"/>',
+  upload: '<path d="M12 16V3m-5 5 5-5 5 5M4 16v4h16v-4"/>',
+  search: '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>',
   people: '<circle cx="9" cy="8" r="4"/><path d="M2 21v-2a6 6 0 0 1 6-5h2a6 6 0 0 1 6 5v2M16 4a4 4 0 0 1 0 8m2 2q4 1 4 6"/>',
   list: '<path d="M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -261,6 +265,7 @@ if (dropdowns) {
 }
 
 function dialog(title, content, detail = null) {
+  $("decision")?.close();
   const sheet = $("sheet");
   sheet.classList.toggle("resource", Boolean(detail));
   sheet.setAttribute("aria-label", title);
@@ -284,6 +289,67 @@ function dialog(title, content, detail = null) {
   if (!sheet.open) sheet.showModal();
   else $("close").focus({preventScroll:true});
   sheet.scrollTop = 0;
+}
+
+// Keep the underlying editor mounted when a second decision is needed.
+function ask(title, message, {action = "确认", danger = false, reason, copy} = {}) {
+  if ($("decision")) return Promise.resolve(false);
+  const revision = routeVersion;
+  const box = document.createElement("dialog");
+  box.id = "decision";
+  box.setAttribute("aria-labelledby", "decisionTitle");
+  box.setAttribute("aria-describedby", "decisionMessage");
+  box.innerHTML = `<form>
+    <h2 id="decisionTitle">${escape(title)}</h2>
+    <p id="decisionMessage">${escape(message)}</p>
+    ${reason ? '<label class="field">操作理由<textarea maxlength="500" required placeholder="请填写理由"></textarea></label>' : ""}
+    ${copy ? '<input aria-label="复制地址" readonly autofocus>' : ""}
+    <div class="alert" role="alert"></div>
+    <div class="row">${copy ? "" : '<button type="button" id="cancelDecision">取消</button>'}
+      <button id="acceptDecision" class="${danger ? "destructive" : "primary"}">${escape(action)}</button>
+    </div></form>`;
+  document.body.append(box);
+  const form = box.querySelector("form");
+  const submit = $("acceptDecision"), cancel = $("cancelDecision");
+  const input = form.querySelector("textarea");
+  if (cancel) cancel.onclick = () => box.close();
+  if (input) {
+    submit.disabled = true;
+    input.oninput = () => { submit.disabled = !input.value.trim(); };
+  }
+  return new Promise(resolve => {
+    let accepted = false;
+    box.onclose = () => {
+      box.remove();
+      resolve(accepted && revision === routeVersion);
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      if (reason) {
+        submit.disabled = cancel.disabled = input.disabled = true;
+        box.oncancel = event => event.preventDefault();
+        try {
+          await reason(input.value.trim());
+        } catch (error) {
+          form.querySelector(".alert").textContent = error.message;
+          submit.disabled = cancel.disabled = input.disabled = false;
+          box.oncancel = null;
+          input.focus();
+          return;
+        }
+      }
+      accepted = true;
+      box.close();
+    };
+    box.showModal();
+    if (input) input.focus();
+    if (copy) {
+      const field = form.querySelector("input");
+      field.value = copy;
+      field.select();
+    }
+  });
 }
 
 async function copyText(text, button) {
@@ -324,7 +390,7 @@ function attachCopy(button, content) {
       timer = setTimeout(reset, 2000);
     } catch {
       if (!button.isConnected) return;
-      if (link) return window.prompt("复制地址，仅已有权限的人可打开", text);
+      if (link) return ask("复制地址", "仅已有权限的人可打开。请手动复制下方地址。", {copy:text, action:"完成"});
       if (content.textContent !== text) return;
       const preview = content.closest("details");
       if (preview) preview.open = true;
@@ -376,6 +442,7 @@ async function showLogin() {
   ++routeVersion;
   ++catalogRevision;
   user = selectedTenant = null;
+  $("decision")?.close();
   $("sheet").close();
   $("drawer").replaceChildren();
   $("page").replaceChildren();
@@ -550,7 +617,8 @@ async function openRelease(source, name, version) {
   detail({...data, ...result});
 }
 
-async function show(next, adminView, reviewSource = tenant()) {
+async function show(next, adminView, reviewSource = tenant(), directoryState) {
+  $("decision")?.close();
   const revision = ++routeVersion;
   const role = selectedTenant?.role;
   const routes = [["market", "资源市场"]];
@@ -558,8 +626,7 @@ async function show(next, adminView, reviewSource = tenant()) {
     routes.push(["releases", role === "member" || !role ? "我的提交" : "版本管理"]);
   }
   if (["admin", "reviewer"].includes(role)) routes.push(["metrics", "数据看板"]);
-  routes.push(["admin", "团队管理"]);
-  if (user.superAdmin) routes.push(["settings", "系统设置"]);
+  routes.push(["settings", "系统设置"]);
   page = routes.some(([route]) => route === next) ? next : "market";
   $("nav").innerHTML = routes.map(([route, label]) =>
     `<button data-route="${route}" ${page === route ? 'aria-current="page"' : ""}>${label}</button>`).join("")
@@ -617,11 +684,7 @@ async function show(next, adminView, reviewSource = tenant()) {
   if (page === "market") return market();
   if (page === "releases") return releases(revision, reviewSource);
   if (page === "metrics") return metrics(revision);
-  if (page === "settings") {
-    $("page").innerHTML = '<h1>系统设置</h1><section id="systemUpdates" aria-label="系统升级"></section>';
-    return systemUpdates(revision);
-  }
-  return admin(revision, adminView);
+  return settingsPage(revision, adminView, directoryState);
 }
 
 const kinds = {skill:"Skill", mcp:"MCP", role:"角色", prompt:"提示词", rule:"规则", agent:"智能体", workflow:"工作流", team:"智能体团队"};
@@ -776,7 +839,8 @@ function setupEditor(fields, previous) {
     } catch {
       throw new Error("无法读取文件，请选择 UTF-8 编码的文本文件。");
     }
-    if (!fields.document.value || confirm("用文件内容替换当前正文？")) fields.document.value = text;
+    if (!fields.document.isConnected || !$("sheet").open) return;
+    if (!fields.document.value || await ask("替换正文", "当前正文将被文件内容覆盖。", {action:"替换", danger:true})) fields.document.value = text;
   });
   const change = task(async () => {
     const kind = fields.kind.value;
@@ -1758,7 +1822,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
         if (!form.isConnected || !$("sheet").open || revision !== routeVersion) return;
         if (latest.intent === "update" && notes) {
           const shares = latest.has_shares ? "现有授权链接和团队分享也将覆盖新版。" : "";
-          if (!confirm(`已有资源 ${manifest.name}（当前版本 ${latest.base_version}），新版继承「${scopes[latest.scope]}」权限。${shares}确认更新？`)) return;
+          if (!await ask("确认更新", `已有资源 ${manifest.name}（当前版本 ${latest.base_version}），新版继承「${scopes[latest.scope]}」权限。${shares}确认更新？`)) return;
         }
         context = latest;
       }
@@ -1885,8 +1949,8 @@ async function manageMaintainers(name, source) {
     section.querySelector("form").onsubmit = task(event => change(event.currentTarget.elements.username.value.trim(), "add"));
     for (const button of section.querySelectorAll("[data-remove-maintainer]")) {
       const username = names[button.dataset.removeMaintainer];
-      button.onclick = task(() => {
-        if (confirm("移除 " + username + " 对 " + name + " 的维护权限？")) return change(username, "remove");
+      button.onclick = task(async () => {
+        if (await ask("移除协作者", "移除 " + username + " 对 " + name + " 的维护权限？", {action:"移除", danger:true})) return change(username, "remove");
       });
     }
   };
@@ -1935,8 +1999,8 @@ function review(item) {
       <button>转让所有权</button></form>`);
     $("transfer").onsubmit = task(async event => {
       const username = event.currentTarget.elements.username.value.trim();
-      if (!confirm("将 " + meta.name + " 的所有权转给 " + username + "？保留授权。"+governanceSummary(item))) return;
       const note = event.currentTarget.elements.note?.value.trim();
+      if (!await ask("转让所有权", "将 " + meta.name + " 转给 " + username + "，保留现有授权。\n"+governanceSummary(item), {action:"转让", danger:true})) return;
       await post(tenantAPI("/plugins/" + safe(meta.name) + "/owner"), {username, note, revision:item.revision}, "PUT");
       $("sheet").close();
       await show("releases");
@@ -1948,9 +2012,9 @@ function review(item) {
     const note = new FormData(form).get("note");
     const decision = event.submitter.value;
     if (decision === "publish" && (item.scope === "platform" || item.sharingState?.links.length || item.sharingState?.grants.length)
-        && !confirm("确认向以下受众发布新版？" + governanceSummary(item))) return;
+        && !await ask("发布新版", "确认向以下受众发布新版？\n" + governanceSummary(item))) return;
     if (decision === "hide" || decision === "restore") {
-      if (!confirm(actions[decision] + " " + meta.name + "？隐藏将终止全部分享。"+governanceSummary(item))) return;
+      if (!await ask(actions[decision], meta.name + (decision === "hide" ? " 隐藏后将终止全部分享。" : "") + "\n"+governanceSummary(item), {action:actions[decision], danger:decision === "hide"})) return;
       await post(tenantAPI("/plugins/" + safe(meta.name) + "/visibility"), {note, revision:item.revision, hidden:decision === "hide"}, "PUT");
     } else {
       await post(tenantAPI(path + "/review"), {note, decision, revision:item.revision, sha256:data.sha256});
@@ -2056,7 +2120,7 @@ async function systemUpdates(revision) {
       if (!button) continue;
       button.disabled = busy;
       button.onclick = task(async () => {
-        if (target && !confirm("确认切换到 " + label(target) + "？服务会短暂中断。")) return;
+        if (target && !await ask("切换系统版本", "确认切换到 " + label(target) + "？服务会短暂中断。")) return;
         button.disabled = true;
         try {
           await post("/admin/updates", {action, target:target && [target.build,target.commit,target.sha256].join(":")});
@@ -2180,7 +2244,7 @@ async function permissions(source,name,message="",tab="link",snapshot=null) {
   }
   if ($("applyScope")) $("applyScope").onclick = task(async () => {
     const next = $("newScope").value, revoke = $("stopAll").checked;
-    if (!confirm(impact+"\n改为"+scopes[next]+"，影响全部在架历史版及后续版本。"+
+    if (!await ask("更改访问范围", impact+"\n改为"+scopes[next]+"，影响全部在架历史版及后续版本。"+
       (next==="platform"?"所有登录账号（含外部）可下载完整 ZIP。":"")+
       (next!=="restricted"?"本团队可见历史评论。":"")+(revoke?"撤销所有分享，基础范围仍生效。":"保留现有分享。"))) return;
     await change(path+"/access",{scope:next,revoke_all:revoke},"PUT");
@@ -2188,7 +2252,7 @@ async function permissions(source,name,message="",tab="link",snapshot=null) {
     if (page==="market" && route===routeVersion) await catalog();
   });
   if ($("generate")) $("generate").onclick = task(async () => {
-    if (links.length && !confirm("全部旧链接及对应的领取权限将失效，确认重置？")) return;
+    if (links.length && !await ask("重置授权链接", "全部旧链接及对应的领取权限将失效。", {action:"重置", danger:true})) return;
     const result = await change(path+"/links",{days:Number($("days").value),replace_ids:links.map(link=>link.id)});
     if (!selector.isConnected || !$("sheet").open) return;
     dialog("复制授权链接",`<p>${expiry(result.expires_at)} 到期。转发后，其他登录账号也能领取。关闭后无法再次查看，请妥善保管。</p>
@@ -2200,13 +2264,13 @@ async function permissions(source,name,message="",tab="link",snapshot=null) {
     $("done").onclick = task(()=>{secret.value=""; return refresh("",secret);});
   });
   for (const button of selector.querySelectorAll("[data-revoke-link]")) button.onclick = task(async () => {
-    if (!confirm("关闭链接并终止所有依赖该链接的领取权限？")) return;
+    if (!await ask("关闭授权链接", "所有依赖该链接的领取权限将终止。", {action:"关闭链接", danger:true})) return;
     await change(path+"/links/"+button.dataset.revokeLink+"/revoke",{});
     await refresh();
   });
   if ($("cancelGrants")) $("cancelGrants").onclick = task(async () => {
     const ids = [...document.querySelectorAll("[data-grant-id]:checked")].map(el=>Number(el.dataset.grantId));
-    if (!ids.length || !confirm("撤销或取消 "+ids.length+" 项授权？其他路径仍有效。")) return;
+    if (!ids.length || !await ask("撤销授权", "撤销或取消 "+ids.length+" 项授权？其他路径仍有效。", {action:"撤销", danger:true})) return;
     await change(path+"/team-grants/batch",{action:"revoke",grant_ids:ids});
     await refresh();
   });
@@ -2249,57 +2313,64 @@ async function permissions(source,name,message="",tab="link",snapshot=null) {
   });
 }
 
-async function admin(revision, requested) {
+function accountIdentity(name, label = name) {
+  const initial = Array.from((label || name).trim())[0] || "?";
+  return `<div class="account-name"><span class="avatar" aria-hidden="true">${escape(initial.toUpperCase())}</span>
+    <div><strong>${escape(label || name)}</strong>${name === user.username ? ' <small>本人</small>' : ""}
+    ${label && label !== name ? `<p>${escape(name)}</p>` : ""}</div></div>`;
+}
+
+function memberships(account) {
+  return account.roles ? account.roles.split(",").map(pair => {
+    const [team, role] = pair.split("/");
+    return team + " · " + (roleNames[role] || role);
+  }) : [];
+}
+
+async function settingsPage(revision, requested, directoryState = {}) {
   const root = tenantAPI("");
   const groups = [
-    ["平台", user.superAdmin && { teams: "全部团队", creates: "建队审批", accounts: "用户管理" }],
-    [
-      "当前团队",
-      selectedTenant?.role === "admin" && {
-        members: "成员管理",
-        joins: "入队审批",
-        inbox: "共享邀请",
-        settings: "基本设置",
-      },
-    ],
-    ["个人", { mine: "已加入的团队", requests: "申请记录" }],
+    ["平台管理", user.superAdmin && {teams:"团队管理", accounts:"用户管理", creates:"建队审批", updates:"系统升级"}],
+    ["当前团队", selectedTenant?.role === "admin" && {
+      members:"成员管理", joins:"入队审批", inbox:"共享邀请", settings:"基本设置",
+    }],
+    ["个人", {mine:"我的团队", requests:"申请记录"}],
   ].filter(([, items]) => items);
   const views = Object.assign({}, ...groups.map(([, items]) => items));
   const view = Object.hasOwn(views, requested) ? requested : Object.keys(views)[0];
-  $("page").innerHTML = `<div class="title"><h1>团队管理</h1>
-    ${
-      user.tenants.length
-        ? `<label>当前团队 <select id="adminTenant">${user.tenants
-            .map(
-              (t) =>
-                `<option value="${escape(t.id)}" ${tenant() === t.id ? "selected" : ""}>${escape(t.label)} · ${escape(t.id)} · ${roleNames[t.role]}</option>`,
-            )
-            .join("")}</select></label>`
-        : ""
-    }</div>
-    <div class="team-layout"><aside>${groups
-      .map(
-        ([label, items]) => `<strong>${label}</strong>
-      ${Object.entries(items)
-        .map(
-          ([key, name]) =>
-            `<button data-view="${key}" ${view === key ? 'aria-current="page"' : ""}>${name}</button>`,
-        )
-        .join("")}`,
-      )
-      .join("")}</aside>
-      <section class="panel" id="teamPanel"><h2>${views[view]}</h2>正在加载…</section></div>`;
+  const icons = {teams:"people", accounts:"user", creates:"check", updates:"upload", members:"people",
+    joins:"check", inbox:"link", settings:"edit", mine:"people", requests:"list"};
+  const teamPicker = user.tenants.length ? `<label class="team-picker">当前团队<select id="adminTenant">
+    ${user.tenants.map(t => `<option value="${escape(t.id)}" ${tenant() === t.id ? "selected" : ""}>
+      ${escape(t.label)} · ${escape(t.id)} · ${roleNames[t.role]}</option>`).join("")}</select></label>` : "";
+  $("page").innerHTML = `<div class="title settings-title"><h1>系统设置</h1>${teamPicker}</div>
+    <div class="team-layout"><aside aria-label="设置分区">${groups.map(([label, items]) =>
+      `<strong>${label}</strong>${Object.entries(items).map(([key, name]) =>
+        `<button data-view="${key}" ${view === key ? 'aria-current="page"' : ""}>${icon(icons[key])}${name}</button>`
+      ).join("")}`).join("")}</aside>
+      <select id="settingsView" aria-label="设置分区">${groups.map(([label, items]) =>
+        Object.entries(items).map(([key, name]) =>
+          `<option value="${key}" ${view === key ? "selected" : ""}>${label} · ${name}</option>`).join("")
+      ).join("")}</select>
+      ${view === "updates" ? '<section id="systemUpdates" aria-label="系统升级"></section>' :
+        `<section class="panel" id="teamPanel"><h2>${views[view]}</h2>正在加载…</section>`}</div>`;
+  $("settingsView").onchange = task(event => show("settings", event.target.value));
+  // Bind to this view only. Filtering and paging replace the visible rows.
+  const layout = $("page").querySelector(".team-layout");
   const actions = (attribute, fn) => {
-    for (const el of $("page").querySelectorAll("[data-" + attribute + "]"))
-      el.onclick = task(() => fn(el.dataset));
+    layout.addEventListener("click", event => {
+      const button = event.target.closest("button[data-" + attribute + "]");
+      if (button) task(() => fn(button.dataset))(event);
+    });
   };
-  actions("view", (d) => show("admin", d.view));
+  actions("view", (d) => show("settings", d.view));
   const selectTeam = (id) => {
     selectedTenant = user.tenants.find((t) => t.id === id);
     sessionStorage.setItem("agpmTenant", tenant());
-    return show("admin", selectedTenant.role === "admin" ? "members" : "mine");
+    return show("settings", selectedTenant.role === "admin" ? "members" : "mine");
   };
   if ($("adminTenant")) $("adminTenant").onchange = task((event) => selectTeam(event.target.value));
+  if (view === "updates") return systemUpdates(revision);
   const managed = new Set(user.tenants.filter((t) => t.role === "admin").map((t) => t.id));
   const manageButton = (id) => managed.has(id) ? `<button data-manage-team="${escape(id)}">管理成员</button> ` : "";
   const paths = {
@@ -2319,49 +2390,98 @@ async function admin(revision, requested) {
   } catch (error) {
     if (revision !== routeVersion) return;
     panel.innerHTML = `<h2>${views[view]}</h2><p>${escape(error.message)}</p><button id="retryTeam">重新加载</button>`;
-    $("retryTeam").onclick = task(() => show("admin", view));
+    $("retryTeam").onclick = task(() => show("settings", view, tenant(), directoryState));
     return;
   }
   if (revision !== routeVersion) return;
+  const reloadAfterSave = async next => {
+    let updated;
+    try {
+      updated = await api("/me");
+    } catch (error) {
+      if (revision !== routeVersion) return;
+      panel.innerHTML = `<h2>${views[view]}</h2><p role="status">操作已成功，但刷新失败。无需重复提交。</p>
+        <button id="retryTeam">重新加载</button>`;
+      $("retryTeam").onclick = task(() => reloadAfterSave(next));
+      return;
+    }
+    if (revision !== routeVersion) return;
+    selectedTenant = updated.tenants.find((t) => t.id === tenant()) || updated.tenants[0];
+    user = updated;
+    await show("settings", next, tenant(), next === view ? directoryState : undefined);
+  };
   const refresh = async (path, data, method, next = view) => {
     await post(path, data, method);
     if (revision !== routeVersion) return;
-    const updated = await api("/me");
-    if (revision !== routeVersion) return;
     $("sheet").close();
-    selectedTenant = updated.tenants.find((t) => t.id === tenant()) || updated.tenants[0];
-    user = updated;
-    await show("admin", next);
+    $("decision")?.close();
+    panel.innerHTML = '<p role="status">操作已成功，正在刷新…</p>';
+    await reloadAfterSave(next);
   };
   const render = (body, buttons = "") => {
     panel.innerHTML = `<div class="row spread"><h2>${views[view]} ${Array.isArray(rows) ? `<small>${rows.length}</small>` : ""}</h2>${buttons}</div>${body}`;
   };
-  const list = (headers, cells, empty) =>
-    rows.length
-      ? `<table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
-    <tbody>${rows
-      .map(
-        (r, i) =>
-          `<tr>${cells(r, i)
-            .map((c) => `<td>${c}</td>`)
-            .join("")}</tr>`,
-      )
-      .join("")}</tbody></table>`
-      : `<p class="muted">${empty}</p>`;
+  function directory(headers, cells, buttons, placeholder, search, filters = {}, status) {
+    const choices = Object.entries(filters);
+    render(`<div class="directory-tools">
+      <label class="search">${icon("search")}<input type="search" aria-label="${placeholder}" placeholder="${placeholder}" id="directoryQuery"></label>
+      ${choices.length ? `<select id="directoryFilter" aria-label="筛选${headers[headers.length-2]}">
+        ${choices.map(([key, label]) => `<option value="${key}">${label}</option>`).join("")}</select>` : ""}
+      </div>
+      <table><thead><tr>${headers.map(h => `<th>${h}</th>`).join("")}</tr></thead>
+      <tbody></tbody></table>
+      <div class="directory-empty" hidden><p>${rows.length ? "没有符合条件的记录" : view === "mine" ? "尚未加入团队" : "暂无记录"}</p>
+        ${rows.length ? '<button id="clearDirectory">清除筛选</button>' : ""}</div>
+      <div class="directory-pages row"><span role="status"></span>
+        <button id="prevPage">上一页</button><button id="nextPage">下一页</button></div>`, buttons);
+    const query = $("directoryQuery"), filter = $("directoryFilter");
+    query.value = directoryState.query || "";
+    if (filter) filter.value = directoryState.filter || "";
+    const keywords = rows.map(row => search(row).toLowerCase());
+    const size = 20;
+    function update(start = 0) {
+      const q = query.value.trim().toLowerCase();
+      const matches = [];
+      keywords.forEach((text, i) => {
+        if (text.includes(q) && (!filter?.value || status(rows[i]) === filter.value)) matches.push(i);
+      });
+      const total = matches.length;
+      start = Math.min(start, Math.max(0, Math.ceil(total / size) - 1) * size);
+      Object.assign(directoryState, {query:query.value, filter:filter?.value, start});
+      panel.querySelector("tbody").innerHTML = matches.slice(start, start + size).map(i =>
+        `<tr>${cells(rows[i], i).map((cell, j) =>
+          `<td data-label="${headers[j]}">${cell}</td>`).join("")}</tr>`).join("");
+      panel.querySelector("table").hidden = !total;
+      panel.querySelector(".directory-empty").hidden = Boolean(total);
+      panel.querySelector(".directory-pages [role=status]").textContent = total > size
+        ? `${start + 1} – ${Math.min(start + size, total)}，共 ${total} 项` : `共 ${total} 项`;
+      $("prevPage").hidden = $("nextPage").hidden = total <= size;
+      $("prevPage").disabled = !start;
+      $("nextPage").disabled = start + size >= total;
+      const turn = offset => {
+        update(offset);
+        query.scrollIntoView({block:"nearest"});
+      };
+      $("prevPage").onclick = () => turn(start - size);
+      $("nextPage").onclick = () => turn(start + size);
+    }
+    query.oninput = () => update();
+    if (filter) filter.onchange = () => update();
+    if ($("clearDirectory")) $("clearDirectory").onclick = () => {
+      query.value = "";
+      if (filter) filter.value = "";
+      update();
+      query.focus();
+    };
+    update(directoryState.start);
+  }
   if (view === "teams") {
-    render(
-      list(
-        ["团队名称", "标识", "管理员", "操作"],
-        (t) => [
-          escape(t.label),
-          escape(t.id),
-          t.needs_admin ? "待补充" : "已配置",
-          `${manageButton(t.id)}<button data-grant="${escape(t.id)}">补充管理员</button>`,
-        ],
-        "暂无团队",
-      ),
-      '<button class="primary" id="newTeam">创建团队</button>',
-    );
+    directory(["团队名称", "标识", "管理员", "操作"], t => [
+      `<strong>${escape(t.label)}</strong>`, escape(t.id),
+      t.needs_admin ? '<span class="warning-text">待补充</span>' : "已配置",
+      `${manageButton(t.id)}<button data-grant="${escape(t.id)}">补充管理员</button>`,
+    ], '<button class="primary" id="newTeam">创建团队</button>', "搜索团队名称或标识", t => t.label + " " + t.id,
+    {"":"全部团队", pending:"待补充管理员", ready:"已配置管理员"}, t => t.needs_admin ? "pending" : "ready");
     $("newTeam").onclick = () => {
       dialog(
         "创建团队",
@@ -2386,20 +2506,13 @@ async function admin(revision, requested) {
       );
     });
   } else if (view === "members") {
-    render(
-      list(
-        ["用户名", "角色", "操作"],
-        (r, i) => [
-          escape(r.user) + (r.disabled ? "（已停用）" : ""),
-          roleNames[r.role],
-          r.user === user.username
-            ? "本人"
-            : `<button data-edit="${i}">修改角色</button> <button data-remove="${i}">移除</button>`,
-        ],
-        "暂无成员",
-      ),
-      '<button class="primary" id="newMember">添加成员</button>',
-    );
+    directory(["用户名", "角色", "操作"], (r, i) => [
+      accountIdentity(r.user) + (r.disabled ? '<span class="warning-text">已停用</span>' : ""),
+      roleNames[r.role],
+      r.user === user.username ? "" :
+        `<button data-edit="${i}">修改角色</button> <button class="warning-text" data-remove="${i}">移除</button>`,
+    ], '<button class="primary" id="newMember">添加成员</button>', "搜索用户名", r => r.user,
+    {"":"全部角色", ...roleNames}, r => r.role);
     const edit = (item) => {
       dialog(
         item ? "修改角色" : "添加成员",
@@ -2422,37 +2535,23 @@ async function admin(revision, requested) {
     };
     $("newMember").onclick = () => edit();
     actions("edit", (d) => edit(rows[d.edit]));
-    actions("remove", (d) => {
+    actions("remove", async (d) => {
       const username = rows[d.remove].user;
-      if (confirm("确认从 " + selectedTenant.label + " 移除 " + username + "？"))
+      if (await ask("移除成员", "确认从 " + selectedTenant.label + " 移除 " + username + "？", {action:"移除", danger:true}))
         return refresh(paths.members, { username, role: "remove" }, "PUT");
     });
   } else if (view === "mine" || view === "requests") {
-    render(
-      view === "mine"
-        ? list(
-            ["名称", "标识", "角色", "操作"],
-            (t) => [
-              escape(t.label),
-              escape(t.id),
-              roleNames[t.role],
-              `${manageButton(t.id)}<button data-leave="${escape(t.id)}">退出团队</button>`,
-            ],
-            "尚未加入团队",
-          )
-        : `${
-            rows
-              .map(
-                (
-                  r,
-                  i,
-                ) => `<p>${escape(r.tenant)} · ${r.kind === "join" ? "加入" : "创建"} · ${{ pending: "待处理", approved: "已批准", rejected: "已驳回", cancelled: "已撤回" }[r.status]}
-      ${escape(r.decision_reason)} ${r.status === "pending" ? `<button data-cancel="${i}">撤回</button>` : ""}</p>`,
-              )
-              .join("") || "暂无申请"
-          }`,
-      '<div class="row"><button id="askCreate">申请创建团队</button><button class="primary" id="askJoin">加入团队</button></div>',
-    );
+    const buttons = '<div class="row"><button id="askCreate">申请创建团队</button><button class="primary" id="askJoin">加入团队</button></div>';
+    if (view === "mine") {
+      directory(["名称", "标识", "角色", "操作"], t => [
+        `<strong>${escape(t.label)}</strong>`, escape(t.id), roleNames[t.role],
+        `${manageButton(t.id)}<button class="warning-text" data-leave="${escape(t.id)}">退出团队</button>`,
+      ], buttons, "搜索团队名称或标识", t => t.label + " " + t.id);
+    } else {
+      const states = {pending:"待处理", approved:"已批准", rejected:"已驳回", cancelled:"已撤回"};
+      render(rows.map((r, i) => `<div class="line"><strong>${escape(r.tenant)}</strong> · ${r.kind === "join" ? "加入" : "创建"} · ${states[r.status]}
+        ${escape(r.decision_reason)} ${r.status === "pending" ? `<button data-cancel="${i}">撤回</button>` : ""}</div>`).join("") || "暂无申请", buttons);
+    }
     $("askCreate").onclick = () => {
       dialog(
         "申请创建团队",
@@ -2492,8 +2591,8 @@ async function admin(revision, requested) {
     });
     actions(
       "leave",
-      (d) =>
-        confirm("退出 " + d.leave + "？团队授予的权限将失效。") && refresh("/t/" + safe(d.leave) + "/leave", {}),
+      async (d) =>
+        await ask("退出团队", "退出 " + d.leave + "？团队授予的权限将失效。", {action:"退出", danger:true}) && refresh("/t/" + safe(d.leave) + "/leave", {}),
     );
     actions("cancel", (d) => {
       const r = rows[d.cancel];
@@ -2525,23 +2624,23 @@ async function admin(revision, requested) {
       );
     });
   } else if (view === "accounts") {
-    render(
-      `${rows
-        .map(
-          (r, i) => `<div class="line">${escape(r.label)} · ${escape(r.name)} · ${escape(r.roles)}
-      ${r.name !== user.username ? `<button data-status="${i}">${r.disabled_at ? "恢复" : "停用"}</button>` : ""}</div>`,
-        )
-        .join("")}`,
-    );
-    actions("status", (d) => {
-      const r = rows[d.status],
-        reason = prompt(
-          r.disabled_at
-            ? "请复核原角色 " + (r.roles || "无") + "，填写恢复原因"
-            : "将撤销所有会话和个人领取，请填写停用原因",
-        );
-      if (reason)
-        return refresh("/admin/users/" + safe(r.name) + "/status", { disabled: !r.disabled_at, reason }, "PUT");
+    directory(["用户", "团队与角色", "状态", "操作"], (r, i) => [
+      accountIdentity(r.name, r.label),
+      memberships(r).map(role => `<span class="membership">${escape(role)}</span>`).join("") || '<span class="muted">未加入团队</span>',
+      `<span class="account-status ${r.disabled_at ? "warning-text" : ""}">${r.disabled_at ? "已停用" : "正常"}</span>`,
+      r.name === user.username ? "" :
+        `<button data-status="${i}" class="${r.disabled_at ? "" : "warning-text"}">${r.disabled_at ? "恢复" : "停用"}</button>`,
+    ], "", "搜索姓名、账号、团队标识或角色", r => [r.name, r.label, ...memberships(r)].join(" "),
+    {"":"全部状态", active:"正常", disabled:"已停用"}, r => r.disabled_at ? "disabled" : "active");
+    actions("status", d => {
+      const r = rows[d.status], disabled = !r.disabled_at;
+      const action = disabled ? "停用" : "恢复";
+      const impact = disabled ? "将撤销该用户的所有会话和个人领取权限。" :
+        "请复核原有团队与角色：" + (memberships(r).join("、") || "无");
+      return ask(action + "账号", r.name + "\n" + impact, {
+        action, danger:disabled,
+        reason: reason => refresh("/admin/users/" + safe(r.name) + "/status", {disabled, reason}, "PUT"),
+      });
     });
   } else if (view === "inbox") {
     render(
@@ -2566,15 +2665,14 @@ async function admin(revision, requested) {
         )
         .join("") || "暂无申请";
     render(decisions(rows, view === "joins" ? "join" : "create"));
-    actions("request", (d) => {
-      const reason = d.action === "reject" ? prompt("驳回理由") : "";
-      if (reason !== null)
-        return refresh(
-          (d.request === "join" ? root + "/join-requests" : "/admin/team-requests") + "/" + d.id + "/decision",
-          { decision: d.action, reason },
-          "POST",
-          d.request === "create" && d.action === "approve" ? "teams" : view,
-        );
+    actions("request", d => {
+      const decide = reason => refresh(
+        (d.request === "join" ? root + "/join-requests" : "/admin/team-requests") + "/" + d.id + "/decision",
+        {decision:d.action, reason}, "POST", d.request === "create" && d.action === "approve" ? "teams" : view,
+      );
+      if (d.action === "approve") return decide("");
+      const request = rows.find(r => String(r.id) === d.id);
+      return ask("驳回申请", request.applicant + " · " + request.tenant, {action:"驳回", danger:true, reason:decide});
     });
   }
   actions("manage-team", (d) => selectTeam(d.manageTeam));
