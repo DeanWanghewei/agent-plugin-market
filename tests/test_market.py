@@ -92,7 +92,7 @@ class MarketFlow(unittest.TestCase):
                         for name, content in payload.items():
                             bundle.writestr(name, content)
                     res = alice.post(root + "/releases", files={"bundle": ("plugin.zip", archive.getvalue())},
-                                     data={"manifest": json.dumps(meta), "publish_now": "true"})
+                                     data={"manifest": json.dumps(meta), "release_notes": "更新词汇", "publish_now": "true"})
                     self.assertEqual(res.status_code, 200, res.text)
                     path = root + "/releases/" + meta["name"] + "/" + meta["version"]
                     row = next(row for row in bob.get(root + "/reviews").json()
@@ -241,7 +241,7 @@ class MarketFlow(unittest.TestCase):
                     self.assertEqual(result.status_code, 200, result.text)
                     return result.json()
 
-                args = SimpleNamespace(plugin="data/glossary@1.2.0", manifest=manifest_file, bundle=archive_file)
+                args = SimpleNamespace(plugin="data/glossary@1.2.0", release_notes="更新词汇", manifest=manifest_file, bundle=archive_file)
                 context = dict(intent="update", scope="team", revision=7, has_shares=True)
                 with patch.object(cli, "api", return_value=context) as request:
                     with self.assertRaisesRegex(cli.ClientError, "--access team"):
@@ -253,7 +253,7 @@ class MarketFlow(unittest.TestCase):
                     self.assertIn(b'name="confirmed_scope"\r\n\r\nteam', request.call_args.args[1])
 
                 with patch.object(cli, "api", push_request):
-                    cli.push(SimpleNamespace(plugin="data/glossary@1.2.0", manifest=manifest_file, bundle=archive_file))
+                    cli.push(SimpleNamespace(plugin="data/glossary@1.2.0", release_notes="更新词汇", manifest=manifest_file, bundle=archive_file))
                 path = root + "/releases/glossary/1.2.0"
                 approved = next(row for row in alice.get(root + "/reviews").json()
                                 if row["descriptor"]["manifest"] == proposed)

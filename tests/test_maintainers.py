@@ -48,6 +48,7 @@ class Maintainers(unittest.TestCase):
         return self.owner.put(self.path, json=dict(username=user, action=action))
 
     def submit(self, client, version, base=None, **extra):
+        extra.setdefault("release_notes", "更新示例")
         data = dict(manifest=json.dumps(dict(self.meta, version=version)), **extra)
         if client is self.owner:
             data.setdefault("publish_now", "true")
@@ -103,7 +104,7 @@ class Maintainers(unittest.TestCase):
         self.assertIn("分享", legacy.json()["detail"])
         terminal = self.device(self.owner)
         ctx = terminal.get(plugin + "/publication-context").json()
-        fields = dict(intent="update", revision=ctx["revision"], base_version="1.1.0",
+        fields = dict(intent="update", release_notes="改进示例", revision=ctx["revision"], base_version="1.1.0",
                       manifest=json.dumps(dict(self.meta, version="1.2.0")))
         files = {"bundle": ("demo.zip", self.bundle)}
         url = self.root + "/v2/push"
@@ -119,6 +120,68 @@ class Maintainers(unittest.TestCase):
         self.assertEqual(self.owner.get(self.root + "/plugins/demo/access").json()["maintainers"], ["dev"])
         self.assertEqual(self.grant("dev", "remove").json(), [])
 
+    def test_external_collaboration_is_resource_scoped(self):
+        self.create()
+        self.assertEqual(self.grant("other").json(), ["dev", "other"])
+        self.assertEqual(self.other.get("/api/me").json()["tenants"], [])
+        path = self.root + "/releases/demo/1.0.0"
+        self.assertTrue(self.other.get(path).json()["maintainer"])
+        self.assertTrue(self.other.get("/api/me/resources").json()[0]["maintainer"])
+        self.assertEqual(self.other.get(self.root + "/plugins").status_code, 404)
+        self.assertEqual(self.other.post(self.root + "/preview", data={"source": "private"}).status_code, 403)
+        self.assertEqual(self.other.post(self.root + "/releases", data={"manifest": '{"name":"new"}'}).status_code, 403)
+        self.assertEqual(self.submit(self.other, "1.0.1", "1.0.0", publish_now="true").status_code, 403)
+        token = self.other.post(self.root + "/preview", files={"bundle": ("demo.zip", self.bundle)}).json()["token"]
+        for notes in ("  ", "x" * 2001):
+            result = self.submit(self.other, "1.0.1", "1.0.0", preview_token=token, release_notes=notes)
+            self.assertEqual(result.status_code, 422)
+        result = self.submit(self.other, "1.0.1", "1.0.0", preview_token=token, release_notes="  修复 <示例> ")
+        self.assertEqual(result.json()["status"], "pending")
+        rows = self.other.get(self.root + "/reviews").json()
+        self.assertEqual(rows[0]["descriptor"]["releaseNotes"], "修复 <示例>")
+        self.other.get(path + "/review-artifact").raise_for_status()
+        self.review("1.0.1").raise_for_status()
+        self.assertEqual(json.loads(self.other.get(path).json()["descriptor"])["releaseNotes"], "更新示例")
+        self.grant("other", "remove").raise_for_status()
+        for url in (path, path + "/review-artifact", self.root + "/reviews"):
+            self.assertEqual(self.other.get(url).status_code, 404)
+        self.assertEqual(self.submit(self.other, "1.0.2", "1.0.1").status_code, 404)
+
+    def test_external_collaborators_do_not_affect_team_metrics(self):
+        self.create()
+        self.grant("other").raise_for_status()
+        event = dict(name="demo", version="1.0.0", agent="codex", stage="installed", id="a"*32)
+        for client in (self.dev, self.other):
+            client.post(self.root + "/events", json=event).raise_for_status()
+        self.assertNotIn("installs30d", self.other.get("/api/me/resources").json()[0])
+        self.assertEqual(self.owner.get("/api/me/resources").json()[0]["installs30d"], 1)
+
+    def test_only_web_detail_needs_full_history(self):
+        self.create()
+        self.submit(self.owner, "1.1.0", "1.0.0", release_notes="修复说明").raise_for_status()
+        path = self.root + "/releases/demo/1.0.0"
+        self.assertNotIn("versionNotes", self.dev.get(path).json())
+        detail = self.dev.get(path, headers={"X-AGPM-Changelog": "all"}).json()
+        self.assertEqual(detail["versionNotes"], {"1.0.0": "更新示例", "1.1.0": "修复说明"})
+        self.review("1.1.0", "withdraw").raise_for_status()
+        detail = self.dev.get(path, headers={"X-AGPM-Changelog": "all"}).json()
+        self.assertEqual(detail["versionNotes"], {"1.0.0": "更新示例"})
+
+    def test_migrate_member_grants(self):
+        self.create()
+        with self.server.database(write=True) as db:
+            db.execute("DROP TRIGGER revoke_maintainers_on_leave")
+            db.execute("DROP TABLE plugin_maintainers")
+            db.execute("""CREATE TABLE plugin_maintainers(tenant, name, user, PRIMARY KEY(tenant,name,user),
+                FOREIGN KEY(tenant,user) REFERENCES members(tenant,user) ON DELETE CASCADE)""")
+            db.execute("INSERT INTO plugin_maintainers VALUES('team','demo','dev')")
+            for _ in range(2):
+                self.server.access.migrate_maintainers(db)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(self.grant("other").json(), ["dev", "other"])
+        self.member("dev", "remove")
+        self.assertEqual(self.owner.get(self.path).json(), ["other"])
+
     def test_owner_controls_and_tenant_boundary(self):
         self.create()
         self.assertEqual(self.grant().json(), ["dev"])
@@ -126,7 +189,7 @@ class Maintainers(unittest.TestCase):
             self.assertEqual(client.get(self.path).status_code, 403)
             self.assertEqual(client.put(self.path, json=dict(username="peer", action="add")).status_code, 403)
         self.assertEqual(self.grant("owner").status_code, 422)
-        self.assertEqual(self.grant("other").status_code, 422)
+        self.assertEqual(self.grant("missing").status_code, 422)
         self.assertEqual(self.dev.post(self.root + "/preview", data={"source": "private"}).status_code, 403)
         self.assertEqual(self.submit(self.peer, "1.0.1", "1.0.0").status_code, 403)
         self.assertEqual(self.submit(self.dev, "1.0.1", "1.0.0", publish_now="true").status_code, 403)
@@ -165,7 +228,7 @@ class Maintainers(unittest.TestCase):
         path = self.root + "/releases/demo/1.0.0/document?review=true"
         self.assertEqual(self.dev.get(path).json()["suggestion"], "1.0.1")
         ctx = self.dev.get(self.root + "/plugins/demo/publication-context").json()
-        data = dict(manifest=manifest.replace("1.0.0", "1.0.1"), document="draft", intent="update",
+        data = dict(manifest=manifest.replace("1.0.0", "1.0.1"), document="draft", intent="update", release_notes="更新示例",
                     revision=ctx["revision"], base_version="1.0.0")
         url = self.root + "/v2/releases"
         self.assertEqual(self.dev.post(url, data=dict(data, publish_now="true")).status_code, 403)
@@ -222,7 +285,7 @@ class Maintainers(unittest.TestCase):
         self.grant(action="remove").raise_for_status()
         cli = self.device(self.owner, direct=False)
         def push(version):
-            return cli.post(self.root + "/push", data=dict(manifest=json.dumps(dict(self.meta, version=version))),
+            return cli.post(self.root + "/push", data=dict(manifest=json.dumps(dict(self.meta, version=version)), release_notes="更新示例"),
                             files={"bundle": ("demo.zip", self.bundle)})
         self.assertEqual(push("1.1.0").json()["status"], "pending")
         self.assertEqual(push("1.2.0").status_code, 409)
@@ -329,7 +392,7 @@ class Maintainers(unittest.TestCase):
         token = terminal.post("/api/device/token", json={"device_code": grant["device_code"]}).json()["token"]
         terminal.headers["Authorization"] = "Bearer " + token
         args = SimpleNamespace(plugin="team/demo", manifest=self.directory/"plugin.json",
-                               bundle=self.directory/"demo.zip", base_version="1.0.0")
+                               bundle=self.directory/"demo.zip", release_notes="更新示例", base_version="1.0.0")
         args.manifest.write_text(json.dumps(dict(self.meta, version="1.0.1")))
         args.bundle.write_bytes(self.bundle)
 
@@ -408,7 +471,7 @@ class Maintainers(unittest.TestCase):
         files = {"bundle": ("demo.zip", sample)}
         meta = self.server.candidates(archive(sample))[0]["manifest"]
         def push(client):
-            return client.post(self.root + "/push", data=dict(manifest=json.dumps(meta)), files=files)
+            return client.post(self.root + "/push", data=dict(manifest=json.dumps(meta), release_notes="更新示例"), files=files)
         self.assertEqual(push(self.device(self.owner, direct=False)).status_code, 403)
         self.assertEqual(push(self.device(self.dev)).status_code, 403)
         terminal = self.device(self.owner, loopback=True)

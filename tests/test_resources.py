@@ -116,7 +116,7 @@ class Resources(unittest.TestCase):
             meta.update(version="1.0.1", references=["demo-rule@1.0.0"])
             blob = document_bundle(meta, "助手")
             token = writer.post(root + "/preview", files={"bundle": ("agent.zip", blob)}).json()["token"]
-            writer.post(root + "/releases", data={"manifest": json.dumps(meta), "preview_token": token, "publish_now": "true"}).raise_for_status()
+            writer.post(root + "/releases", data={"manifest": json.dumps(meta), "preview_token": token, "publish_now": "true", "release_notes": "更新引用"}).raise_for_status()
             path = root + "/releases/combined/1.0.1"
             self.assertTrue(writer.get(path).json()["owned"])
             self.assertFalse(reader.get(path).json()["owned"])

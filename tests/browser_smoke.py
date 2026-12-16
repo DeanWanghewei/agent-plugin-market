@@ -182,6 +182,42 @@ def check_install(page):
     page.evaluate("delete navigator.clipboard.writeText")
 
 
+def check_layout(page, screenshot=None):
+    def resources(route):
+        meta = dict(type="skill", name="demo", title="文档摘要", description="从团队文档中提取要点。", version="1.2.3")
+        route.fulfill(json=[dict(tenant=source, manifest=meta, versions=["1.2.3", "1.2.2"],
+                                scope="team", installs30d=8, comments=3) for source in ("alpha", "beta", "gamma")])
+
+    page.route("**/*", fixture)
+    page.route("**/api/catalog?*", resources)
+    page.goto("https://hub.test/")
+    expect(page.locator("article")).to_have_count(3)
+    for width in (320, 390, 768, 1330):
+        page.set_viewport_size({"width": width, "height": 800})
+        page.emulate_media(color_scheme="dark" if width in (320, 1330) else "light")
+        assert page.locator("#sort summary span").evaluate("e => e.getClientRects().length === 1 && e.offsetHeight < 32")
+        assert page.locator("#view").evaluate("e => e.children[0].getBoundingClientRect().right < e.children[1].getBoundingClientRect().left")
+        page.click('[data-layout="grid"]')
+        expect(page.locator("#cards")).to_have_class("grid")
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+        if width == 1330:
+            assert page.locator("article").evaluate_all("rows => rows.every(row => row.offsetTop === rows[0].offsetTop)")
+            page.reload()
+            expect(page.locator('[data-layout="grid"]')).to_have_attribute("aria-pressed", "true")
+        for menu in ("#account", ".top .theme-picker", "#sort"):
+            page.click(menu + " summary")
+            popup = page.locator(menu + " .popup")
+            expect(popup).to_be_visible()
+            assert popup.evaluate("""e => e.getBoundingClientRect().left >= 0 &&
+                e.getBoundingClientRect().right <= innerWidth && e.scrollWidth <= e.clientWidth""")
+            if screenshot and menu == "#sort":
+                page.screenshot(path=f"{screenshot}-{width}.png")
+            page.keyboard.press("Escape")
+            expect(popup).to_be_hidden()
+        page.click('[data-layout="list"]')
+    page.close()
+
+
 def check(page):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -329,7 +365,7 @@ def check_updates(page):
     page.route("**/*", fixture)
     page.route("**/api/admin/updates", lambda route: route.fulfill(json=state))
     page.goto("https://hub.test/")
-    page.click('[data-route="updates"]')
+    page.click('[data-route="settings"]')
     expect(page.locator(".update-status")).to_contain_text("1.00 MiB / 4.00 MiB · 25%")
     expect(page.locator("progress")).to_have_attribute("value", "1048576")
     expect(page.locator("#checkUpdate")).to_be_disabled()
@@ -346,13 +382,14 @@ def check_updates(page):
     expect(page.locator(".update-status")).to_contain_text("未通过健康检查")
     expect(page.locator("#checkUpdate")).to_be_enabled()
     state.update(error="", result="升级成功，服务已恢复")
-    page.click('[data-route="updates"]')
+    page.click('[data-route="settings"]')
     expect(page.locator(".update-status")).to_contain_text("升级成功")
 
 
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
+        check_layout(browser.new_page())
         check_updates(browser.new_page())
         check(browser.new_page())
         check_downloads(browser.new_page())

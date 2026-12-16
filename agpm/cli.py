@@ -1236,6 +1236,13 @@ def push(args):
         if context.get("has_shares"):
             fields["confirmed_scope"] = chosen
         fields["revision"] = context["revision"]
+    notes = (getattr(args, "release_notes", None) or "").strip()
+    if context["intent"] == "update" and not notes:
+        raise ClientError("更新已有资源请用 --release-notes 填写本次更新说明")
+    if len(notes) > 2000:
+        raise ClientError("--release-notes 最多 2000 字")
+    if notes:
+        fields["release_notes"] = notes
     for key, value in fields.items():
         prefix += f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
     payload = (

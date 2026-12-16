@@ -417,10 +417,10 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                 """SELECT r.tenant,r.name,r.version,r.status,r.created,r.manifest,a.scope,o.owner,m.role,p.user AS maintainer,
                     json_array_length(descriptor,'$.files') AS fileCount FROM releases r JOIN plugin_access a USING(tenant,name)
                     JOIN plugin_owners o USING(tenant,name) LEFT JOIN members m ON m.tenant=r.tenant AND m.user=?
-                    LEFT JOIN plugin_maintainers p ON p.tenant=r.tenant AND p.name=r.name AND p.user=m.user
+                    LEFT JOIN plugin_maintainers p ON p.tenant=r.tenant AND p.name=r.name AND p.user=?
                     WHERE (?='' OR r.tenant=?) AND (r.status='published' OR
                         (? AND (o.owner=? OR p.user IS NOT NULL)))""",
-                (user, source, source, market, user),
+                (user, user, source, source, market, user),
             )
             for r in sorted(
                 rows, key=lambda r: (r["status"] == "published", version_key(r["version"])), reverse=True
@@ -473,9 +473,10 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                 comments = {(t, n): count for t, n, count in db.execute(
                     """SELECT tenant,name,count(*) FROM comments
                     WHERE tenant IN (SELECT tenant FROM members WHERE user=?) GROUP BY tenant,name""", (user,))}
+                teams = {row[0] for row in db.execute("SELECT tenant FROM members WHERE user=?", (user,))}
                 for item in items:
                     key = item["tenant"], item["manifest"]["name"]
-                    if access.internal(item["paths"]):
+                    if item["tenant"] in teams and access.internal(item["paths"]):
                         item["installs30d"] = installs.get(key, 0)
                     if "team" in item["paths"]:
                         item["comments"] = comments.get(key, 0)

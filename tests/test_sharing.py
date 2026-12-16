@@ -25,7 +25,7 @@ class Sharing(unittest.TestCase):
             fields = dict(intent="create", scope=scope)
         return self.owner.post(
             self.root + "/v2/releases",
-            data=dict(manifest=json.dumps(meta), publish_now="true", document="Body", **fields),
+            data=dict(manifest=json.dumps(meta), publish_now="true", document="Body", release_notes="说明 " + version, **fields),
         )
 
     def revision(self):
@@ -62,6 +62,7 @@ class Sharing(unittest.TestCase):
             base64.b64decode(data["signature"]), data["descriptor"].encode()
         )
         self.assertEqual(json.loads(data["descriptor"])["source"], {"kind": "shared"})
+        self.assertEqual(json.loads(data["descriptor"])["releaseNotes"], "说明 1.0.0")
         rev = self.revision()
         self.owner.put(self.p + "/access", json=dict(scope="restricted", revision=rev)).raise_for_status()
         self.assertEqual(self.create(version="1.1.0", intent="update", revision=rev).status_code, 409)

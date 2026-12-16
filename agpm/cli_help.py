@@ -102,6 +102,7 @@ def build_parser():
     upload.add_argument("--tenant", help="来源团队标识")
     upload.add_argument("--access", choices=("platform", "team", "restricted"),
                         help="首次发布范围。已有资源继承范围，平台公开或有分享时须传当前范围确认")
+    upload.add_argument("--release-notes", help="本次版本的更新说明，更新已有资源时必填，最多 2000 字")
     upload.add_argument("--base-version", help="本次修改基于的已发布版本，共同维护时必填，无可用版本时填 none")
     upload.add_argument("--manifest", required=True, metavar="plugin.json", help="资源清单路径")
     upload.add_argument("--bundle", required=True, metavar="plugin.zip", help="制品 ZIP 路径")

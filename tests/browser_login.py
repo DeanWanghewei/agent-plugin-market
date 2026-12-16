@@ -93,7 +93,7 @@ def check(directory, origin):
         meta["version"] = "1.1.0"
         manifest.write_text(json.dumps(meta))
         with patch.object(sys, "argv", ["agpm", "push", "team/issue-summary", "--access", "restricted",
-                                       "--base-version", "1.0.0", "--manifest", str(manifest), "--bundle", str(bundle)]):
+                                       "--base-version", "1.0.0", "--release-notes", "更新 <摘要>", "--manifest", str(manifest), "--bundle", str(bundle)]):
             assert cli.main() == 0
         guest = login("guest",url)
         expect(guest.locator("#claim")).to_be_visible()
@@ -101,9 +101,19 @@ def check(directory, origin):
         guest.click("#claim")
         expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.1.0 --tenant team")
         expect(guest.locator("#collaborators")).to_have_count(0)
+        expect(guest.locator(".release-notes")).to_contain_text("更新 <摘要>")
         guest.select_option("#versions", "1.0.0")
         expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.0.0 --tenant team")
         guest.evaluate("navigator.clipboard.writeText = async text => { window.copied = text }")
+        expect(guest.locator(".release-notes")).to_contain_text("未提供更新说明")
+        guest.click("#changelog summary")
+        expect(guest.locator(".change-entry p")).to_have_text(["更新 <摘要>", "此版本未提供更新说明"])
+        guest.click("#pinVersion")
+        assert guest.evaluate("window.copied") == origin + "/?resource=team%2Fissue-summary%401.0.0"
+        with guest.expect_download() as download:
+            guest.click("#downloadVersion")
+        assert download.value.suggested_filename == "issue-summary-1.0.0.zip"
+        assert download.value.path().read_bytes() == blob
         guest.click("#share")
         address = guest.evaluate("window.copied")
         assert address == origin + "/?resource=team%2Fissue-summary"
@@ -176,9 +186,7 @@ def check(directory, origin):
         guest.click("[data-detail]")
         expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.1.0 --tenant team")
         expect(guest.locator("#versions option")).to_have_count(2)
-        # A source-team member can write a restricted document only when invited.
-        with server.database(write=True) as db:
-            db.execute("INSERT INTO members VALUES ('team','guest','member')")
+        # The invited collaborator remains outside the source team.
         owner.click("#close")
         owner.click('[data-kind="role"]')
         owner.click("#publish")
@@ -202,11 +210,19 @@ def check(directory, origin):
         expect(guest.locator('#upload [name="version"]')).to_have_value("1.0.1")
         guest.fill('#upload [name="document"]', "Updated")
         guest.click("#submitVersion")
+        expect(guest.locator('#upload [name="release_notes"]')).to_be_focused()
+        guest.fill('#upload [name="release_notes"]', "更新正文")
+        guest.click("#submitVersion")
         expect(guest.locator("#notice")).to_contain_text("已提交给资源所有者")
+        guest.locator("tr").filter(has_text="待所有者确认").locator("[data-review]").click()
+        expect(guest.locator("#documentBody")).to_have_text("Updated")
+        expect(guest.locator("#review, #transfer")).to_have_count(0)
+        guest.click("#close")
         owner.click("#close")
         owner.click('[data-route="releases"]')
         owner.locator("tr").filter(has_text="待所有者确认").locator("[data-review]").click()
         expect(owner.locator("#documentBody")).to_have_text("Updated")
+        expect(owner.locator(".release-notes")).to_contain_text("更新正文")
         owner.fill("#review input", "Reviewed")
         owner.click('#review [value="publish"]')
         expect(owner.locator("#sheet")).to_be_hidden()

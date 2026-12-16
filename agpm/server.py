@@ -88,10 +88,6 @@ with database() as db:
         CREATE TABLE IF NOT EXISTS plugin_hides (
           tenant TEXT, name TEXT, reason TEXT NOT NULL, PRIMARY KEY (tenant,name),
           FOREIGN KEY (tenant,name) REFERENCES plugin_owners(tenant,name));
-        CREATE TABLE IF NOT EXISTS plugin_maintainers (
-          tenant TEXT, name TEXT, user TEXT, PRIMARY KEY (tenant,name,user),
-          FOREIGN KEY (tenant,name) REFERENCES plugin_owners(tenant,name),
-          FOREIGN KEY (tenant,user) REFERENCES members(tenant,user) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS comments (
           id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT, name TEXT,
           author TEXT NOT NULL REFERENCES users(name), body TEXT NOT NULL, created REAL NOT NULL,
@@ -107,6 +103,7 @@ with database() as db:
     access.migrate(db)
 
 with database(write=True) as db:
+    access.migrate_maintainers(db)
     if "can_push" not in {col["name"] for col in db.execute("PRAGMA table_info(devices)")}:
         db.execute("ALTER TABLE devices ADD COLUMN can_push INTEGER NOT NULL DEFAULT 0")
     for table, column, definition in (("releases", "base_version", "TEXT"),
@@ -169,7 +166,7 @@ async def request_policy(request, next_handler):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Content-Security-Policy"] = ("default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
                                                     "form-action 'self'")
-    if request.url.path in ("/", "/index.html", "/market.js"):
+    if request.url.path in ("/", "/index.html", "/market.js", "/style.css", "/theme.js", "/guide.html"):
         response.headers["Cache-Control"] = "no-cache"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
@@ -504,8 +501,18 @@ def transfer(tenant: str, name: str, request: Request, body: dict):
     return {"ok": True}
 
 
+def resource_role(db, tenant, user):
+    # A collaborator may work on an individual resource without joining its team.
+    member = db.execute("SELECT role FROM members WHERE tenant=? AND user=?", (tenant, user)).fetchone()
+    if not member:
+        if db.execute("SELECT 1 FROM plugin_maintainers WHERE tenant=? AND user=?", (tenant, user)).fetchone():
+            return "external"
+        raise HTTPException(404, "找不到资源或没有权限")
+    return member["role"]
+
+
 def publication_role(db, tenant, user):
-    membership = role(db, tenant, user)
+    membership = resource_role(db, tenant, user)
     if membership == "reviewer":
         raise HTTPException(403, "审阅者仅可查看资源")
     return membership
@@ -534,9 +541,10 @@ def maintainer_list(db, tenant, name, request, change=None):
             if db.execute("""SELECT 1 FROM releases WHERE tenant=? AND name=?
                              AND status='pending' AND base_version IS NULL""", (tenant, name)).fetchone():
                 raise HTTPException(409, "请先处理未记录原版本的待审提交，再添加协作者")
-            if not access.enabled(db,target) or not db.execute("""SELECT 1 FROM members WHERE tenant=? AND user=?
-                                 AND role IN ('admin','publisher','member')""", (tenant, target)).fetchone():
-                raise HTTPException(422, "请填写本团队成员的账号，审阅者仅可读")
+            if not access.enabled(db, target) or not db.execute("SELECT 1 FROM users WHERE name=?", (target,)).fetchone():
+                raise HTTPException(422, "请填写已登录过市场且未停用的账号")
+            if db.execute("SELECT 1 FROM members WHERE tenant=? AND user=? AND role='reviewer'", (tenant, target)).fetchone():
+                raise HTTPException(422, "该账号是本团队的只读审阅者")
             result = db.execute("INSERT OR IGNORE INTO plugin_maintainers VALUES (?,?,?)", (tenant, name, target))
         elif action == "remove":
             result = db.execute("DELETE FROM plugin_maintainers WHERE tenant=? AND name=? AND user=?",
@@ -823,7 +831,10 @@ def check_base(rows, base):
 
 
 def submit(tenant, request, manifest, bundle, source, device, preview_token="", folder="", publish_now=False,
-           document=None, base_version=None, publication=None):
+           document=None, base_version=None, publication=None, release_notes=""):
+    release_notes = release_notes.strip()
+    if len(release_notes) > 2000:
+        raise HTTPException(422, "更新说明最多 2000 字")
     if len(manifest) > 65536:
         raise HTTPException(422, "清单过大")
     try:
@@ -864,6 +875,8 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
             files = archive(content)
         descriptor = {"manifest": metadata, "tenant": tenant, "sha256": digest(content), "source": origin,
                       "files": sorted(files)}
+        if release_notes:
+            descriptor["releaseNotes"] = release_notes
         payload = canonical(descriptor)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
@@ -916,6 +929,8 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
             raise HTTPException(409, "已有升级待确认，请等所有者处理后再提交")
         if any(row["signature"] and version_key(row["version"]) >= version_key(version) for row in existing):
             raise HTTPException(409, "新版本必须高于已发布的历史版本")
+        if existing and not release_notes:
+            raise HTTPException(422, "请填写本次更新说明。命令行请升级 agpm 并使用 --release-notes")
         signature = base64.b64encode(signing_key.sign(payload)).decode() if direct else ""
         try:
             db.execute("INSERT OR IGNORE INTO plugin_owners VALUES (?,?,?)", (tenant, name, user))
@@ -955,25 +970,26 @@ def publication_context(tenant: str,name: str,request: Request):
 def upload_v2(tenant: str, request: Request, manifest: str = Form(...), bundle: UploadFile | None = File(None),
               source: str = Form(""), preview_token: str = Form(""), folder: str = Form(""), publish_now: bool = Form(False),
               document: str | None = Form(None), base_version: str | None = Form(None), intent: str = Form(...),
-              scope: str = Form(""), revision: int | None = Form(None), confirmed_scope: str = Form("")):
+              scope: str = Form(""), revision: int | None = Form(None), confirmed_scope: str = Form(""),
+              release_notes: str = Form("")):
     device = request.url.path.endswith("/push")
     if device and (not bundle or source or preview_token or document is not None):
         raise HTTPException(422)
     return submit(tenant,request,manifest,bundle,source,device,preview_token,folder,publish_now,document,base_version,
-                  (intent,scope,revision,confirmed_scope))
+                  (intent,scope,revision,confirmed_scope), release_notes)
 
 
 @app.post("/api/t/{tenant}/releases")
 def upload(tenant: str, request: Request, manifest: str = Form(...), bundle: UploadFile | None = File(None),
            source: str = Form(""), preview_token: str = Form(""), folder: str = Form(""), publish_now: bool = Form(False),
-           document: str | None = Form(None), base_version: str | None = Form(None)):
-    return submit(tenant, request, manifest, bundle, source, False, preview_token, folder, publish_now, document, base_version)
+           document: str | None = Form(None), base_version: str | None = Form(None), release_notes: str = Form("")):
+    return submit(tenant, request, manifest, bundle, source, False, preview_token, folder, publish_now, document, base_version, release_notes=release_notes)
 
 
 @app.post("/api/t/{tenant}/push")
 def push_release(tenant: str, request: Request, manifest: str = Form(...), bundle: UploadFile = File(...),
-                 base_version: str | None = Form(None)):
-    return submit(tenant, request, manifest, bundle, "", device=True, base_version=base_version)
+                 base_version: str | None = Form(None), release_notes: str = Form("")):
+    return submit(tenant, request, manifest, bundle, "", device=True, base_version=base_version, release_notes=release_notes)
 
 
 def release(db, tenant, name, version, public=False, with_artifact=False):
@@ -990,7 +1006,7 @@ def release(db, tenant, name, version, public=False, with_artifact=False):
 def reviews(tenant: str, request: Request):
     with database(write=True) as db:
         user = actor(db, request, web=True)
-        scope = role(db, tenant, user)
+        scope = resource_role(db, tenant, user)
         query = """SELECT a.scope,a.revision,r.name,version,descriptor,status,submitter,review_note,owner,base_version,
                           m.user IS NOT NULL AS maintainer, h.reason AS hidden_reason
                    FROM releases r JOIN plugin_owners USING(tenant,name) JOIN plugin_access a USING(tenant,name)
@@ -1210,19 +1226,25 @@ def resolve(tenant: str, name: str, version: str, request: Request):
         item = release(db,tenant,name,version,public=True)
         descriptor,signature,routes = access.distribution(db,item,user,signing_key,"resolve")
         # All published versions share the resource audience checked by distribution.
-        versions = sorted((r[0] for r in db.execute(
-            "SELECT version FROM releases WHERE tenant=? AND name=? AND status='published'",
-            (tenant, name))), key=version_key, reverse=True)
+        # Keep the CLI's bounded resolution response independent of changelog size.
+        history = request.headers.get("X-AGPM-Changelog") == "all"
+        notes = dict(db.execute(
+            """SELECT version, CASE WHEN ? THEN json_extract(descriptor,'$.releaseNotes') END
+               FROM releases WHERE tenant=? AND name=? AND status='published'""", (history, tenant, name)))
+        versions = sorted(notes, key=version_key, reverse=True)
         audience = access.policy(db,tenant,name)
         return {"descriptor":descriptor,"signature":signature,"owned":"owner" in routes,"paths":routes,
-                "current_version":versions[0],"versions":versions,"maintainer":"maintainer" in routes,"scope":audience["scope"],
+                "current_version":versions[0],"versions":versions,**({"versionNotes": notes} if history else {}),
+                "maintainer":"maintainer" in routes,"scope":audience["scope"],
                 "revision":audience["revision"],"commentsAllowed":"team" in routes,
                 "references":reference_states(db,tenant,json.loads(item["manifest"]),user)}
 
 
 def require_review(db,tenant,name,user):
+    if maintains(db, tenant, name, user):
+        return
     membership = role(db,tenant,user)
-    if membership in ("admin","reviewer") or maintains(db,tenant,name,user):
+    if membership in ("admin","reviewer"):
         return
     if membership!="publisher" or not db.execute("SELECT 1 FROM plugin_owners WHERE tenant=? AND name=? AND owner=?",
                                                   (tenant,name,user)).fetchone():
@@ -1288,7 +1310,8 @@ def events(tenant: str, request: Request, body: dict):
         rate(request, ("events", user), 120)
         item = release(db, tenant, name, version, public=True)
         _,_,routes = access.distribution(db,item,user,signing_key,"event:"+stage)
-        if not access.internal(routes):
+        if not access.internal(routes) or not db.execute(
+                "SELECT 1 FROM members WHERE tenant=? AND user=?", (tenant, user)).fetchone():
             return {"ok":True}
         if stage in ("verified", "verify_failed"):
             opposite = "verify_failed" if stage == "verified" else "verified"

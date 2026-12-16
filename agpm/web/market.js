@@ -31,7 +31,7 @@ window.addEventListener("hashchange", () => {
 });
 const roleNames = {admin: "团队管理员", reviewer: "审阅者（只读）", publisher: "发布者", member: "成员"};
 const tenant = () => selectedTenant?.id;
-const tenantAPI = (suffix) => "/t/" + encodeURIComponent(tenant()) + suffix;
+const tenantAPI = (suffix, source = tenant()) => "/t/" + encodeURIComponent(source) + suffix;
 const safe = (value) => encodeURIComponent(value);
 
 async function api(path, options) {
@@ -87,6 +87,8 @@ const symbols = {
   edit: '<path d="m4 16 12-12a3 3 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/>',
   book: '<path d="M5 20a2 2 0 0 1 0-4h15V3H5a2 2 0 0 0-2 2v13m2 2h15v-4M7 4v11"/>',
   people: '<circle cx="9" cy="8" r="4"/><path d="M2 21v-2a6 6 0 0 1 6-5h2a6 6 0 0 1 6 5v2M16 4a4 4 0 0 1 0 8m2 2q4 1 4 6"/>',
+  list: '<path d="M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   sort: '<path d="M4 6h16M4 12h11M4 18h6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
 };
@@ -157,7 +159,7 @@ function attachCopy(button, content) {
       timer = setTimeout(reset, 2000);
     } catch {
       if (!button.isConnected) return;
-      if (link) return window.prompt("复制普通地址，仅已有权限的人可打开", text);
+      if (link) return window.prompt("复制地址，仅已有权限的人可打开", text);
       if (content.textContent !== text) return;
       const preview = content.closest("details");
       if (preview) preview.open = true;
@@ -375,7 +377,7 @@ async function openRelease(source, name, version) {
     version = (await api(`/t/${safe(source)}/plugins/${safe(name)}/latest`)).version;
     if (!current()) return;
   }
-  const result = await api(releasePath({name,version,sourceTenant:source}));
+  const result = await api(releasePath({name,version,sourceTenant:source}), {headers:{"X-AGPM-Changelog":"all"}});
   if (!current()) return;
   const data = JSON.parse(result.descriptor);
   if (data.tenant!==source || data.manifest.name!==name || data.manifest.version!==version)
@@ -383,20 +385,22 @@ async function openRelease(source, name, version) {
   detail({...data, ...result});
 }
 
-async function show(next, adminView) {
+async function show(next, adminView, reviewSource = tenant()) {
   const revision = ++routeVersion;
   const role = selectedTenant?.role;
   const routes = [["market", "资源市场"]];
-  if (role) routes.push(["releases", role === "member" ? "我的提交" : "版本管理"]);
+  if (role || (next === "releases" && reviewSource)) {
+    routes.push(["releases", role === "member" || !role ? "我的提交" : "版本管理"]);
+  }
   if (["admin", "reviewer"].includes(role)) routes.push(["metrics", "数据看板"]);
   routes.push(["admin", "团队管理"]);
-  if (user.superAdmin) routes.push(["updates", "系统升级"]);
+  if (user.superAdmin) routes.push(["settings", "系统设置"]);
   page = routes.some(([route]) => route === next) ? next : "market";
   $("nav").innerHTML = routes.map(([route, label]) =>
     `<button data-route="${route}" ${page === route ? 'aria-current="page"' : ""}>${label}</button>`).join("")
     + '<a class="nav-doc" href="/guide.html" target="_blank" rel="noopener">文档 ↗</a>';
   for (const button of $("nav").querySelectorAll("button")) {
-    button.onclick = task(() => show(button.dataset.route));
+    button.onclick = task(() => show(button.dataset.route, undefined, tenant() || reviewSource));
   }
   const initial = Array.from(user.username.trim())[0]?.toUpperCase() || "?";
   const roles = [user.superAdmin && "平台管理员", roleNames[role]].filter(Boolean);
@@ -446,9 +450,12 @@ async function show(next, adminView) {
   });
   $("page").innerHTML = "<p>正在加载…</p>";
   if (page === "market") return market();
-  if (page === "releases") return releases(revision);
+  if (page === "releases") return releases(revision, reviewSource);
   if (page === "metrics") return metrics(revision);
-  if (page === "updates") return systemUpdates(revision);
+  if (page === "settings") {
+    $("page").innerHTML = '<h1>系统设置</h1><section id="systemUpdates" aria-label="系统升级"></section>';
+    return systemUpdates(revision);
+  }
   return admin(revision, adminView);
 }
 
@@ -482,7 +489,6 @@ function documentPanel(meta, reviewMode = false) {
 }
 
 async function loadDocument(meta, reviewMode = false) {
-  if (reviewMode) meta = {...meta,sourceTenant:tenant()};
   const body = $("documentBody");
   const {text, references = []} = await api(releasePath(meta) + "/document" + (reviewMode ? "?review=true" : ""));
   if (!body.isConnected || !$("sheet").open) return;
@@ -560,7 +566,7 @@ function editorMarkup() {
     <p id="editorHint"></p>
     <label class="field">从本地文件填入<input id="readText" type="file" accept=".md,.txt,.yaml,.yml,.json"></label>
     <textarea name="document" aria-label="正文" placeholder="粘贴内容或插入示例，最大 256 KiB。请勿填写密钥。" required></textarea>
-    <fieldset id="compose" hidden><label class="field">引用本团队资源（可选）
+    <fieldset id="compose" hidden><label class="field">引用来源团队资源（可选）
       <select id="pickRef"><option value="">选择已发布版本…</option></select></label>
       <div class="references" id="selectedRefs"></div>
       <small>固定当前版本。导出 ZIP 包含引用清单，使用时需单独获取各资源。</small>
@@ -614,12 +620,16 @@ function setupEditor(fields, previous) {
     $("compose").hidden = !composite(kind);
     if (!composite(kind) || loaded) return;
     loaded = true;
-    const url = tenantAPI("/plugins?brief=true&limit=100");
+    const source = previous?.tenant || tenant();
+    const url = user.tenants.some(t => t.id === source)
+      ? tenantAPI("/plugins?brief=true&limit=100", source)
+      : "/catalog?visible=true&source=" + safe(source) + "&limit=100";
     try {
       for (let offset = 0; ; offset += 100) {
         const items = await api(url + "&offset=" + offset);
         if (!picker.isConnected) return;
-        for (const {manifest:m} of items) {
+        for (const {manifest:m, status} of items) {
+          if (status && status !== "published") continue;
           if (m.name === previous?.manifest.name) continue;
           const ref = m.name + "@" + m.version;
           picker.add(new Option(`${kinds[m.type]} · ${m.title} · ${ref}`, ref));
@@ -654,12 +664,17 @@ function market() {
           <circle cx="10.5" cy="10.5" r="7"/><path d="M16 16l5 5" stroke-linecap="round"/></svg>
         <input type="search" id="query" placeholder="搜索资源、描述或来源团队" aria-label="搜索资源">
       </label>
+      <div class="display-controls">
       <details class="menu" id="sort">
         <summary aria-label="资源排序">${icon("sort")}<span>${sorts.recent}</span></summary>
         <div class="popup">${Object.entries(sorts).map(([key,label]) =>
           `<button data-order="${key}" aria-pressed="${key==="recent"}" ${key==="popular"?'title="按所属团队近 30 天安装人数排序，其他团队的资源排在后面"':""}>${label}</button>`
         ).join("")}</div>
       </details>
+      <div id="layout" role="group" aria-label="展示方式">
+        <button data-layout="list" aria-label="列表" title="列表">${icon("list")}</button>
+        <button data-layout="grid" aria-label="卡片" title="卡片">${icon("grid")}</button>
+      </div></div>
     </div>
     <div class="kind-row row spread">
       <div id="filter" role="tablist" aria-label="资源类型">
@@ -677,6 +692,15 @@ function market() {
       return catalog();
     });
   }
+  function layout(value) {
+    $("cards").classList.toggle("grid", value === "grid");
+    for (const button of $("layout").children) button.setAttribute("aria-pressed", button.dataset.layout === value);
+  }
+  layout(localStorage.getItem("agpm-layout") === "grid" ? "grid" : "list");
+  for (const button of $("layout").children) button.onclick = () => {
+    layout(button.dataset.layout);
+    localStorage.setItem("agpm-layout", button.dataset.layout);
+  };
   const sort = $("sort");
   for (const button of sort.querySelectorAll("[data-order]")) {
     button.onclick = task(() => {
@@ -778,8 +802,8 @@ async function catalog() {
   $("cards").querySelectorAll("article").forEach((card, index) => card.onclick = task(async () => {
     const item = items[index], meta = item.manifest;
     if (item.status && item.status!=="published") {
-      selectedTenant = user.tenants.find(t => t.id === item.tenant);
-      return show("releases");
+      selectedTenant = user.tenants.find(t => t.id === item.tenant) || selectedTenant;
+      return show("releases", undefined, item.tenant);
     }
     await openRelease(item.tenant,meta.name,meta.version);
   }));
@@ -788,7 +812,7 @@ async function catalog() {
 const canOwn = () => ["publisher", "admin"].includes(selectedTenant?.role);
 const canMaintain = item => {
   const role = user.tenants.find(t => t.id === (item.tenant || tenant()))?.role;
-  return item.owned ? ["publisher","admin"].includes(role) : ["publisher","admin","member"].includes(role) && item.maintainer;
+  return item.owned ? ["publisher","admin"].includes(role) : role !== "reviewer" && item.maintainer;
 };
 const historical = item => item.current_version && item.current_version !== item.manifest.version;
 
@@ -803,8 +827,8 @@ function detailHeading(item) {
     ${doc || canMaintain(item) ? `<details class="menu" id="resourceMenu">
       <summary aria-label="更多操作" title="更多操作">${icon("more")}</summary>
       <div class="popup">
-        ${doc ? `<button id="saveDocument" disabled>${icon("download")}导出 Markdown</button>
-          <a href="/api${releasePath(meta)}/artifact" download>${icon("download")}下载原始 ZIP</a>` : ""}
+        ${doc ? `<button id="saveDocument" disabled>${icon("download")}导出 Markdown</button>` : ""}
+        ${item.maintainer && !item.owned ? `<button id="history">${icon("list")}查看协作版本</button>` : ""}
         ${canMaintain(item) && historical(item) ? `<a href="${resourceURL(meta.name + "@" + item.current_version,item.tenant)}">前往当前版本 v${escape(item.current_version)} 更新</a>` :
           canMaintain(item) ? `<button id="newVersion">${icon("edit")}从此版本更新</button>` : ""}
       </div>
@@ -867,8 +891,12 @@ function installPanel(item) {
         ${input.type === "secret" ? " · 在本机输入" : ""}<br>${escape(input.help)}</p>`).join("")}</details>
     ${canMaintain(item) && !historical(item) ? `<details class="fold"><summary>通过 CLI 提交新版本</summary>
       <p>使用最新版 agpm，首次运行 <code>agpm login --market ${escape(location.origin)} --publish</code> 授权。基于此版本修改并递增清单版本号，${item.owned ? "推送后直接发布" : "提交给所有者确认"}。新版继承已有链接和团队授权，请核对后再执行。</p>
-      <div class="code">agpm push ${escape(tenant)}/${escape(manifest.name)} --base-version ${escape(manifest.version)}${item.scope?" --access "+escape(item.scope):""} --market ${escape(location.origin)} --manifest plugin.json --bundle plugin.zip</div></details>` : ""}
+      <div class="code">agpm push ${escape(tenant)}/${escape(manifest.name)} --base-version ${escape(manifest.version)}${item.scope?" --access "+escape(item.scope):""} --market ${escape(location.origin)} --manifest plugin.json --bundle plugin.zip --release-notes "填写本次更新内容"</div></details>` : ""}
   </section>`;
+}
+
+function releaseNotes(data) {
+  return `<div class="release-notes"><strong>更新说明</strong><p>${escape(data.releaseNotes || "此版本未提供更新说明")}</p></div>`;
 }
 
 function detail(item) {
@@ -888,11 +916,22 @@ function detail(item) {
       <div class="row spread resource-info"><div class="row">
         <span class="tag ${meta.type==="mcp"?"ok":escape(meta.type)}">${kinds[meta.type]}</span>
         ${escape(pathsLabel(item.paths?.filter(path => !["platform","team"].includes(path))))}</div>
-        ${item.versions?.length>1 ? `<select id="versions" aria-label="查看版本">${item.versions.map(v =>
-          `<option value="${escape(v)}" ${v===meta.version?"selected":""}>v${escape(v)}${v===item.current_version?" · 最新":""}</option>`).join("")}</select>` :
-          versionBadge(meta.version)}</div>
+      </div>
       <h1>${escape(meta.title)}</h1>
       <p class="detail-description">${escape(meta.description)}</p>
+      <div class="version-controls">
+        ${item.versions?.length>1 ? `<label>使用版本 <select id="versions" aria-label="使用版本">${item.versions.map(v =>
+          `<option value="${escape(v)}" ${v===meta.version?"selected":""}>v${escape(v)}${v===item.current_version?" · 最新":""}</option>`).join("")}</select></label>` :
+          versionBadge(meta.version)}
+        <a id="downloadVersion" href="/api${releasePath(meta)}/artifact" download>${icon("download")}下载 ZIP</a>
+        ${actionButton("pinVersion", "复制固定版本链接")}
+      </div>
+      ${releaseNotes(item)}
+      ${item.versions?.length > 1 ? `<details class="fold" id="changelog">
+        <summary>全部版本的更新说明（${item.versions.length}）</summary>
+        ${item.versions.map(version => `<div class="change-entry">${versionBadge(version)}
+          <p>${escape(item.versionNotes?.[version] || "此版本未提供更新说明")}</p></div>`).join("")}
+      </details>` : ""}
       ${doc ? documentPanel(meta) + `<p class="detail-source">来源 · ${sourceLabel(item.source)}</p>` : installPanel(item)}
     </div>
     <section id="commentPanel" hidden>
@@ -904,6 +943,7 @@ function detail(item) {
     {heading:detailHeading(item), tabs, actions:detailActions(meta)});
   if (doc) task(() => loadDocument(meta))();
   else attachInstall(item);
+  attachCopy($("pinVersion"), resourceURL(meta.name + "@" + meta.version, item.tenant));
   attachCopy($("share"), resourceURL(meta.name,item.tenant));
   if ($("resourceMenu")) {
     const menu = $("resourceMenu");
@@ -937,18 +977,26 @@ function detail(item) {
   if (owner) $("accessPanel").onclick = task(() => permissions(item.tenant, meta.name));
   if ($("versions")) $("versions").onchange = task(async event => {
     const select = event.currentTarget;
+    const version = select.value;
+    // Keep the picker aligned with the active download and command until the new detail is ready.
+    select.value = meta.version;
     select.disabled = true;
     try {
-      await openRelease(item.tenant, meta.name, select.value);
+      await openRelease(item.tenant, meta.name, version);
     } finally {
-      select.value = meta.version;
       select.disabled = false;
     }
   });
+  if ($("history")) $("history").onclick = task(() => {
+    $("sheet").close();
+    selectedTenant = user.tenants.find(t => t.id === item.tenant) || selectedTenant;
+    return show("releases", undefined, item.tenant);
+  });
   if ($("newVersion")) $("newVersion").onclick = task(async event => {
     const trigger = event.currentTarget;
-    if (tenant() !== item.tenant) {
-      selectedTenant = user.tenants.find(t => t.id === item.tenant);
+    const team = user.tenants.find(t => t.id === item.tenant);
+    if (team && tenant() !== item.tenant) {
+      selectedTenant = team;
       await show("releases");
       if (!trigger.isConnected || !$("sheet").open || tenant() !== item.tenant) return;
     }
@@ -1340,21 +1388,22 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   const baseVersionLabel = baseVersion === "none" ? "暂无可用版本" : "v" + baseVersion;
   const revision = routeVersion;
   const prior = previous?.source;
-  const currentTenant = tenant();
-  if (previous && previous.tenant !== currentTenant) throw new Error("资源来源团队已变化，请重新打开");
+  const currentTenant = previous?.tenant || tenant();
+  const team = user.tenants.find(t => t.id === currentTenant);
+  const publishAPI = suffix => tenantAPI(suffix, currentTenant);
   const entry = $("drawer").firstElementChild, wasOpen = $("sheet").open;
-  const active = () => revision === routeVersion && currentTenant === tenant() &&
+  const active = () => revision === routeVersion &&
     entry === $("drawer").firstElementChild && wasOpen === $("sheet").open;
-  let context = previous ? await api(tenantAPI("/plugins/"+safe(previous.manifest.name)+"/publication-context")) : null;
+  let context = previous ? await api(publishAPI("/plugins/"+safe(previous.manifest.name)+"/publication-context")) : null;
   if (!active()) return;
   const proposal = previous?.maintainer && !previous.owned;
-  const sources = ["admin", "publisher"].includes(selectedTenant?.role) ? await api(tenantAPI("/sources")) : [];
+  const sources = ["admin", "publisher"].includes(team?.role) ? await api(publishAPI("/sources")) : [];
   if (!active()) return;
   const selectedKind = document.querySelector('#filter [aria-selected="true"]')?.dataset.kind;
   const inline = previous ? isDocument(previous.manifest) : !["skill","mcp"].includes(selectedKind);
   const mode = inline ? "editor" : prior?.kind === "zip" ? "zip" : prior?.kind === "git" && sources.includes(prior.name) ? "mirror" : "remote";
   dialog(previous ? "更新资源" : "发布资源", `<div class="row spread">
-    <span class="muted">${escape(selectedTenant.label)}</span><a href="/guide.html#start" target="_blank" rel="noopener">发布与维护指南 ↗</a>
+    <span class="muted">${escape(team?.label || currentTenant)}</span><a href="/guide.html#start" target="_blank" rel="noopener">发布与维护指南 ↗</a>
     </div><form id="importForm" class="section">
     ${previous && !inline ? `<p>更新 ${escape(previous.manifest.name)} · 原版本 ${escape(baseVersionLabel)}</p>` : ""}
     <h3>选择资源来源</h3>
@@ -1378,6 +1427,9 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       <div class="row"><label class="field">资源标识<input name="slug" required maxlength="64" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="如 code-review" readonly></label>
       <label class="field">版本号<input name="version" required pattern="[0-9]+[.][0-9]+[.][0-9]+" placeholder="1.0.0"></label></div>
       <small id="versionHint"></small>
+      <label class="field">更新说明（更新已有资源时必填）
+        <textarea name="release_notes" maxlength="2000" rows="3" placeholder="说明本版新增功能、修复和使用时的注意事项。所有使用者可见。"></textarea>
+      </label>
       <label class="field">显示名称<input name="title" maxlength="1000" required></label>
       <label class="field">功能说明<textarea name="description" maxlength="1000" required></textarea></label>
       ${editorMarkup()}
@@ -1394,6 +1446,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   const audience = $("audience");
   let choice = "platform";
   function showAudience(pending) {
+    fields.release_notes.required = context?.intent === "update";
     audience.disabled = context?.intent === "update";
     audience.value = context?.scope || choice;
     const notes = {platform:"所有登录用户，含未入队和可登录的外部账号。请检查完整 ZIP、脚本和引用标识。",
@@ -1430,6 +1483,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     } else {
       fields.version.value = "1.0.0";
     }
+    fields.release_notes.value = "";
     fields.slug.value = meta?.name || "";
     fields.title.value = meta?.title || "";
     fields.description.value = meta?.description || "";
@@ -1459,6 +1513,8 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       $("submitHint").textContent += "请确认已基于当前版本修改（" +
         (item.current_version === "none" ? "暂无可用版本" : "v" + item.current_version) + "）。";
     }
+    // A different folder or preview may belong to a different audience.
+    fields.release_notes.value = "";
     fields.slug.value = meta.name || "";
     fields.title.value = previous?.manifest.title || meta.title || meta.name || "";
     fields.description.value = meta.description || "";
@@ -1491,7 +1547,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     button.disabled = true;
     button.textContent = "正在读取文件和版本信息…";
     try {
-      preview = await api(tenantAPI("/preview"), {method:"POST",body:payload});
+      preview = await api(publishAPI("/preview"), {method:"POST",body:payload});
       if (!sourceForm.isConnected || !$("sheet").open) return;
       if (previous) {
         preview.choices = preview.choices.filter((c) => c.manifest.name === previous.manifest.name);
@@ -1522,17 +1578,23 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       payload.set("preview_token", preview.token);
       payload.set("folder", fields.folder.value);
     }
+    const notes = fields.release_notes.value.trim();
+    payload.set("release_notes", notes);
     payload.set("manifest", JSON.stringify(manifest));
     if (previous ? !proposal : editing || current().owned !== false) payload.set("publish_now", "true");
     try {
       if (editing && !previous) {
-        const latest = await api(tenantAPI("/plugins/"+safe(manifest.name)+"/publication-context"));
+        const latest = await api(publishAPI("/plugins/"+safe(manifest.name)+"/publication-context"));
         if (!form.isConnected || !$("sheet").open || revision !== routeVersion) return;
-        if (latest.intent === "update") {
+        if (latest.intent === "update" && notes) {
           const shares = latest.has_shares ? "现有授权链接和团队分享也将覆盖新版。" : "";
           if (!confirm(`已有资源 ${manifest.name}（当前版本 ${latest.base_version}），新版继承「${scopes[latest.scope]}」权限。${shares}确认更新？`)) return;
         }
         context = latest;
+      }
+      if (context?.intent === "update" && !notes) {
+        fields.release_notes.focus();
+        throw new Error("请填写本次更新说明");
       }
       // The editor loaded the original document even if the publication context is newer.
       const original = previous ? baseVersion : editing ? context?.base_version : current().current_version;
@@ -1540,10 +1602,10 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       payload.set("intent", context?.intent || "create");
       if (context?.intent === "update") payload.set("revision",context.revision);
       else payload.set("scope",audience.value);
-      const result = await api(tenantAPI("/v2/releases"), {method:"POST", body:payload});
+      const result = await api(publishAPI("/v2/releases"), {method:"POST", body:payload});
       if (!form.isConnected || !$("sheet").open || revision !== routeVersion) return;
       $("sheet").close();
-      await show("releases");
+      await show("releases", undefined, currentTenant);
       notify(result.status === "published" ? manifest.title + " v" + manifest.version + " 已发布 · " + scopes[result.scope] : "已提交给资源所有者");
       if (result.status==="published" && page==="releases") {
         $("page").insertAdjacentHTML("afterbegin", `<div class="row audience"><button id="returnMine">返回我管理的</button>
@@ -1557,29 +1619,29 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   });
 }
 function canUpdate(item) {
-  if (item.hidden_reason || !canMaintain({...item, owned:item.owner === user.username})) return false;
+  if (item.hidden_reason || !canMaintain({...item, tenant:item.descriptor.tenant, owned:item.owner === user.username})) return false;
   if (item.current_version === "none") return true;
   return item.status === "published" && item.descriptor.manifest.version === item.current_version;
 }
 
-async function releases(revision) {
-  const items = await api(tenantAPI("/reviews"), {headers:{"X-AGPM-Sharing":"resource"}});
+async function releases(revision, source = tenant()) {
+  const items = await api(tenantAPI("/reviews", source), {headers:{"X-AGPM-Sharing":"resource"}});
   if (revision !== routeVersion) return;
-  const role = selectedTenant.role;
+  const role = user.tenants.find(t => t.id === source)?.role;
   const groups = new Map();
   items.forEach((item, index) => {
     const name = item.descriptor.manifest.name;
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push(index);
   });
-  $("page").innerHTML = `<div class="title"><h1>${role === "member" ? "我的提交" : "版本管理"}</h1>${canOwn()
+  $("page").innerHTML = `<div class="title"><h1>${!role ? "协作版本 · " + escape(source) : role === "member" ? "我的提交" : "版本管理"}</h1>${role && canOwn()
     ? '<button id="publish" class="primary">发布资源</button>' : ""}</div>
     ${Array.from(groups, ([name, rows]) => {
       const item = items[rows[0]], update = rows.find(i => canUpdate(items[i]));
       const owner = canOwn() && item.owner===user.username;
       return `<section class="panel release-list">
         <div class="row spread release-head">
-          <div><strong>${escape(tenant())} / ${escape(name)}</strong> ${scopeBadge(item.scope)}
+          <div><strong>${escape(source)} / ${escape(name)}</strong> ${scopeBadge(item.scope)}
             ${item.sharingState ? `<small>${shareSummary(item.sharingState)}</small>` : ""}</div>
           <div class="release-actions">
             ${owner ? `<button data-collaborators="${escape(name)}">协作者</button>
@@ -1593,7 +1655,8 @@ async function releases(revision) {
             const {descriptor:{manifest:m},status,submitter,review_note} = items[index];
             return `<tr>
               <td>${versionBadge(m.version)}${item.current_version===m.version?'<small class="current-version">当前版本</small>':""}</td>
-              <td>${escape(m.title)}<small>${kinds[m.type]} · ${escape(submitter)}</small></td>
+              <td>${escape(m.title)}<small>${kinds[m.type]} · ${escape(submitter)}</small>
+                <small class="note-preview">${escape(items[index].descriptor.releaseNotes || "此版本未提供更新说明")}</small></td>
               <td>${statusLabels[status] || "未知"}${review_note ? `<small>${escape(review_note)}</small>` : ""}</td>
               <td><div class="release-actions"><button data-review="${index}">查看</button></div></td></tr>`;
           }).join("")}</tbody></table></div></section>`;
@@ -1625,9 +1688,9 @@ async function manageMaintainers(name, source) {
   const render = ({names, disabled = [], revision}) => {
     if (!section.isConnected) return;
     section.innerHTML = `<h3>添加协作者</h3>
-      <p>协作者可以查看历史和待审版本、提交更新。只有你能确认发布和管理协作者。</p>
-      <form class="row"><label class="field">来源团队「${escape(source)}」的成员账号
-        <input name="username" required maxlength="100" autocomplete="off" placeholder="输入登录账号，审阅者除外"></label>
+      <p>协作者可查看此资源的历史和待审版本、提交更新，无需加入团队。来源团队的审阅者仅可读。只有你能确认发布和管理协作者。</p>
+      <form class="row"><label class="field">协作者的平台账号（可跨团队）
+        <input name="username" required maxlength="100" autocomplete="off" placeholder="输入已登录过市场的账号"></label>
         <button class="primary">添加协作者</button></form>
       <h3>协作者（${names.length}）</h3>
       ${names.map((username, i) => `<div class="line row spread"><span>${escape(username)}${disabled.includes(username)?"（已停用）":""}</span>
@@ -1666,10 +1729,10 @@ async function manageMaintainers(name, source) {
 }
 
 function review(item) {
-  const data = item.descriptor, meta = data.manifest;
+  const data = item.descriptor, meta = {...data.manifest, sourceTenant:data.tenant};
   const path = "/releases/" + safe(meta.name) + "/" + safe(meta.version);
   const owner = canOwn() && item.owner === user.username;
-  const admin = selectedTenant.role === "admin";
+  const admin = user.tenants.some(t => t.id === data.tenant && t.role === "admin");
   const actions = {};
   if ((owner || admin) && item.status === "pending") {
     if (owner && !item.hidden_reason) actions.publish = "确认发布";
@@ -1683,13 +1746,13 @@ function review(item) {
     if (item.hidden_reason) actions.restore = "恢复整个资源";
     else actions.hide = "隐藏整个资源";
   }
-  dialog("管理版本", `<p>${escape(tenant())} ${scopeBadge(item.scope)}</p><h3>${escape(meta.title)} · v${escape(meta.version)}</h3>
+  dialog("管理版本", `<p>${escape(data.tenant)} ${scopeBadge(item.scope)}</p><h3>${escape(meta.title)} · v${escape(meta.version)}</h3>
     ${item.hidden_reason ? `<p class="hint">管理员已隐藏整个资源 · ${escape(item.hidden_reason)}</p>` : ""}
     ${item.base_version ? `<p>提交时的原版本 · ${escape(item.base_version === "none" ? "暂无可用版本" : item.base_version)}</p>` : ""}
-    <p>${escape(meta.description)}</p><p class="source">制品摘要 ${escape(data.sha256)}</p>
+    <p>${escape(meta.description)}</p>${releaseNotes(data)}<p class="source">制品摘要 ${escape(data.sha256)}</p>
     <p class="source">来源 · ${sourceLabel(data.source)} ${escape(data.source.folder)}</p>
     ${isDocument(meta) ? documentPanel(meta, true) : `<p>清单声明 ${escape(JSON.stringify(meta.permissions || {}))}</p>`}
-    <a href="/api${tenantAPI(path + "/review-artifact")}">下载版本归档</a>
+    <a href="/api${tenantAPI(path + "/review-artifact", data.tenant)}">下载版本归档</a>
     <details class="section"><summary>查看制品文件清单（${data.files.length}）</summary>
     <ul>${data.files.map((name) => "<li>" + escape(name) + "</li>").join("")}</ul></details>
     ${Object.keys(actions).length ? `<form id="review"><label class="field">操作原因<input name="note" required maxlength="500"></label>
@@ -1772,7 +1835,7 @@ function updateProgress(progress) {
 }
 
 async function systemUpdates(revision) {
-  const active = () => revision === routeVersion && page === "updates";
+  const active = () => revision === routeVersion && page === "settings";
   const time = at => at ? new Date(at * 1000).toLocaleString() : "尚未检查";
   const label = item => "v" + item.version + " · " + (item.commit || "本地部署").slice(0, 10);
   let reconnects = 0;
@@ -1785,7 +1848,7 @@ async function systemUpdates(revision) {
       if (!active()) return;
       if (!retry || (err.status && err.status < 500)) throw err;
       reconnects++;
-      $("page").innerHTML = `<h1>系统升级</h1><section class="panel" role="status">
+      $("systemUpdates").innerHTML = `<h2>系统升级</h2><section class="panel" role="status">
         <strong>正在重新连接服务…</strong>
         <p>服务可能正在重启或网络暂时中断。第 ${reconnects} 次连接未成功${err.status ? "（HTTP " + err.status + "）" : ""}，3 秒后自动重试。</p>
         ${reconnects >= 10 ? "仍无法确认升级结果，请检查网络和服务日志。" : ""}</section>`;
@@ -1796,7 +1859,7 @@ async function systemUpdates(revision) {
     reconnects = 0;
     const {enabled, busy, latest, previous, error} = data;
     const cached = latest && previous && ["build", "commit", "sha256"].every(key => latest[key] === previous[key]);
-    $("page").innerHTML = `<div class="title"><h1>系统升级</h1>
+    $("systemUpdates").innerHTML = `<div class="title"><h2>系统升级</h2>
       ${enabled ? '<button id="checkUpdate">检查更新</button>' : ""}</div>
       <div class="stack"><section class="panel">
       <h2>当前版本 · ${escape(label(data))}</h2>

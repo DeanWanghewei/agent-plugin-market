@@ -45,6 +45,23 @@ def migrate(db):
     )
 
 
+def migrate_maintainers(db):
+    # Called under BEGIN IMMEDIATE. SQLite requires a table rebuild to change the FK.
+    legacy = any(row["table"] == "members" for row in db.execute("PRAGMA foreign_key_list(plugin_maintainers)"))
+    if legacy:
+        db.execute("ALTER TABLE plugin_maintainers RENAME TO old_maintainers")
+    db.execute("""CREATE TABLE IF NOT EXISTS plugin_maintainers (
+        tenant TEXT, name TEXT, user TEXT REFERENCES users(name), PRIMARY KEY (tenant,name,user),
+        FOREIGN KEY (tenant,name) REFERENCES plugin_owners(tenant,name))""")
+    if legacy:
+        db.execute("INSERT INTO plugin_maintainers SELECT tenant,name,user FROM old_maintainers")
+        db.execute("DROP TABLE old_maintainers")
+    # Preserve revocation on leave and administrator removal, including for older servers.
+    db.execute("""CREATE TRIGGER IF NOT EXISTS revoke_maintainers_on_leave AFTER DELETE ON members BEGIN
+        DELETE FROM plugin_maintainers WHERE tenant=old.tenant AND user=old.user;
+    END""")
+
+
 def backfill(db):
     if db.execute("INSERT OR IGNORE INTO settings VALUES('access-v1',1)").rowcount:
         db.execute(
@@ -159,11 +176,11 @@ def paths(db, tenant, name, version, user, *, base=False, reference=False):
         """SELECT a.scope,o.owner,m.role,p.user AS maintainer FROM plugin_access a
         JOIN plugin_owners o USING(tenant,name)
         LEFT JOIN members m ON m.tenant=a.tenant AND m.user=?
-        LEFT JOIN plugin_maintainers p ON p.tenant=a.tenant AND p.name=a.name AND p.user=m.user
+        LEFT JOIN plugin_maintainers p ON p.tenant=a.tenant AND p.name=a.name AND p.user=?
         WHERE a.tenant=? AND a.name=? AND NOT EXISTS(SELECT 1 FROM plugin_hides WHERE tenant=a.tenant AND name=a.name)
         AND EXISTS(SELECT 1 FROM releases WHERE tenant=a.tenant AND name=a.name AND version=? AND
             (status='published' OR (? AND status IN ('withdrawn','revoked'))))""",
-        (user, tenant, name, version, reference),
+        (user, user, tenant, name, version, reference),
     ).fetchone()
     if not row:
         return []
@@ -215,7 +232,9 @@ def distribution(db, item, user, key, action):
             raise ValueError
         if not internal(routes):
             descriptor = canonical(
-                {k: data[k] for k in ("tenant", "manifest", "sha256", "files")} | {"source": {"kind": "shared"}}
+                {k: data[k] for k in ("tenant", "manifest", "sha256", "files")}
+                | ({"releaseNotes": data["releaseNotes"]} if "releaseNotes" in data else {})
+                | {"source": {"kind": "shared"}}
             ).decode()
             signature = base64.b64encode(key.sign(descriptor.encode())).decode()
     except (InvalidSignature, ValueError, KeyError, TypeError):

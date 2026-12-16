@@ -83,6 +83,7 @@ def check(page):
     page.select_option("#pickRef", "summarize@1.0.0")
     expect(page.locator("#selectedRefs")).to_contain_text("summarize@1.0.0")
     assert page.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth")
+    page.fill('[name="release_notes"]', "改进示例")
     with page.expect_request("**/releases") as request:
         page.click("#submitVersion")
     payload = request.value.post_data_buffer.decode()
@@ -96,6 +97,7 @@ def check(page):
     page.fill('[name="description"]', "团队写作")
     page.click("#insertTemplate")
     page.once("dialog", lambda dialog: dialog.accept())
+    page.fill('[name="release_notes"]', "改进示例")
     with page.expect_request("**/releases") as request:
         page.click("#submitVersion")
     payload = request.value.post_data_buffer.decode()
@@ -256,7 +258,8 @@ def check_maintainers(page):
         if path.endswith("/preview"):
             return route.fulfill(json=dict(origin={"kind": "zip"}, token="sample",
                                            choices=[dict(descriptor, folder="", suggestion="1.0.1",
-                                                         scope="team",revision=1,current_version="1.0.0", owned=members["username"] == "owner")]))
+                                                         scope="team",revision=1,current_version="1.0.0", owned=members["username"] == "owner"),
+                                                dict(descriptor, folder="other", manifest=dict(meta, name="other"))]))
         if path.endswith("/releases"):
             return route.fulfill(status=409, json={"detail": "原版本已变化"})
         return fixture(route)
@@ -340,6 +343,11 @@ def check_maintainers(page):
     page.check('input[value="zip"]')
     page.set_input_files("#zip input", {"name": "test.zip", "mimeType": "application/zip", "buffer": b"test"})
     page.click("#readSource")
+    page.fill('[name="release_notes"]', "内部说明")
+    page.select_option('[name="folder"]', "other")
+    expect(page.locator('[name="release_notes"]')).to_have_value("", timeout=1000)
+    page.select_option('[name="folder"]', "")
+    page.fill('[name="release_notes"]', "改进示例")
     with page.expect_request("**/releases") as request:
         page.click("#submitVersion")
     payload = request.value.post_data_buffer.decode()
@@ -351,6 +359,7 @@ def check_maintainers(page):
     page.click("#resourceMenu summary")
     page.click("#newVersion")
     expect(page.locator("#submitVersion")).to_have_text("提交给所有者")
+    page.fill('[name="release_notes"]', "改进示例")
     with page.expect_request("**/releases") as request:
         page.click("#submitVersion")
     payload = request.value.post_data_buffer.decode()
@@ -366,6 +375,7 @@ def check_maintainers(page):
     page.set_input_files("#zip input", {"name": "test.zip", "mimeType": "application/zip", "buffer": b"test"})
     page.click("#readSource")
     expect(page.locator("#submitVersion")).to_have_text("提交给所有者")
+    page.fill('[name="release_notes"]', "改进示例")
     with page.expect_request("**/releases") as request:
         page.click("#submitVersion")
     payload = request.value.post_data_buffer.decode()
@@ -420,7 +430,7 @@ def check_updates(page):
 
     page.route("**/*", respond)
     page.goto("https://hub.test/")
-    page.click('[data-route="updates"]')
+    page.click('[data-route="settings"]')
     expect(page.locator("#page")).to_contain_text("fix <script>test</script>")
     page.click("#checkUpdate")
     page.once("dialog", lambda d: d.dismiss())
@@ -435,12 +445,12 @@ def check_updates(page):
     expect(page.locator("#page")).to_contain_text("暂无更高版本", timeout=8000)
     state.update(previous=dict(release, slot="cached"))
     page.reload()
-    page.click('[data-route="updates"]')
+    page.click('[data-route="settings"]')
     expect(page.locator("#rollbackUpdate")).to_be_visible()
     expect(page.locator("#installUpdate")).to_have_count(0)
     state.update(enabled=False)
     page.reload()
-    page.click('[data-route="updates"]')
+    page.click('[data-route="settings"]')
     expect(page.locator("#page")).to_contain_text("尚未启用")
     expect(page.locator("#installUpdate")).to_have_count(0)
 
