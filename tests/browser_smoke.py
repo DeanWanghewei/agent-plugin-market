@@ -50,10 +50,62 @@ def fixture(route):
     return route.fulfill(json=[])
 
 
+def check_below(page, selector):
+    control = page.locator(selector)
+    control.click()
+    choices = page.locator("#dropdown")
+    expect(choices).to_be_visible()
+    assert not control.evaluate("el => el.matches(':open')")
+    anchor, panel = control.bounding_box(), choices.bounding_box()
+    assert abs(panel["x"] - anchor["x"]) < 1
+    assert 4 <= panel["y"] - anchor["y"] - anchor["height"] <= 8
+    assert panel["y"] + panel["height"] <= page.viewport_size["height"]
+    assert panel["x"] + panel["width"] <= page.viewport_size["width"]
+    return choices
+
+
+def check_dropdowns(page):
+    page.route("**/*", fixture)
+    page.goto("https://hub.test/")
+    page.tap("#account summary")
+    page.tap("#tenant")
+    expect(page.locator("#dropdown")).to_be_visible()
+    page.tap("#dropdown [aria-selected=true]")
+    expect(page.locator("#dropdown")).to_be_hidden()
+    page.click("#account summary")
+    page.click('[data-route="metrics"]')
+    days = page.locator("#days")
+    days.evaluate("""el => {
+        for (let i = 31; i <= 80; i++) el.add(new Option(String(i)));
+        el.lastChild.disabled = true;
+        el.style.marginTop = '160px';
+    }""")
+    panel = check_below(page, "#days")
+    assert panel.evaluate("el => el.scrollHeight > el.clientHeight")
+    page.keyboard.press("End")
+    expect(panel.locator(".active")).to_have_text("79")
+    expect(panel.locator(".active")).to_be_in_viewport()
+    page.keyboard.press("7")
+    page.keyboard.press("Escape")
+    expect(days).to_have_value("30")
+    check_below(page, "#days")
+    days.evaluate("el => el.add(new Option('81'))")
+    expect(panel.get_by_text("81", exact=True)).to_be_visible()
+    page.keyboard.press("End")
+    page.keyboard.press("Enter")
+    expect(days).to_have_value("81")
+    page.close()
+
+
 def check_install(page):
     page.click("#account summary")
     expect(page.locator("[data-library]")).to_have_count(0)
-    page.select_option("#tenant", "two")
+    check_below(page, "#tenant")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Escape")
+    expect(page.locator("#tenant")).to_have_value("one")
+    check_below(page, "#tenant").get_by_text("团队二").click()
+    expect(page.locator("#publish")).to_be_hidden()
     expect(page.locator("#view [aria-pressed=true]")).to_have_text("全部资源")
     page.click("#account summary")
     page.select_option("#tenant", "one")
@@ -107,7 +159,8 @@ def check_install(page):
     expect(page.locator("#copy")).to_be_hidden()
     page.click("#manual summary")
     expect(page.locator("#command")).to_have_text("agpm install " + base + " --scope project")
-    page.fill("#target", "codex")
+    check_below(page, "#target").get_by_text("Codex").click()
+    expect(page.locator("#target")).to_have_value("codex")
     page.click("#copyInstallPrompt")
     assert page.evaluate("window.copied") == prompt
     expect(page.locator("#copyInstallPrompt")).to_be_in_viewport()
@@ -211,6 +264,8 @@ def check_layout(page, screenshot=None):
             page.click(menu + " summary")
             popup = page.locator(menu + " .popup")
             expect(popup).to_be_visible()
+            trigger = page.locator(menu + " summary").bounding_box()
+            assert popup.bounding_box()["y"] >= trigger["y"] + trigger["height"]
             assert popup.evaluate("""e => e.getBoundingClientRect().left >= 0 &&
                 e.getBoundingClientRect().right <= innerWidth && e.scrollWidth <= e.clientWidth""")
             if screenshot and menu == "#sort":
@@ -269,7 +324,10 @@ def check(page):
     page.click("[data-edit]")
     expect(page.locator("#member [name=username]")).to_have_value("dev")
     expect(page.locator("#member [name=role]")).to_have_value("publisher")
-    page.select_option("#member [name=role]", "member")
+    check_below(page, "#member [name=role]")
+    page.keyboard.press("End")
+    page.keyboard.press("Enter")
+    expect(page.locator("#member [name=role]")).to_have_value("member")
     with page.expect_request(lambda r: r.method == "PUT" and r.url.endswith("/one/members")) as change:
         page.click("#member button")
     assert change.value.post_data_json == dict(username="dev", role="member")
@@ -332,6 +390,16 @@ def check_downloads(page):
     page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text }")
     page.click("#client")
     expect(page.locator("#clientTarget")).to_have_value("windows-amd64")
+    check_below(page, "#clientTarget")
+    page.keyboard.press("Escape")
+    expect(page.locator("#sheet")).to_be_visible()
+    page.set_viewport_size({"width": 360, "height": 480})
+    panel = check_below(page, "#clientTarget")
+    page.locator("#sheet").evaluate("el => el.scrollTop = 110")
+    expect(panel).to_be_hidden()
+    expect(page.locator("#clientTarget")).to_have_value("windows-amd64")
+    page.locator("#sheet").evaluate("el => el.scrollTop = 0")
+    page.set_viewport_size({"width": 320, "height": 800})
     for target, check in (("windows-amd64", "Get-AgpmSha256"), ("linux-amd64", "sha256sum"), ("darwin-arm64", "shasum")):
         page.select_option("#clientTarget", target)
         expect(page.locator("#drawer a[download]")).to_have_attribute("href", "/api/client/download/" + target)
@@ -392,6 +460,7 @@ def check_updates(page):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
+        check_dropdowns(browser.new_page(viewport={"width": 360, "height": 480}, has_touch=True, is_mobile=True))
         check_layout(browser.new_page())
         check_updates(browser.new_page())
         check(browser.new_page())

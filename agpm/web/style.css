@@ -964,3 +964,18 @@ body:has(#sheet[open]){overflow:hidden}
 #maintainers form {flex-wrap:wrap;align-items:flex-end}
 #sharingPanel .row {flex-wrap:wrap}
 #maintainers .field {flex:1 1 200px;min-width:0}
+
+#dropdown {
+  position:fixed;inset:auto;margin:0;padding:4px;overflow:auto;overscroll-behavior:contain;
+  background:var(--surface);color:inherit;border:1px solid var(--b);border-radius:10px;
+  box-shadow:0 8px 24px #001c2421;font:inherit;text-align:left
+}
+#dropdown [role=option] {
+  display:flex;align-items:center;gap:6px;min-height:36px;padding:6px 8px;
+  overflow-wrap:anywhere;border-radius:6px;cursor:pointer
+}
+#dropdown [aria-selected=true]::after {content:"✓";margin-left:auto}
+#dropdown :is(.active,[aria-disabled=false]:hover) {
+  background:color-mix(in srgb,var(--g) 10%,var(--surface));color:var(--g)
+}
+#dropdown [aria-disabled=true] {opacity:.55;cursor:default}

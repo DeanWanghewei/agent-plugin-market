@@ -15,6 +15,8 @@ from unittest.mock import patch
 from playwright.sync_api import expect, sync_playwright
 import uvicorn
 
+from browser_smoke import check_below
+
 
 def check(directory, origin):
     from agpm import cli, server
@@ -112,7 +114,7 @@ def check(directory, origin):
         expect(guest.locator(".change-entry .version-badge")).to_have_text(["v1.0.0"])
         expect(guest.locator(".change-entry p")).to_have_text(["此版本未提供更新说明"])
         guest.click('[aria-controls="detailMain"]')
-        guest.select_option("#versions", "1.0.0")
+        check_below(guest, "#versions").get_by_text("v1.0.0", exact=True).click()
         expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.0.0 --tenant team")
         guest.evaluate("navigator.clipboard.writeText = async text => { window.copied = text }")
         expect(guest.locator(".release-notes")).to_contain_text("未提供更新说明")
