@@ -16,7 +16,7 @@
 
 ## 分享和使用资源
 
-在「资源市场 → 发布资源 → 在线编辑」选择类型，填写标识、版本、标题和说明。可以直接粘贴正文、插入示例或从本地文本文件填入。「复制地址」生成整项资源的普通地址，接收人需要已有使用权。默认打开最新在架版本，可切换到历史在架版本。切换「使用版本」会同时更新说明、正文、安装命令和 ZIP 下载。展开「全部版本的更新说明」可比较在架版本。「复制固定版本链接」可让有权限的人打开指定版本，下架后不会自动改用新版。正文可直接复制、导出 Markdown 或下载带清单的 ZIP。使用 `agpm export data/demo-role@1.0.0` 可将校验过签名和摘要的正文输出到标准输出。只有 Skill 和 MCP 使用 `agpm install` 安装。
+在「资源市场 → 发布资源 → 在线编辑」选择类型，填写标识、版本、标题和说明。可以直接粘贴正文、插入示例或从本地文本文件填入。「复制地址」生成整项资源的普通地址，接收人需要已有使用权。从市场列表或普通地址打开详情时，「概览」默认展示最新在架版本的更新说明。有多个在架版本时，可在「历史版本」按从新到旧的顺序查看旧版说明。切换「使用版本」会同时更新概览中的说明、正文、安装命令和 ZIP 下载。「复制固定版本链接」可让有权限的人打开指定版本，下架后不会自动改用新版。正文可直接复制、导出 Markdown 或下载带清单的 ZIP。使用 `agpm export data/demo-role@1.0.0` 可将校验过签名和摘要的正文输出到标准输出。只有 Skill 和 MCP 使用 `agpm install` 安装。
 
 | 资源 | 清单 type | 正文文件 | 在市场中使用 |
 | --- | --- | --- | --- |
@@ -77,8 +77,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.4.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.4.0.tgz"
+cp ./agent-plugin-market-0.5.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.5.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'

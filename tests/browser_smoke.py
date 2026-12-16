@@ -28,6 +28,8 @@ def fixture(route):
         return route.fulfill(json=dict(name="Laptop", publish=False))
     if path == "api/client":
         return route.fulfill(json={"version": "0.2.5", "available": True, "npm": {"descriptor": {"sha256": "d"*64, "version": "0.2.5"}}})
+    if path == "api/t/one/plugins/demo/latest":
+        return route.fulfill(json={"version": "1.2.3"})
     if path in ("api/catalog","api/t/one/plugins","api/t/two/plugins") or "/releases/demo/" in path:
         kind = parse_qs(urlsplit(route.request.url).query).get("kind", [""])[0]
         if "/releases/demo/" in path:
@@ -153,6 +155,7 @@ def check_install(page):
     page.click("#close")
 
     base = base.replace("1.2.3", "1.2.4")
+    page.route("**/plugins/demo/latest", lambda route: route.fulfill(json={"version":"1.2.4"}), times=1)
     page.click('[data-kind="mcp"]')
     page.click("[data-detail]")
     expect(page.locator("#target")).to_be_hidden()

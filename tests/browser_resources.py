@@ -21,13 +21,18 @@ def market(route):
         return route.fulfill(json=[item] if kind == "prompt" else [])
     if url.path.endswith("/comments"):
         return route.fulfill(json={"items": []})
+    if url.path.endswith("/latest"):
+        return route.fulfill(json={"version": "1.0.0"})
     if url.path.endswith("/document"):
         assert "/untrusted/" not in url.path
         status = "revoked" if "/workflow/" in url.path else "published"
         return route.fulfill(json={"text": body, "suggestion": "1.3.4",
                                    "references": [{"ref": "sdk@2.0.0", "type": "role" if "/agent/" in url.path else "mcp", "status": status}]})
     if url.path.endswith("/releases/summarize/1.0.0"):
-        return route.fulfill(json={"descriptor": json.dumps(dict(item, tenant=url.path.split("/")[3])), "owned": True, "commentsAllowed":True})
+        data = dict(item, tenant=url.path.split("/")[3], releaseNotes="新版说明")
+        return route.fulfill(json=dict(descriptor=json.dumps(data), owned=True, commentsAllowed=True,
+                                       current_version="1.0.0", versions=["1.0.0", "0.10.0", "0.9.0"],
+                                       versionNotes={"1.0.0":"新版说明", "0.10.0":"修复 <输入>", "0.9.0":"初版"}))
     if "/releases/" in url.path:
         kind = url.path.split("/")[-2]
         meta = dict(prompt, name=kind, type=kind, references=[] if kind in ("rule","role") else ["sdk@2.0.0"])
@@ -60,7 +65,17 @@ def check(page):
     page.fill("#parameters textarea", "工程师")
     expect(page.locator("#documentBody")).to_have_text(body.replace("{{读者}}", "工程师"))
     expect(page.get_by_role("button", name="协作者", exact=True)).to_be_in_viewport()
+    expect(page.locator("#detailMain .release-notes p")).to_have_text("新版说明")
+    expect(page.locator("#detailMain")).not_to_contain_text("初版")
+    assert page.locator("#detailNav").evaluate("e => e.scrollWidth <= e.clientWidth")
+    page.get_by_role("button", name="历史版本").click()
+    expect(page.locator("#changelog")).to_be_visible()
+    expect(page.locator("#changelog .version-badge")).to_have_text(["v0.10.0", "v0.9.0"])
+    expect(page.locator("#changelog p")).to_have_text(["修复 <输入>", "初版"])
+    expect(page.locator("#resourceMenu")).to_be_hidden()
+    expect(page.locator(".detail-actions")).to_be_hidden()
     page.click("#toggleComments")
+    expect(page.locator("#changelog")).to_be_hidden()
     page.click('[aria-controls="detailMain"]')
     expect(page.locator("#parameters textarea")).to_have_value("工程师")
     page.click("#resourceMenu summary")
@@ -172,6 +187,8 @@ def check_market_failures(page):
                 dict(id=t, label=t, role="publisher") for t in ("one", "two")]))
         if path.endswith("/two/reviews"):
             return pending.append(route)
+        if path.endswith("/two/plugins/summarize/latest"):
+            return route.fulfill(json=dict(version=long_version))
         if path.endswith("/releases/summarize/" + long_version):
             return route.fulfill(json=dict(descriptor=json.dumps(other), owned=True))
         if path.endswith("/publication-context"):
@@ -218,6 +235,8 @@ def check_maintainers(page):
 
     def respond(route):
         path = urlsplit(route.request.url).path
+        if path.endswith("/latest"):
+            return route.fulfill(json=dict(version="1.0.0"))
         if path == "/api/me/resources":
             return route.fulfill(json=[dict(manifest=meta, tenant="two", scope="restricted", owned=True),
                                        dict(manifest=prompt, tenant="one", scope="team", owned=True),

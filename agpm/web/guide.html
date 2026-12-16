@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>文档中心 · Agent Hub</title>
 <script src="/theme.js"></script>
-<link rel="stylesheet" href="/style.css?v=0.4.0">
+<link rel="stylesheet" href="/style.css?v=0.5.0">
 </head>
 <body class="guide">
 <div class="top"><header class="wide spread"><a class="brand" href="/">Agent Hub</a><div class="row"><details class="menu theme-picker"></details><a href="/">返回市场 →</a></div></header></div>
@@ -30,7 +30,7 @@
 <p>首次发布默认平台公开，所有可登录的账号（含外部账号）都可查看和下载。选「本团队」限来源团队，选「受限」限维护人员及另行获授权的人。管理员和审阅者仍可审查。已有资源更新沿用原范围，变更范围会影响所有在架版本。</p>
 <p>「全部资源」汇总你能看到的所有资源，包含个人领取和团队授权。「我管理的」只显示你拥有或参与维护的资源。可搜索来源团队、资源标识、标题或描述，按最近更新、名称等排序。在排序旁切换列表和卡片，浏览器会记住选择。平台管理员在「系统设置 → 系统升级」检查更新、升级或回退。</p>
 <p>点资源名称进入详情。所有者可直接点「协作者」，输入对方的平台登录账号，选择「添加协作者」，也可以在这里移除。协作者可查看历史归档和提交升级，发布由所有者确认。</p>
-<p>「复制地址」生成普通地址，接收人需已有使用权。打开后默认展示最新在架版本，可切换查看其他在架版本。通过「使用版本」选择版本，核对更新说明并下载 ZIP 或复制相应的安装提示语。展开「全部版本的更新说明」可对比各在架版本。「复制固定版本链接」始终指向所选版本，链接本身不增加权限。所有者可从资源详情或版本管理中的资源标题栏打开「分享与权限」。在「链接分享」中为非公开资源生成限时授权链接，或在「团队授权」中邀请最多 50 个团队。「基础权限」影响全部在架版本和后续版本，默认保留已有分享。邀请须在 7 天内接受。新旧授权均覆盖该资源的所有在架版本和后续版本，引用的其他资源需单独授权。分享前检查整个 ZIP、清单和脚本。</p>
+<p>「复制地址」生成普通地址，接收人需已有使用权。从市场列表或普通地址打开详情时，「概览」默认展示最新在架版本的更新说明。有多个在架版本时，可在「历史版本」按从新到旧的顺序查看旧版说明。查看历史不会切换使用版本。要下载或安装旧版，请回到「概览」，在「使用版本」中选择版本，核对更新说明后下载 ZIP 或复制安装提示语。「复制固定版本链接」始终指向所选版本，链接本身不增加权限。所有者可从资源详情或版本管理中的资源标题栏打开「分享与权限」。在「链接分享」中为非公开资源生成限时授权链接，或在「团队授权」中邀请最多 50 个团队。「基础权限」影响全部在架版本和后续版本，默认保留已有分享。邀请须在 7 天内接受。新旧授权均覆盖该资源的所有在架版本和后续版本，引用的其他资源需单独授权。分享前检查整个 ZIP、清单和脚本。</p>
 <p>链接只显示一次。接收人登录并主动领取后，可在「全部资源」找到该资源。命令使用来源团队标识及固定版本，先用 <code>agpm whoami</code> 核对账号。旧链接各自保留有效期，可逐条关闭。重置会使全部旧链接及对应领取权限失效。团队授权独立生效。撤权不删除本机副本。</p>
 <p>来源团队成员可以在资源详情的「评论」中讨论平台公开或本团队资源。通过「⋯」导出 Markdown 或提交更新。</p>
 <ol>
@@ -51,8 +51,8 @@
 <p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。登录后点击「客户端」选择 npm 并下载同版本安装包，按上文核对页面 SHA-256 后，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
 <pre>client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.4.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.4.0.tgz"
+cp ./agent-plugin-market-0.5.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.5.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
 agpm doctor</pre>

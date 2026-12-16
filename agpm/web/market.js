@@ -805,7 +805,7 @@ async function catalog() {
       selectedTenant = user.tenants.find(t => t.id === item.tenant) || selectedTenant;
       return show("releases", undefined, item.tenant);
     }
-    await openRelease(item.tenant,meta.name,meta.version);
+    await openRelease(item.tenant, meta.name);
   }));
 }
 
@@ -895,8 +895,12 @@ function installPanel(item) {
   </section>`;
 }
 
+function noteText(notes) {
+  return escape(notes || "此版本未提供更新说明");
+}
+
 function releaseNotes(data) {
-  return `<div class="release-notes"><strong>更新说明</strong><p>${escape(data.releaseNotes || "此版本未提供更新说明")}</p></div>`;
+  return `<div class="release-notes"><strong>更新说明</strong><p>${noteText(data.releaseNotes)}</p></div>`;
 }
 
 function detail(item) {
@@ -904,8 +908,10 @@ function detail(item) {
   const {manifest:meta} = item;
   const doc = isDocument(meta);
   const owner = item.owned && canMaintain(item);
-  const tabs = owner || item.commentsAllowed ? `<div class="resource-nav" id="detailNav" role="group" aria-label="资源导航">
+  const pastVersions = item.versions?.slice(1) || [];
+  const tabs = owner || item.commentsAllowed || pastVersions.length ? `<div class="resource-nav" id="detailNav" role="group" aria-label="资源导航">
     <button aria-controls="detailMain" aria-pressed="true">${icon("book")}概览</button>
+    ${pastVersions.length ? `<button aria-controls="changelog" aria-pressed="false">${icon("list")}历史版本</button>` : ""}
     ${item.commentsAllowed ? `<button id="toggleComments" aria-controls="commentPanel" aria-pressed="false">
       ${icon("comment")}评论 <span id="commentCount"></span></button>` : ""}
     ${owner ? `<button id="collaborators" aria-controls="maintainers" aria-pressed="false">${icon("people")}协作者</button>
@@ -927,13 +933,12 @@ function detail(item) {
         ${actionButton("pinVersion", "复制固定版本链接")}
       </div>
       ${releaseNotes(item)}
-      ${item.versions?.length > 1 ? `<details class="fold" id="changelog">
-        <summary>全部版本的更新说明（${item.versions.length}）</summary>
-        ${item.versions.map(version => `<div class="change-entry">${versionBadge(version)}
-          <p>${escape(item.versionNotes?.[version] || "此版本未提供更新说明")}</p></div>`).join("")}
-      </details>` : ""}
       ${doc ? documentPanel(meta) + `<p class="detail-source">来源 · ${sourceLabel(item.source)}</p>` : installPanel(item)}
     </div>
+    ${pastVersions.length ? `<section id="changelog" aria-label="历史版本更新说明" hidden>
+      ${pastVersions.map(version => `<div class="change-entry">${versionBadge(version)}
+        <p>${noteText(item.versionNotes?.[version])}</p></div>`).join("")}
+    </section>` : ""}
     <section id="commentPanel" hidden>
       <form id="comment-form"><label class="field">写评论<textarea name="body" maxlength="2000" required
         placeholder="分享使用体验或提出问题"></textarea></label></form>

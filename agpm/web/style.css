@@ -743,7 +743,7 @@ body:has(#sheet[open]){overflow:hidden}
 .detail-meta{display:flex;align-items:center;gap:10px;min-width:0;flex:1;color:var(--mut);font-size:17px}
 .resource-id{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .resource-id strong{color:var(--g)}
-#detailNav{padding:0 26px;border-bottom:1px solid var(--b);flex:none}
+#detailNav{padding:0 26px;border-bottom:1px solid var(--b);flex:none;flex-wrap:wrap}
 #accessPanel{margin-left:auto}
 .resource-info{margin-bottom:16px;flex-wrap:wrap;color:var(--mut);font-size:13px}
 .resource-info .row{flex-wrap:wrap}
@@ -753,7 +753,8 @@ body:has(#sheet[open]){overflow:hidden}
 #downloadVersion{padding:8px 12px;border:1px solid var(--b);border-radius:9px;text-decoration:none;font-weight:500;min-height:40px}
 #downloadVersion:hover{border-color:var(--g)}
 .release-notes{margin:12px 0 20px;padding:12px 16px;border-radius:10px;background:color-mix(in srgb,var(--mut) 8%,var(--surface))}
-.change-entry{padding:12px 0;border-top:1px solid var(--b)}
+.change-entry+.change-entry{margin-top:20px;padding-top:20px;border-top:1px solid var(--b)}
+.change-entry p{line-height:1.7}
 .change-entry p,.release-notes p{white-space:pre-wrap;margin:4px 0 0;overflow-wrap:anywhere}
 .release-table .note-preview{max-width:42ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:420px){
@@ -843,6 +844,7 @@ body:has(#sheet[open]){overflow:hidden}
   .detail-meta{font-size:15px}
 }
 @media(max-width:640px){
+  #detailNav svg{display:none}
   .install-block legend{float:none;line-height:inherit;padding:0;margin-bottom:8px}
   #sheet,#sheet.resource{width:100%;height:100dvh;max-height:100dvh;border-radius:0}
   #sheet #drawer{--pad:18px}
@@ -858,7 +860,7 @@ body:has(#sheet[open]){overflow:hidden}
 }
 @media(max-width:480px){
   #share{min-width:54px}
-  #share svg,.detail-meta svg,#detailNav svg,.detail-actions:has(#copyIntegration) .copy-action svg{display:none}
+  #share svg,.detail-meta svg,.detail-actions:has(#copyIntegration) .copy-action svg{display:none}
   .detail-meta{font-size:14px}
   .resource-id{white-space:normal;overflow-wrap:anywhere;line-height:1.3;max-height:3.9em}
   .detail-meta .scope-badge{font-size:11px;padding:2px 5px}
