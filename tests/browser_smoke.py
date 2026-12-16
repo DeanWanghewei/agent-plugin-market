@@ -50,10 +50,9 @@ def fixture(route):
 
 def check_install(page):
     page.click("#account summary")
-    page.click('[data-library="plugins"]')
-    page.click("#account summary")
+    expect(page.locator("[data-library]")).to_have_count(0)
     page.select_option("#tenant", "two")
-    expect(page.locator("#backMarket")).to_be_visible(timeout=1500)
+    expect(page.locator("#view [aria-pressed=true]")).to_have_text("全部资源")
     page.click("#account summary")
     page.select_option("#tenant", "one")
     page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text } }")
@@ -140,7 +139,7 @@ def check_install(page):
     expect(page.locator("#sendComment")).to_be_disabled()
     assert page.locator("#sheet").bounding_box() == box
     page.fill("#comment-form textarea", "测试草稿")
-    page.click("#toggleComments")
+    page.click('[aria-controls="detailMain"]')
     assert abs(page.locator("#detailScroll").evaluate("e => e.scrollTop") - position) < 2
     expect(page.locator('#scope [value="project"]')).to_be_checked()
     page.click("#toggleComments")
@@ -150,7 +149,7 @@ def check_install(page):
     assert request.value.post_data_json["body"] == "测试草稿"
     expect(page.locator("#comment-form textarea")).to_have_value("")
     page.click("#share")
-    assert page.evaluate("window.copied") == "https://hub.test/?resource=one%2Fdemo%401.2.3"
+    assert page.evaluate("window.copied") == "https://hub.test/?resource=one%2Fdemo"
     page.click("#close")
 
     base = base.replace("1.2.3", "1.2.4")
@@ -199,6 +198,21 @@ def check(page):
             assert active.evaluate("e => getComputedStyle(e, '::after').height") == "3px"
             assert page.evaluate("document.documentElement.scrollWidth") <= width
         assert page.evaluate("['#sort','#client','#publish','#filter'].map(s => document.querySelector(s).offsetHeight)") == [40]*4
+        page.click("#sort summary")
+        expect(page.locator("#sort .popup")).to_be_in_viewport()
+        page.keyboard.press("Escape")
+        expect(page.locator("#sort .popup")).to_be_hidden()
+        page.click("#sort summary")
+        with page.expect_request("**/catalog?*order=name*"):
+            page.click('[data-order="name"]')
+        expect(page.locator("#sort summary")).to_have_text("名称排序")
+        page.fill("#query", "demo")
+        page.click('[data-kind="role"]')
+        with page.expect_request("**/me/resources?*q=demo*kind=role*order=name*"):
+            page.click('[data-scope="me/resources"]')
+        expect(page.locator("#query")).to_have_value("demo")
+        with page.expect_request("**/catalog?visible=true*"):
+            page.click('[data-scope="catalog"]')
         page.click(".top .theme-picker summary")
         mode = "light" if width in (390, 910) else "dark"
         page.click(f'.top [data-theme-mode="{mode}"]')

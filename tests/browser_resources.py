@@ -54,15 +54,14 @@ def check(page):
     expect(page.locator("#claim")).to_be_visible()
     assert "#" not in page.url
     page.click("#close")
-    page.click("#account summary")
-    page.click('[data-library="plugins"]')
     page.click('[data-kind="prompt"]')
     page.click("[data-detail]")
     expect(page.locator("#target")).to_have_count(0)
     page.fill("#parameters textarea", "工程师")
     expect(page.locator("#documentBody")).to_have_text(body.replace("{{读者}}", "工程师"))
+    expect(page.get_by_role("button", name="协作者", exact=True)).to_be_in_viewport()
     page.click("#toggleComments")
-    page.click("#toggleComments")
+    page.click('[aria-controls="detailMain"]')
     expect(page.locator("#parameters textarea")).to_have_value("工程师")
     page.click("#resourceMenu summary")
     with page.expect_download() as download:
@@ -137,6 +136,7 @@ def check(page):
     page.goto("https://hub.test/?resource=two%2Fsummarize%401.0.0")
     expect(page.locator("#documentBody")).to_have_text(body)
     expect(page.locator("#newVersion")).to_be_hidden()
+    expect(page.locator("#collaborators, #accessPanel")).to_have_count(0)
     page.click("#resourceMenu summary")
     expect(page.locator("#newVersion")).to_have_count(0)  # demoted owner in team two
     expect(page.locator("#saveDocument")).to_be_visible()
@@ -152,6 +152,59 @@ def check(page):
     expect(page.locator("#sheet")).to_be_hidden()
     assert not errors, errors
 
+
+
+def check_market_failures(page):
+    pending = []
+    long_version = "2026.12." + "1" * 36
+    other = dict(item, tenant="two", manifest=dict(prompt, version=long_version))
+
+    def respond(route):
+        path = urlsplit(route.request.url).path
+        if path == "/api/catalog":
+            return route.fulfill(json=[dict(item, owned=False)])
+        if path == "/api/me/resources":
+            return route.fulfill(json=[other])
+        if path == "/api/me":
+            return route.fulfill(json=dict(username="owner", tenants=[
+                dict(id=t, label=t, role="publisher") for t in ("one", "two")]))
+        if path.endswith("/two/reviews"):
+            return pending.append(route)
+        if path.endswith("/releases/summarize/" + long_version):
+            return route.fulfill(json=dict(descriptor=json.dumps(other), owned=True))
+        if path.endswith("/publication-context"):
+            return route.fulfill(json=dict(intent="update", base_version=long_version, revision=1))
+        if path.endswith("/document"):
+            return route.fulfill(json=dict(text=body, suggestion="2.0.0"))
+        return fixture(route)
+
+    page.route("**/*", respond)
+    page.goto("https://hub.test/")
+    expect(page.locator("#resultCount")).to_have_text("1 个资源")
+    page.route("**/me/resources?*", lambda route: route.fulfill(status=503, json=dict(detail="暂时不可用")), times=1)
+    with page.expect_response("**/me/resources?*"):
+        page.click('[data-scope="me/resources"]')
+    expect(page.locator("#cards article")).to_have_count(0, timeout=1000)
+    expect(page.locator("#resultCount")).not_to_have_text("1 个资源")
+    page.click("#retryCatalog")
+    expect(page.locator(".resource-side")).to_contain_text(long_version)
+    assert page.locator("article").evaluate("""row =>
+        row.querySelector(".version-badge").getBoundingClientRect().bottom <=
+        row.querySelector("p").getBoundingClientRect().top""")
+    page.click("[data-detail]")
+    page.click("#resourceMenu summary")
+    with page.expect_request("**/two/reviews"):
+        page.click("#newVersion")
+    page.click("#close")
+    page.click("#account summary")
+    with page.expect_response("**/one/reviews"):
+        page.select_option("#tenant", "one")
+    with page.expect_response("**/two/reviews"):
+        pending.pop().fulfill(json=[])
+    # Wait until the browser has consumed the delayed response.
+    page.wait_for_load_state("networkidle")
+    expect(page.locator("#sheet")).to_be_hidden(timeout=1000)
+    expect(page.locator("#upload")).to_have_count(0)
 
 
 def check_maintainers(page):
@@ -186,12 +239,20 @@ def check_maintainers(page):
             return route.fulfill(json=dict(names=names,disabled=[],revision=len(revisions)+1))
         if path.endswith("/reviews"):
             return route.fulfill(json=[dict(owner="owner", maintainer=members["username"] in names,
-                                            submitter="owner", descriptor=descriptor, status="published", scope="team", revision=len(revisions)+1,
-                                            current_version="1.0.0")])
+                                            submitter="owner", descriptor=dict(descriptor, manifest=dict(meta,version=v)),
+                                            status="published", scope="team", revision=len(revisions)+1,
+                                            current_version="1.0.0") for v in ("1.0.0","0.9.0")])
+        if path.endswith("/two/releases/demo/1.0.0"):
+            return route.fulfill(json=dict(descriptor=json.dumps(dict(descriptor, tenant="two")), owned=True))
+        if path.endswith("/one/releases/summarize/1.0.0"):
+            return route.fulfill(json=dict(descriptor=json.dumps(item), owned=members["username"]=="owner",
+                                           maintainer=members["username"]=="dev"))
+        if path.endswith("/document"):
+            return route.fulfill(json=dict(text=body, suggestion="1.1.1"))
         if path.endswith("/releases/demo/1.0.0"):
             return route.fulfill(json=dict(descriptor=json.dumps(descriptor), owned=False, maintainer=True))
         if path.endswith("/publication-context"):
-            return route.fulfill(json=dict(intent="update",scope="team",revision=1))
+            return route.fulfill(json=dict(intent="update",scope="team",revision=1,base_version="1.1.0"))
         if path.endswith("/preview"):
             return route.fulfill(json=dict(origin={"kind": "zip"}, token="sample",
                                            choices=[dict(descriptor, folder="", suggestion="1.0.1",
@@ -203,12 +264,12 @@ def check_maintainers(page):
     page.route("**/*", respond)
     page.goto("https://hub.test/")
     expect(page.locator("#cards .blank")).to_be_visible()
-    expect(page.locator("#view option")).to_have_text(["公开资源", "我管理的资源"])
-    page.select_option("#view", "me/resources")
+    expect(page.locator("#view button")).to_have_text(["全部资源", "我管理的"])
+    page.click('[data-scope="me/resources"]')
     expect(page.locator("#cards .scope-badge")).to_have_text(["受限", "本团队", "平台公开"])
-    expect(page.locator('[data-permission="collaborators"]')).to_have_count(1)
-    expect(page.locator('[data-permission="link"]')).to_have_count(2)
-    page.click('[data-permission="collaborators"]')
+    page.click('[data-detail="0"]')
+    expect(page.get_by_role("button", name="协作者", exact=True)).to_be_in_viewport()
+    page.click("#collaborators")
     expect(page.locator("#shareVersion")).to_have_count(0)
     page.fill("#maintainers input", "peer")
     with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/two/plugins/demo/maintainers")):
@@ -217,9 +278,28 @@ def check_maintainers(page):
     page.once("dialog", lambda dialog: dialog.accept())
     page.click("[data-remove-maintainer]")
     expect(page.locator("#maintainers .line")).to_have_count(0)
+    page.click('[aria-controls="detailMain"]')
+    expect(page.locator("#scope")).to_be_visible()
+    page.click("#accessPanel")
+    page.evaluate("navigator.clipboard.writeText = async text => { window.copied = text }")
+    page.click("#ordinary")
+    assert page.evaluate("window.copied") == "https://hub.test/?resource=two%2Fdemo"
+    page.click("#close")
+    page.click('[data-detail="1"]')
+    page.click("#collaborators")
+    page.fill("#maintainers input", "doc-collaborator")
+    with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/one/plugins/summarize/maintainers")):
+        page.click("#maintainers form button")
+    expect(page.locator("#maintainers .line")).to_contain_text("doc-collaborator")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.click("[data-remove-maintainer]")
+    expect(page.locator("#maintainers .line")).to_have_count(0)
     page.click("#close")
     page.click('[data-route="releases"]')
-    expect(page.locator(".release-list .version-badge")).to_have_text("v1.0.0")
+    expect(page.locator(".release-list .version-badge")).to_have_text(["v1.0.0", "v0.9.0"])
+    expect(page.locator("[data-access]")).to_have_count(1)
+    expect(page.locator("[data-collaborators]")).to_have_text(["协作者"])
+    expect(page.locator("tr [data-access], tr [data-collaborators]")).to_have_count(0)
     expect(page.locator(".release-list .scope-badge")).to_have_text("本团队")
     page.click("[data-access]")
     expect(page.locator("#generate")).to_be_visible()
@@ -240,20 +320,12 @@ def check_maintainers(page):
     page.click("#done")
     page.click('[data-share-tab="team"]')
     expect(page.locator("#findTargets")).to_be_visible()
-    page.click('[data-share-tab="collaborators"]')
-    expect(page.locator("#maintainers input")).to_be_visible()
-    page.fill("#maintainers input", "temporary")
-    with page.expect_response("**/reviews"):
-        page.click("#maintainers form button")
-    page.once("dialog", lambda dialog: dialog.accept())
-    with page.expect_response("**/reviews"):
-        page.click("[data-remove-maintainer]")
     page.click('[data-share-tab="scope"]')
     expect(page.locator("#newScope")).to_have_value("team")
     page.click('[data-share-tab="link"]')
     expect(page.locator("#generate")).to_be_visible()
     page.click("#close")
-    page.click("[data-review]")
+    page.click("[data-collaborators]")
     for name in ["peer", "dev"]:
         page.fill("#maintainers input", name)
         page.click("#maintainers form button")
@@ -273,7 +345,20 @@ def check_maintainers(page):
     payload = request.value.post_data_buffer.decode()
     assert 'name="base_version"\r\n\r\n1.0.0' in payload and "publish_now" in payload
     members.update(username="dev", role="member")
+    # A newer release between opening the document and editing must not
+    # silently substitute a different base for the collaborator's draft.
+    page.goto("https://hub.test/?resource=one%2Fsummarize%401.0.0")
+    page.click("#resourceMenu summary")
+    page.click("#newVersion")
+    expect(page.locator("#submitVersion")).to_have_text("提交给所有者")
+    with page.expect_request("**/releases") as request:
+        page.click("#submitVersion")
+    payload = request.value.post_data_buffer.decode()
+    assert 'name="base_version"\r\n\r\n1.0.0' in payload and "publish_now" not in payload
+    expect(page.locator("#dialogError")).to_contain_text("原版本已变化")
+    expect(page.locator('[name="document"]')).to_have_value(body)
     page.goto("https://hub.test/?resource=one%2Fdemo%401.0.0")
+    expect(page.locator("#collaborators, #accessPanel")).to_have_count(0)
     expect(page.locator("#drawer")).to_contain_text("agpm login --market https://hub.test --publish")
     expect(page.locator("#drawer")).to_contain_text("--base-version 1.0.0")
     page.click("#resourceMenu summary")
@@ -368,6 +453,7 @@ if __name__ == "__main__":
             page.set_default_timeout(4000)
             check(page)
             page.close()
+        check_market_failures(browser.new_page(viewport={"width":320, "height":800}))
         check_maintainers(browser.new_page())
         check_updates(browser.new_page())
         browser.close()

@@ -521,21 +521,19 @@ def owner_role(db, tenant, user):
 def maintainer_list(db, tenant, name, request, change=None):
     user = actor(db, request, web=True)
     owner_role(db, tenant, user)
-    if not db.execute("""SELECT 1 FROM plugin_owners JOIN releases USING(tenant,name)
-                         WHERE tenant=? AND name=? AND owner=?
-                         AND json_extract(descriptor,'$.manifest.type') IN ('skill','mcp')""",
+    if not db.execute("""SELECT 1 FROM plugin_owners WHERE tenant=? AND name=? AND owner=?""",
                       (tenant, name, user)).fetchone():
-        raise HTTPException(403, "仅 MCP 或 Skill 的所有者可管理共同维护者")
+        raise HTTPException(403, "仅资源所有者可管理协作者")
     if change is not None:
         if "revision" in change:
             access.check_revision(access.policy(db,tenant,name), change["revision"])
         target, action = field(change, "username", 100), field(change, "action")
         if target == user:
-            raise HTTPException(422, "所有者无需添加为维护者")
+            raise HTTPException(422, "所有者无需添加为协作者")
         if action == "add":
             if db.execute("""SELECT 1 FROM releases WHERE tenant=? AND name=?
                              AND status='pending' AND base_version IS NULL""", (tenant, name)).fetchone():
-                raise HTTPException(409, "请先处理未记录原版本的待审提交，再添加维护者")
+                raise HTTPException(409, "请先处理未记录原版本的待审提交，再添加协作者")
             if not access.enabled(db,target) or not db.execute("""SELECT 1 FROM members WHERE tenant=? AND user=?
                                  AND role IN ('admin','publisher','member')""", (tenant, target)).fetchone():
                 raise HTTPException(422, "请填写本团队成员的账号，审阅者仅可读")
@@ -729,7 +727,7 @@ def authorize_submission(db, request, tenant, name, device):
     elif owner["owner"] == user:
         owner_role(db, tenant, user)
     elif not maintains(db, tenant, name, user):
-        raise HTTPException(403, "只有所有者或共同维护者可以提交新版本")
+        raise HTTPException(403, "只有所有者或协作者可以提交新版本")
     if hidden(db, tenant, name):
         raise HTTPException(409, "资源已被管理员隐藏，恢复后才能发布")
     direct = (owner is None or owner["owner"] == user) and (not device or request.state.session_kind == "cli-release")
@@ -900,7 +898,7 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
         if direct and not device and not publish_now:
             raise HTTPException(409, "发布方式已变化，请刷新页面，确认直接发布后重试")
         if publish_now and not direct:
-            raise HTTPException(403, "只有资源所有者可以直接发布。共同维护者请从资源详情的「从此版本更新」提交")
+            raise HTTPException(403, "只有资源所有者可以直接发布。协作者请从资源详情的「从此版本更新」提交")
         if not direct and db.execute(
                 "SELECT count(*) FROM releases WHERE tenant=? AND submitter=? AND status='pending'", (tenant, user)
         ).fetchone()[0] >= 50:
@@ -1211,11 +1209,13 @@ def resolve(tenant: str, name: str, version: str, request: Request):
         user = actor(db, request)
         item = release(db,tenant,name,version,public=True)
         descriptor,signature,routes = access.distribution(db,item,user,signing_key,"resolve")
-        current = max((r[0] for r in db.execute("SELECT version FROM releases WHERE tenant=? AND name=? AND status='published'",
-                      (tenant,name)) if access.paths(db,tenant,name,r[0],user)),key=version_key)
+        # All published versions share the resource audience checked by distribution.
+        versions = sorted((r[0] for r in db.execute(
+            "SELECT version FROM releases WHERE tenant=? AND name=? AND status='published'",
+            (tenant, name))), key=version_key, reverse=True)
         audience = access.policy(db,tenant,name)
         return {"descriptor":descriptor,"signature":signature,"owned":"owner" in routes,"paths":routes,
-                "current_version":current,"maintainer":"maintainer" in routes,"scope":audience["scope"],
+                "current_version":versions[0],"versions":versions,"maintainer":"maintainer" in routes,"scope":audience["scope"],
                 "revision":audience["revision"],"commentsAllowed":"team" in routes,
                 "references":reference_states(db,tenant,json.loads(item["manifest"]),user)}
 
@@ -1247,8 +1247,8 @@ def read_document(tenant: str, name: str, version: str, request: Request, review
         result = {"text": document_text(archive(data), kind)}
         if meta.get("references"):
             result["references"] = reference_states(db, tenant, meta,user)
-        if review and db.execute("SELECT 1 FROM plugin_owners WHERE tenant=? AND name=? AND owner=?",
-                                 (tenant, name, user)).fetchone():
+        if review and (maintains(db, tenant, name, user) or db.execute(
+                "SELECT 1 FROM plugin_owners WHERE tenant=? AND name=? AND owner=?", (tenant, name, user)).fetchone()):
             versions = db.execute("SELECT version,status FROM releases WHERE tenant=? AND name=?",
                                   (tenant, name)).fetchall()
             result["suggestion"] = suggest_version(versions)

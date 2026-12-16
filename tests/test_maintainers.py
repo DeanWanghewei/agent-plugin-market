@@ -154,12 +154,27 @@ class Maintainers(unittest.TestCase):
         self.assertEqual(self.grant().status_code, 403)
         self.assertEqual(self.submit(self.owner, "1.0.1", "1.0.0").status_code, 403)
 
-    def test_scope_follows_validated_resource_type(self):
+    def test_document_collaborators_submit_for_owner_review(self):
         # JSON decoding uses the last occurrence. The signed descriptor is canonical.
         manifest = ('{"type":"skill","type":"role","name":"demo","version":"1.0.0",'
                     '"schemaVersion":1,"title":"Demo","description":"Sample"}')
         self.owner.post(self.root + "/releases", data=dict(manifest=manifest, document="demo", publish_now="true")).raise_for_status()
-        self.assertEqual(self.grant().status_code, 403)
+        self.assertEqual(self.grant().raise_for_status().json(), ["dev"])
+        self.assertEqual(self.admin.get(self.path).status_code, 403)
+        self.assertEqual(self.dev.put(self.path, json=dict(username="peer", action="add")).status_code, 403)
+        path = self.root + "/releases/demo/1.0.0/document?review=true"
+        self.assertEqual(self.dev.get(path).json()["suggestion"], "1.0.1")
+        ctx = self.dev.get(self.root + "/plugins/demo/publication-context").json()
+        data = dict(manifest=manifest.replace("1.0.0", "1.0.1"), document="draft", intent="update",
+                    revision=ctx["revision"], base_version="1.0.0")
+        url = self.root + "/v2/releases"
+        self.assertEqual(self.dev.post(url, data=dict(data, publish_now="true")).status_code, 403)
+        self.assertEqual(self.dev.post(url, data=data).raise_for_status().json()["status"], "pending")
+        self.assertEqual(self.review("1.0.1", client=self.dev).status_code, 403)
+        self.review("1.0.1").raise_for_status()
+        self.grant(action="remove").raise_for_status()
+        self.assertEqual(self.dev.get(path).status_code, 404)
+        self.assertEqual(self.dev.post(url, data=data).status_code, 403)
 
     def test_owner_demoted_to_read_only(self):
         self.create()

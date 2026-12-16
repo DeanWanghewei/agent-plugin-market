@@ -2,7 +2,7 @@
 
 Status: implemented
 
-分享范围、存量授权和分享面板的版本选择已由[资源级授权](2026-12-15-resource-grants.md)替代。
+分享范围、存量授权和分享面板的版本选择已由[资源级授权](2026-12-15-resource-grants.md)替代。市场范围、协作者入口与普通地址见[资源市场](2026-12-16-resource-market.md)。
 
 ## Problem
 

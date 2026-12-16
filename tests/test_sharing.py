@@ -86,6 +86,66 @@ class Sharing(unittest.TestCase):
             access.backfill(db)
         self.assertEqual(self.owner.get(self.v + "/artifact").status_code, 404)
 
+    def test_visible_catalog_and_managed_subset(self):
+        self.create("platform", name="public").raise_for_status()
+        self.create("team", name="internal").raise_for_status()
+        self.create().raise_for_status()
+        self.create(name="private").raise_for_status()
+        self.create(version="1.10.0", intent="update", revision=self.revision()).raise_for_status()
+        visible = "/api/catalog?visible=true"
+
+        def names(client, path=visible):
+            return [i["manifest"]["name"] for i in client.get(path).raise_for_status().json()]
+
+        self.assertEqual(names(self.dev, "/api/catalog"), ["public"])
+        self.assertEqual(names(self.dev), ["internal", "public"])
+        self.assertEqual(names(self.admin), ["internal", "public"])
+        self.assertEqual(names(self.other), ["public"])
+        self.assertEqual(names(self.owner), ["internal", "private", "public", "story"])
+        self.assertEqual(names(self.owner, "/api/me/resources"), names(self.owner))
+        self.owner.put(self.p + "/maintainers", json=dict(username="dev", action="add")).raise_for_status()
+        token = dict(token=self.link()["token"])
+        for client in (self.other, self.dev):
+            client.post("/api/share/claim", json=token).raise_for_status()
+            self.assertEqual(client.get(self.v).json()["versions"], ["1.10.0", "1.0.0"])
+        self.assertEqual(names(self.dev), ["internal", "public", "story"])
+        self.assertEqual(names(self.dev, "/api/me/resources"), ["story"])
+        self.assertEqual(names(self.other), ["public", "story"])
+        self.assertEqual(names(self.other, "/api/me/resources"), [])
+        self.assertEqual(names(self.dev, visible + "&q=team/story&kind=role"), ["story"])
+        self.assertEqual(names(self.dev, visible + "&offset=1&limit=1"), ["public"])
+        self.owner.put(self.p + "/access", json=dict(scope="restricted", revision=self.revision(),
+                                                   revoke_all=True)).raise_for_status()
+        self.assertEqual(names(self.other), ["public"])
+        self.assertEqual(names(self.dev), ["internal", "public", "story"])
+        self.admin.put(self.p + "/visibility", json=dict(hidden=True, note="pause")).raise_for_status()
+        self.assertEqual(names(self.other), ["public"])
+        self.assertEqual(self.dev.get(visible + "&q=team/story").json()[0]["versions"], [])
+        self.assertEqual(self.dev.get(self.v).status_code, 404)
+
+    def test_same_name_resources_and_private_popularity(self):
+        self.create("platform").raise_for_status()
+        self.create("team", name="alpha").raise_for_status()
+        self.target()
+        meta = dict(name="story", type="role", schemaVersion=1, title="Other", description="Sample", version="1.0.0")
+        self.other.post(self.other_team + "/v2/releases", data=dict(
+            manifest=json.dumps(meta), publish_now="true", document="Body", intent="create", scope="platform"
+        )).raise_for_status()
+        self.dev.post(self.p + "/comments", json=dict(body="internal")).raise_for_status()
+        with self.server.database(write=True) as db:
+            db.execute("INSERT INTO events VALUES ('team','dev','event','story','1.0.0','codex','installed','',?)",
+                       (time.time(),))
+        path = "/api/catalog?visible=true&order=popular"
+        rows = self.dev.get(path).raise_for_status().json()
+        self.assertEqual([(r["tenant"], r["manifest"]["name"]) for r in rows],
+                         [("team", "story"), ("team", "alpha"), ("beta", "story")])
+        self.assertEqual((rows[0]["installs30d"], rows[0]["comments"]), (1, 1))
+        external = self.other.get(path).raise_for_status().json()
+        self.assertEqual([r["tenant"] for r in external], ["beta", "team"])
+        self.assertNotIn("comments", external[1])
+        self.assertNotIn("installs30d", external[1])
+        self.assertEqual([r["tenant"] for r in self.owner.get("/api/me/resources?q=/story").json()], ["team"])
+
     def test_link_resume_reset_expiry_and_tamper(self):
         self.create().raise_for_status()
         link = self.link()
@@ -160,6 +220,7 @@ class Sharing(unittest.TestCase):
         self.create(version="1.1.0", intent="update", revision=self.revision()).raise_for_status()
         self.other.get(self.v.replace("1.0.0", "1.1.0") + "/artifact").raise_for_status()
         self.assertEqual(self.other.get("/api/me/shared-resources").json()[0]["versions"], ["1.1.0", "1.0.0"])
+        self.assertEqual(self.other.get("/api/catalog?visible=true").json()[0]["versions"], ["1.1.0", "1.0.0"])
         self.other.put(
             self.other_team + "/settings",
             json=dict(revision=2, allow_join_requests=True, accept_invitations=False),
@@ -173,6 +234,7 @@ class Sharing(unittest.TestCase):
         self.dev.get(self.v + "/artifact").raise_for_status()
         token = dict(token=self.link()["token"])
         self.dev.post("/api/share/claim", json=token).raise_for_status()
+        self.assertEqual(len(self.dev.get("/api/catalog?visible=true").json()), 1)
         self.dev.post(self.other_team + "/leave").raise_for_status()
         self.assertEqual(self.dev.get(self.v).json()["paths"], ["link"])
         self.owner.put(

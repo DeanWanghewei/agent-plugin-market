@@ -83,17 +83,33 @@ def check(directory, origin):
             return page
 
         owner = login("owner", origin)
-        owner.select_option("#view","me/resources")
+        owner.click('[data-scope="me/resources"]')
         owner.click("[data-detail]")
         owner.click("#accessPanel")
         owner.click("#generate")
         url = owner.input_value("#secret")
         assert url.startswith(origin + "/#share=")
+        # An existing link and the ordinary address both follow new releases.
+        meta["version"] = "1.1.0"
+        manifest.write_text(json.dumps(meta))
+        with patch.object(sys, "argv", ["agpm", "push", "team/issue-summary", "--access", "restricted",
+                                       "--base-version", "1.0.0", "--manifest", str(manifest), "--bundle", str(bundle)]):
+            assert cli.main() == 0
         guest = login("guest",url)
         expect(guest.locator("#claim")).to_be_visible()
         assert guest.url == origin + "/"
         guest.click("#claim")
+        expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.1.0 --tenant team")
+        expect(guest.locator("#collaborators")).to_have_count(0)
+        guest.select_option("#versions", "1.0.0")
         expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.0.0 --tenant team")
+        guest.evaluate("navigator.clipboard.writeText = async text => { window.copied = text }")
+        guest.click("#share")
+        address = guest.evaluate("window.copied")
+        assert address == origin + "/?resource=team%2Fissue-summary"
+        guest.goto(address)
+        expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.1.0 --tenant team")
+        expect(guest.locator("#versions option")).to_have_count(2)
         assert guest.locator("#accessPanel").count()==0
         # The recipient has a CLI session but no membership in the source team.
         with server.database(write=True) as db:
@@ -113,8 +129,6 @@ def check(directory, origin):
         subprocess.run([*install,"--yes"],env=env,check=True)
         assert target.is_file()
         guest.click("#close")
-        guest.click("#account summary")
-        guest.click('[data-library="me/claimed-resources"]')
         expect(guest.locator("article")).to_have_count(1)
         owner.click("#done")
         owner.once("dialog",lambda d:d.accept())
@@ -124,9 +138,8 @@ def check(directory, origin):
         assert failed.returncode and b"404" in failed.stderr
         subprocess.run([*command,"uninstall",*args,"--yes"],env=env,check=True)
         assert not target.exists()
-        guest.reload()
-        guest.click("#account summary")
-        guest.click('[data-library="me/claimed-resources"]')
+        guest.goto(address)
+        expect(guest.locator("#notice")).to_contain_text("未找到")
         expect(guest.locator("#cards .blank")).to_be_visible()
         guest.click('[data-route="admin"]')
         guest.click("#askCreate")
@@ -160,10 +173,46 @@ def check(directory, origin):
         guest.click('[data-inbox][data-action="accept"]')
         expect(guest.locator('[data-action="unsubscribe"]')).to_be_visible()
         guest.click('[data-route="market"]')
-        guest.click("#account summary")
-        guest.click('[data-library="shared"]')
         guest.click("[data-detail]")
-        expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.0.0 --tenant team")
+        expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.1.0 --tenant team")
+        expect(guest.locator("#versions option")).to_have_count(2)
+        # A source-team member can write a restricted document only when invited.
+        with server.database(write=True) as db:
+            db.execute("INSERT INTO members VALUES ('team','guest','member')")
+        owner.click("#close")
+        owner.click('[data-kind="role"]')
+        owner.click("#publish")
+        owner.click("#readSource")
+        for key, value in dict(slug="story", title="Story", description="Example", document="Original").items():
+            owner.fill(f'#upload [name="{key}"]', value)
+        owner.select_option("#audience", "restricted")
+        owner.click("#submitVersion")
+        owner.click("#returnMine")
+        owner.get_by_role("button", name="Story", exact=True).click()
+        owner.get_by_role("button", name="协作者", exact=True).click()
+        owner.fill("#maintainers input", "guest")
+        owner.get_by_role("button", name="添加协作者", exact=True).click()
+        expect(owner.locator("#maintainers .line")).to_contain_text("guest")
+        guest.reload()
+        guest.click('[data-scope="me/resources"]')
+        guest.get_by_role("button", name="Story", exact=True).click()
+        expect(guest.locator("#collaborators, #accessPanel")).to_have_count(0)
+        guest.click("#resourceMenu summary")
+        guest.click("#newVersion")
+        expect(guest.locator('#upload [name="version"]')).to_have_value("1.0.1")
+        guest.fill('#upload [name="document"]', "Updated")
+        guest.click("#submitVersion")
+        expect(guest.locator("#notice")).to_contain_text("已提交给资源所有者")
+        owner.click("#close")
+        owner.click('[data-route="releases"]')
+        owner.locator("tr").filter(has_text="待所有者确认").locator("[data-review]").click()
+        expect(owner.locator("#documentBody")).to_have_text("Updated")
+        owner.fill("#review input", "Reviewed")
+        owner.click('#review [value="publish"]')
+        expect(owner.locator("#sheet")).to_be_hidden()
+        guest.click('[data-route="market"]')
+        guest.get_by_role("button", name="Story", exact=True).click()
+        expect(guest.locator("#documentBody")).to_have_text("Updated")
         browser.close()
     cli.api("/logout", {})
 

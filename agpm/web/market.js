@@ -85,7 +85,10 @@ const symbols = {
   close: '<path d="m6 6 12 12M6 18 18 6"/>',
   download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
   edit: '<path d="m4 16 12-12a3 3 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/>',
-  back: '<path d="M20 12H4m7-7-7 7 7 7"/>',
+  book: '<path d="M5 20a2 2 0 0 1 0-4h15V3H5a2 2 0 0 0-2 2v13m2 2h15v-4M7 4v11"/>',
+  people: '<circle cx="9" cy="8" r="4"/><path d="M2 21v-2a6 6 0 0 1 6-5h2a6 6 0 0 1 6 5v2M16 4a4 4 0 0 1 0 8m2 2q4 1 4 6"/>',
+  sort: '<path d="M4 6h16M4 12h11M4 18h6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
 };
 const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none"
   stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${symbols[name]}</svg>`;
@@ -109,7 +112,7 @@ function dialog(title, content, detail = null) {
   $("drawer").innerHTML = `<div class="row sheet-head">
     ${detail ? detail.heading : `<h2>${title}</h2>`}
     <button id="close" type="button" autofocus aria-label="关闭" title="关闭 (Esc)">${icon("close")}</button>
-    </div>${detail ? `<div id="detailScroll" tabindex="0">${error}${content}</div>${detail.actions}` : error + content}`;
+    </div>${detail ? `${detail.tabs}<div id="detailScroll" tabindex="0">${error}${content}</div>${detail.actions}` : error + content}`;
   $("close").onclick = () => sheet.close();
   if (!sheet.open) sheet.showModal();
   else $("close").focus({preventScroll:true});
@@ -338,7 +341,7 @@ async function start() {
   document.body.classList.remove("signed-out");
   document.querySelector(".brand").innerHTML = hubMark();
   selectedTenant = user.tenants.find((item) => item.id === sessionStorage.getItem("agpmTenant")) || user.tenants[0];
-  const shared = sessionStorage.getItem("agpmResource")?.match(/^([a-z0-9-]+)\/([a-z0-9-]+)@(\d+\.\d+\.\d+)$/);
+  const shared = sessionStorage.getItem("agpmResource")?.match(/^([a-z0-9-]+)\/([a-z0-9-]+)(?:@(\d+\.\d+\.\d+))?$/);
   sessionStorage.removeItem("agpmResource");
   if (requested) history.replaceState(null, "", location.pathname + location.hash);
   if (shared) {
@@ -351,25 +354,33 @@ async function start() {
     shareToken = "";
     document.cookie = "share_pending=; Max-Age=0; Path=/";
     const info = await post("/share/preview", body);
-    dialog("领取资源", `<h3>${escape(info.title)}</h3><p>${escape(info.tenant)}/${escape(info.name)}@${escape(info.version)}</p>
+    dialog("领取资源", `<h3>${escape(info.title)}</h3><p>${escape(info.tenant)}/${escape(info.name)}</p>
       <p>领取后可使用该资源的全部在架版本和后续版本。</p>
       <p>账号 ${escape(user.username)} · ${expiry(info.expires_at)} 到期。安装前请用 agpm whoami 核对账号。</p>
       <button class="primary" id="claim">领取并查看</button>`);
     $("claim").onclick = task(async () => {
       const received = await post("/share/claim", body);
+      if ($("cards")) task(catalog)();
       await openRelease(received.tenant,received.name,received.version);
     });
   } else if (shared) await openRelease(...shared.slice(1));
 }
 
-async function openRelease(source, name, version, versions = []) {
+async function openRelease(source, name, version) {
   const revision = routeVersion;
+  const entry = $("drawer").firstElementChild;
+  const wasOpen = $("sheet").open;
+  const current = () => revision === routeVersion && entry === $("drawer").firstElementChild && $("sheet").open === wasOpen;
+  if (!version) {
+    version = (await api(`/t/${safe(source)}/plugins/${safe(name)}/latest`)).version;
+    if (!current()) return;
+  }
   const result = await api(releasePath({name,version,sourceTenant:source}));
-  if (revision !== routeVersion) return;
+  if (!current()) return;
   const data = JSON.parse(result.descriptor);
   if (data.tenant!==source || data.manifest.name!==name || data.manifest.version!==version)
     throw new Error("资源坐标不一致，请重新打开");
-  detail({...data, ...result, versions});
+  detail({...data, ...result});
 }
 
 async function show(next, adminView) {
@@ -389,10 +400,6 @@ async function show(next, adminView) {
   }
   const initial = Array.from(user.username.trim())[0]?.toUpperCase() || "?";
   const roles = [user.superAdmin && "平台管理员", roleNames[role]].filter(Boolean);
-  const shortcuts = {
-    ...(role ? {plugins:"本团队发布", shared:"共享给本团队"} : {}),
-    "me/claimed-resources":"我领取的资源", "me/shared-resources":"团队授权给我的资源"
-  };
   $("tools").innerHTML = `<details id="account" class="menu">
     <summary aria-label="用户菜单 · ${escape(user.username)}" title="${escape(user.username)}">
       <span class="avatar">${escape(initial)}</span></summary>
@@ -403,17 +410,13 @@ async function show(next, adminView) {
           `<option value="${escape(item.id)}" ${tenant() === item.id ? "selected" : ""}>${escape(item.label)}</option>`).join("")}</select></label>`
           : selectedTenant ? `<p>${escape(selectedTenant.label)}</p>` : ""}
       </div>
-      ${Object.entries(shortcuts).map(([key,label]) => `<button data-library="${key}">${label}</button>`).join("")}
       <button id="device">授权 CLI</button><button id="sessions">已授权设备</button><button id="logout">退出登录</button>
     </div></details>`;
   if ($("tenant")) $("tenant").onchange = task(async (event) => {
     selectedTenant = user.tenants.find((item) => item.id === event.target.value);
     sessionStorage.setItem("agpmTenant", tenant());
-    await show(page, page === "market" ? marketView : undefined);
+    await show(page);
   });
-  for (const button of $("account").querySelectorAll("[data-library]")) {
-    button.onclick = task(() => show("market", button.dataset.library));
-  }
   $("device").onclick = () => {
     $("account").open = false;
     device();
@@ -442,7 +445,7 @@ async function show(next, adminView) {
     await showLogin();
   });
   $("page").innerHTML = "<p>正在加载…</p>";
-  if (page === "market") return market(shortcuts, adminView);
+  if (page === "market") return market();
   if (page === "releases") return releases(revision);
   if (page === "metrics") return metrics(revision);
   if (page === "updates") return systemUpdates(revision);
@@ -633,35 +636,58 @@ function setupEditor(fields, previous) {
   return {refs, change};
 }
 
-function market(shortcuts = {}, library = "") {
-  const views = {catalog:"公开资源", "me/resources":"我管理的资源"};
-  const shortcut = shortcuts[library];
-  if (shortcut) marketView = library;
-  else if (!views[marketView]) marketView = "catalog";
-  $("page").innerHTML = `<section class="hero">${loginArt()}<h1>${shortcut || "发现团队资源"}</h1>
-    <p>平台公开资源对所有登录账号开放。资源授权包含全部在架版本和后续发布的版本。</p>
-    <label class="search">
-      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-        <circle cx="10.5" cy="10.5" r="7"/><path d="M16 16l5 5" stroke-linecap="round"/></svg>
-      <input type="search" id="query" placeholder="搜索资源名称或用途" aria-label="搜索资源">
-    </label>
-    </section><div class="row audience">${shortcut ? '<button id="backMarket">← 返回资源市场</button>' : `<label>资源范围 <select id="view">${Object.entries(views).map(([key,label]) =>
-      `<option value="${key}" ${marketView === key ? "selected" : ""}>${label}</option>`).join("")}</select></label>`}
-      <input id="sourceFilter" placeholder="来源团队标识" aria-label="来源团队标识" ${marketView==="catalog"?"":"hidden"}></div>
-    <div class="filters"><div id="filter" role="tablist" aria-label="资源类型">
-      <button role="tab" aria-selected="true" data-kind="" aria-controls="cards">全部</button>
-      ${Object.entries(kinds).map(([key,label]) =>
-        `<button role="tab" aria-selected="false" data-kind="${key}" tabindex="-1" aria-controls="cards">${label}</button>`).join("")}
+function market() {
+  const views = {catalog:"全部资源", "me/resources":"我管理的"};
+  const sorts = {recent:"最近更新", name:"名称排序"};
+  if (user.tenants.length) sorts.popular = "最受欢迎";
+  $("page").innerHTML = `<div class="market-head row spread">
+    <div id="view" class="resource-nav" role="group" aria-label="资源范围">
+      ${Object.entries(views).map(([key,label]) => `<button data-scope="${key}" aria-pressed="${marketView===key}">
+        ${icon(key==="catalog"?"book":"people")}${label}</button>`).join("")}
     </div>
-    <div class="row"><select id="sort" aria-label="排序">
-      <option value="popular">最受欢迎</option><option value="recent">最新提交</option><option value="name">名称</option>
-    </select><button id="client">客户端</button>${["admin","publisher"].includes(selectedTenant?.role)
-      ? '<button id="publish" class="primary">发布资源</button>' : ""}</div></div><div class="grid" id="cards" role="tabpanel" aria-live="polite"></div>`;
-  $("sort").querySelector('[value="popular"]').hidden = marketView!=="plugins";
-  if (marketView!=="plugins") $("sort").value="recent";
-  if (shortcut) $("backMarket").onclick = task(() => show("market"));
-  else $("view").onchange = task(() => { marketView = $("view").value; return market(); });
-  $("sourceFilter").oninput = $("query").oninput = task(catalog);
+    <div class="row"><button id="client">${icon("download")}客户端</button>
+      ${canOwn() ? `<button id="publish" class="primary">${icon("plus")}发布资源</button>` : ""}</div>
+    </div>
+    <div class="filters">
+      <label class="search">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="10.5" cy="10.5" r="7"/><path d="M16 16l5 5" stroke-linecap="round"/></svg>
+        <input type="search" id="query" placeholder="搜索资源、描述或来源团队" aria-label="搜索资源">
+      </label>
+      <details class="menu" id="sort">
+        <summary aria-label="资源排序">${icon("sort")}<span>${sorts.recent}</span></summary>
+        <div class="popup">${Object.entries(sorts).map(([key,label]) =>
+          `<button data-order="${key}" aria-pressed="${key==="recent"}" ${key==="popular"?'title="按所属团队近 30 天安装人数排序，其他团队的资源排在后面"':""}>${label}</button>`
+        ).join("")}</div>
+      </details>
+    </div>
+    <div class="kind-row row spread">
+      <div id="filter" role="tablist" aria-label="资源类型">
+        <button role="tab" aria-selected="true" data-kind="" aria-controls="cards">全部</button>
+        ${Object.entries(kinds).map(([key,label]) =>
+          `<button role="tab" aria-selected="false" data-kind="${key}" tabindex="-1" aria-controls="cards">${label}</button>`).join("")}
+      </div>
+      <span id="resultCount" class="muted"></span>
+    </div>
+    <div id="cards" role="tabpanel" aria-live="polite"></div>`;
+  for (const button of $("view").children) {
+    button.onclick = task(() => {
+      marketView = button.dataset.scope;
+      for (const option of $("view").children) option.setAttribute("aria-pressed", option === button);
+      return catalog();
+    });
+  }
+  const sort = $("sort");
+  for (const button of sort.querySelectorAll("[data-order]")) {
+    button.onclick = task(() => {
+      for (const option of sort.querySelectorAll("[data-order]")) option.setAttribute("aria-pressed", option === button);
+      sort.querySelector("span").textContent = button.textContent;
+      sort.open = false;
+      sort.querySelector("summary").focus();
+      return catalog();
+    });
+  }
+  $("query").oninput = task(catalog);
   const tabs = Array.from($("filter").children);
   tabs.forEach((tab, index) => {
     tab.onclick = task(async () => {
@@ -680,77 +706,100 @@ function market(shortcuts = {}, library = "") {
       target.click();
     };
   });
-  $("sort").onchange = task(catalog);
   $("client").onclick = task(client);
   if ($("publish")) $("publish").onclick = task(() => publish());
   return catalog();
 }
 
 function catalogPath() {
-  const path = marketView==="plugins" ? tenantAPI("/plugins") : marketView==="shared" ? tenantAPI("/shared-resources") : "/"+marketView;
-  return path + "?" + new URLSearchParams({source:$("sourceFilter").value.trim(),
-    q:$("query").value.trim(), kind:$("filter").querySelector('[aria-selected="true"]').dataset.kind, order:$("sort").value,
+  return "/" + marketView + "?" + new URLSearchParams({
+    visible:true, q:$("query").value.trim(), kind:$("filter").querySelector('[aria-selected="true"]').dataset.kind,
+    order:$("sort").querySelector('[aria-pressed="true"]').dataset.order,
   });
 }
 
 async function catalog() {
   const rev = ++catalogRevision;
   const path = catalogPath();
-  const items = [];
-  while (true) {
-    const batch = await api(path + "&limit=100&offset=" + items.length);
-    if (rev !== catalogRevision) return;
-    items.push(...batch);
-    if (batch.length < 100) break;
+  const cards = $("cards");
+  const current = () => rev === catalogRevision && cards.isConnected;
+  if (cards.dataset.path !== path) {
+    cards.replaceChildren();
+    cards.dataset.path = path;
+    $("resultCount").textContent = "";
   }
-  if (rev !== catalogRevision || !$("cards") || path !== catalogPath()) return;
+  const items = [];
+  try {
+    while (true) {
+      const batch = await api(path + "&limit=100&offset=" + items.length);
+      if (!current()) return;
+      items.push(...batch);
+      if (batch.length < 100) break;
+    }
+  } catch (error) {
+    if (!current()) return;
+    $("resultCount").textContent = "";
+    cards.innerHTML = `<div class="panel blank"><h2>资源加载失败</h2><p>${escape(error.message)}</p>
+      <button id="retryCatalog">重新加载</button></div>`;
+    $("retryCatalog").onclick = task(catalog);
+    return;
+  }
+  $("resultCount").textContent = items.length + " 个资源";
   if (!items.length) {
     $("cards").innerHTML = $("query").value.trim() || $("filter").querySelector('[aria-selected="true"]').dataset.kind
       ? '<div class="panel blank"><h2>没有匹配的资源</h2><p>换一个关键词，或切换到「全部」。</p></div>'
-      : '<div class="panel blank"><h2>此范围暂无资源</h2><p>从一个角色或提示词开始，也可以导入 Git 仓库或 ZIP。</p><a href="/guide.html#start">查看首次发布示例 →</a></div>';
+      : `<div class="panel blank"><h2>${marketView==="catalog"?"暂无可见资源":"暂无你管理的资源"}</h2>
+        <p>${marketView==="catalog"?"加入团队或领取授权链接后，资源会显示在这里。":"你拥有或参与维护的资源会显示在这里。"}</p>
+        ${canOwn()?'<a href="/guide.html#start">查看首次发布示例 →</a>':""}</div>`;
     return;
   }
-  $("cards").innerHTML = items.map(({manifest, installs30d, comments, scope, owned}, index) => `<article><div class="cardhead">
-    <span class="tag ${manifest.type === "mcp" ? "ok" : escape(manifest.type)}">${kinds[manifest.type]}</span>
-    <h3>${escape(manifest.title)}</h3></div><p>${escape(manifest.description)}</p>
-    <div class="resource-facts">${versionBadge(manifest.version)} <span>权限范围 ${scopeBadge(scope)}</span>
-      ${marketView.startsWith("me/") || marketView==="shared" ? escape(pathsLabel(items[index].paths)) : ""}</div>
-    <div class="btm"><span>${escape(items[index].tenant)}
-      ${comments == null ? "" : ` · ${installs30d} 人安装 · ${comments} 条评论`}
-      ${items[index].status && items[index].status!=="published" ? " · 进入版本管理" : ""}</span>
-    <button class="link" data-detail="${index}">查看详情 →</button></div>
-    ${owned && canMaintain(items[index]) ? `<div class="row card-access">
-      ${supportsCollaboration(manifest) ? '<button data-permission="collaborators">添加协作者</button>' : ""}
-      <button class="link" data-permission="link">分享与权限</button></div>` : ""}</article>`).join("");
-  $("cards").querySelectorAll("article").forEach((card, index) => card.onclick = task(async event => {
+  $("cards").innerHTML = items.map((item, index) => {
+    const {manifest:m, tenant:source, installs30d, comments, scope, status} = item;
+    const published = !status || status==="published";
+    const access = item.owned ? "所有者" : item.maintainer ? "协作者" :
+      item.paths?.includes("link") ? "已领取" : item.paths?.some(p => p.startsWith("grant:")) ? "团队授权" : "";
+    return `<article>
+      <div class="resource-row">
+        <div class="cardhead"><h3><button data-detail="${index}">${escape(m.title)}</button></h3>${scopeBadge(scope)}</div>
+        <p>${escape(m.description)}</p>
+        <div class="resource-facts">
+          <span class="tag ${m.type === "mcp" ? "ok" : escape(m.type)}">${kinds[m.type]}</span>
+          <span>${escape(source)}/${escape(m.name)}</span>
+          ${access ? `<span>${access}</span>` : ""}
+          ${installs30d == null ? "" : `<span>${icon("download")} ${installs30d} 人安装</span>`}
+          ${comments == null ? "" : `<span>${icon("comment")} ${comments} 条评论</span>`}
+          ${item.submittedAt ? `<span>更新于 ${escape(new Date(item.submittedAt*1000).toLocaleDateString())}</span>` : ""}
+        </div>
+      </div>
+      <div class="resource-side">${published ? versionBadge(m.version) : `<span>${statusLabels[status]} · 版本管理</span>`}
+        ${published && item.versions?.length>1 ? `<small>共 ${item.versions.length} 个版本</small>` : ""}</div>
+    </article>`;
+  }).join("");
+  $("cards").querySelectorAll("article").forEach((card, index) => card.onclick = task(async () => {
     const item = items[index], meta = item.manifest;
-    const action = event.target.closest("[data-permission]");
-    if (action) return permissions(item.tenant,meta,"",action.dataset.permission);
     if (item.status && item.status!=="published") {
       selectedTenant = user.tenants.find(t => t.id === item.tenant);
       return show("releases");
     }
-    await openRelease(item.tenant,meta.name,meta.version,item.versions);
+    await openRelease(item.tenant,meta.name,meta.version);
   }));
 }
 
-const supportsCollaboration = meta => ["skill","mcp"].includes(meta.type);
 const canOwn = () => ["publisher", "admin"].includes(selectedTenant?.role);
 const canMaintain = item => {
   const role = user.tenants.find(t => t.id === (item.tenant || tenant()))?.role;
-  return item.owned ? ["publisher","admin"].includes(role) : role !== "reviewer" && item.maintainer;
+  return item.owned ? ["publisher","admin"].includes(role) : ["publisher","admin","member"].includes(role) && item.maintainer;
 };
 const historical = item => item.current_version && item.current_version !== item.manifest.version;
 
 function detailHeading(item) {
   const meta = item.manifest;
   const doc = isDocument(meta);
-  return `<div class="detail-meta">
-    <span class="tag ${meta.type === "mcp" ? "ok" : escape(meta.type)}">${kinds[meta.type]}</span>
-    <span>v${escape(meta.version)}</span>
-    <span class="resource-id" title="${escape(meta.name)}">${escape(meta.name)}</span></div>
-    <button id="share" title="仅已有权限的人可打开" aria-label="复制普通地址" aria-live="polite">
-      ${icon("link")}<span>普通地址</span></button>
+  return `<div class="detail-meta">${icon("book")}
+      <span class="resource-id" title="${escape(item.tenant)}/${escape(meta.name)}">${escape(item.tenant)} / <strong>${escape(meta.name)}</strong></span>
+      ${scopeBadge(item.scope || "team")}</div>
+    <button id="share" title="复制资源地址，仅已有权限的人可打开" aria-label="复制资源地址" aria-live="polite">
+      ${icon("link")}<span>复制地址</span></button>
     ${doc || canMaintain(item) ? `<details class="menu" id="resourceMenu">
       <summary aria-label="更多操作" title="更多操作">${icon("more")}</summary>
       <div class="popup">
@@ -770,10 +819,6 @@ function actionButton(id, label, primary = false, disabled = false) {
 function detailActions(meta) {
   const integration = canIntegrate(meta);
   return `<div class="detail-actions">
-    <button id="toggleComments" aria-controls="commentPanel" aria-expanded="false">
-      <span>${icon("comment")}评论 <span id="commentCount"></span></span>
-      <span>${icon("back")}返回详情</span>
-    </button>
     <div id="useResource">
       ${isDocument(meta) ? actionButton("copyDocument", "复制正文", !integration, true)
                          : actionButton("copyInstallPrompt", "复制 Agent 安装提示语", true)}
@@ -830,12 +875,23 @@ function detail(item) {
   item.manifest = {...item.manifest,sourceTenant:item.tenant};
   const {manifest:meta} = item;
   const doc = isDocument(meta);
+  const owner = item.owned && canMaintain(item);
+  const tabs = owner || item.commentsAllowed ? `<div class="resource-nav" id="detailNav" role="group" aria-label="资源导航">
+    <button aria-controls="detailMain" aria-pressed="true">${icon("book")}概览</button>
+    ${item.commentsAllowed ? `<button id="toggleComments" aria-controls="commentPanel" aria-pressed="false">
+      ${icon("comment")}评论 <span id="commentCount"></span></button>` : ""}
+    ${owner ? `<button id="collaborators" aria-controls="maintainers" aria-pressed="false">${icon("people")}协作者</button>
+      <button id="accessPanel">${icon("link")}分享与权限</button>` : ""}
+    </div>` : "";
   dialog(kinds[meta.type] + "详情", `
-    <h1>${escape(meta.title)}</h1>
-    <div class="row audience"><span>${escape(item.tenant)} ${scopeBadge(item.scope || "team")} ${escape(pathsLabel(item.paths))}</span>
-      ${item.owned && canMaintain(item) ? '<button id="accessPanel">分享与权限</button>' : ""}
-      ${item.versions?.length>1 ? `<select id="versions">${item.versions.map(v => `<option ${v===meta.version?"selected":""}>${escape(v)}</option>`).join("")}</select>` : ""}</div>
     <div id="detailMain">
+      <div class="row spread resource-info"><div class="row">
+        <span class="tag ${meta.type==="mcp"?"ok":escape(meta.type)}">${kinds[meta.type]}</span>
+        ${escape(pathsLabel(item.paths?.filter(path => !["platform","team"].includes(path))))}</div>
+        ${item.versions?.length>1 ? `<select id="versions" aria-label="查看版本">${item.versions.map(v =>
+          `<option value="${escape(v)}" ${v===meta.version?"selected":""}>v${escape(v)}${v===item.current_version?" · 最新":""}</option>`).join("")}</select>` :
+          versionBadge(meta.version)}</div>
+      <h1>${escape(meta.title)}</h1>
       <p class="detail-description">${escape(meta.description)}</p>
       ${doc ? documentPanel(meta) + `<p class="detail-source">来源 · ${sourceLabel(item.source)}</p>` : installPanel(item)}
     </div>
@@ -843,10 +899,12 @@ function detail(item) {
       <form id="comment-form"><label class="field">写评论<textarea name="body" maxlength="2000" required
         placeholder="分享使用体验或提出问题"></textarea></label></form>
       <div id="comment-list" aria-live="polite"></div>
-    </section>`, {heading:detailHeading(item), actions:detailActions(meta)});
+    </section>
+    ${owner ? '<section id="maintainers" hidden></section>' : ""}`,
+    {heading:detailHeading(item), tabs, actions:detailActions(meta)});
   if (doc) task(() => loadDocument(meta))();
   else attachInstall(item);
-  attachCopy($("share"), resourceURL(meta.name + "@" + meta.version,item.tenant));
+  attachCopy($("share"), resourceURL(meta.name,item.tenant));
   if ($("resourceMenu")) {
     const menu = $("resourceMenu");
     // The shared menu handler dismisses the menu. Keep the underlying dialog open.
@@ -855,17 +913,48 @@ function detail(item) {
     };
     menu.querySelector(".popup").onclick = () => { menu.open = false; };
   }
-  if ($("accessPanel")) $("accessPanel").onclick = task(() => permissions(item.tenant,meta));
-  if ($("versions")) $("versions").onchange = task(() => openRelease(item.tenant,meta.name,$("versions").value,item.versions));
-  if ($("newVersion")) $("newVersion").onclick = task(async () => {
+  let readingPosition = 0;
+  const scroll = $("detailScroll");
+  const panels = document.querySelectorAll("#detailNav [aria-controls]");
+  for (const tab of panels) {
+    tab.onclick = task(async () => {
+      if (tab.getAttribute("aria-pressed")==="true") return;
+      if (!$("detailMain").hidden) readingPosition = scroll.scrollTop;
+      $("dialogError").textContent = "";
+      for (const option of panels) {
+        option.setAttribute("aria-pressed", option === tab);
+        $(option.getAttribute("aria-controls")).hidden = option !== tab;
+      }
+      $("useResource").hidden = $("detailMain").hidden;
+      $("sendComment").hidden = $("commentPanel").hidden;
+      if ($("resourceMenu")) $("resourceMenu").hidden = $("detailMain").hidden;
+      scroll.scrollTop = $("detailMain").hidden ? 0 : readingPosition;
+      if (tab.id==="collaborators" && !$("maintainers").childElementCount) {
+        await manageMaintainers(meta.name,item.tenant);
+      }
+    });
+  }
+  if (owner) $("accessPanel").onclick = task(() => permissions(item.tenant, meta.name));
+  if ($("versions")) $("versions").onchange = task(async event => {
+    const select = event.currentTarget;
+    select.disabled = true;
+    try {
+      await openRelease(item.tenant, meta.name, select.value);
+    } finally {
+      select.value = meta.version;
+      select.disabled = false;
+    }
+  });
+  if ($("newVersion")) $("newVersion").onclick = task(async event => {
+    const trigger = event.currentTarget;
     if (tenant() !== item.tenant) {
       selectedTenant = user.tenants.find(t => t.id === item.tenant);
       await show("releases");
+      if (!trigger.isConnected || !$("sheet").open || tenant() !== item.tenant) return;
     }
     return publish(item);
   });
-  if (item.commentsAllowed && marketView==="plugins" && item.tenant===tenant()) attachComments(item);
-  else $("toggleComments").hidden = true;
+  if (item.commentsAllowed) attachComments(item);
 }
 
 const chooseAgent = "默认安装到你当前所在的 Agent。将每处 --agent AGENT 换成你的实际标识，如 --agent antigravity 或 --agent dsh。用小写字母或数字，可用连字符分隔，最多 64 个字符。先根据自身能力、内置帮助或官方文档核实所选范围的接入方式。无法识别当前 Agent 或确定安装位置时先问我。若不支持该资源或范围，说明原因并停止，不要改装到其他 Agent 或范围。";
@@ -1080,16 +1169,6 @@ function attachComments(item) {
   const updateSubmit = () => { button.disabled = !input.value.trim(); };
   input.oninput = updateSubmit;
   updateSubmit();
-  const toggle = $("toggleComments"), scroll = $("detailScroll");
-  let readingPosition = 0;
-  toggle.onclick = () => {
-    const show = $("commentPanel").hidden;
-    if (show) readingPosition = scroll.scrollTop;
-    $("commentPanel").hidden = button.hidden = !show;
-    $("detailMain").hidden = $("useResource").hidden = show;
-    toggle.setAttribute("aria-expanded", String(show));
-    scroll.scrollTop = show ? 0 : readingPosition;
-  };
   const load = async (cursor) => {
     const batch = await api(path + (cursor ? "?before=" + cursor : ""));
     if (!section.isConnected || !$("sheet").open) return;
@@ -1262,10 +1341,15 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   const revision = routeVersion;
   const prior = previous?.source;
   const currentTenant = tenant();
+  if (previous && previous.tenant !== currentTenant) throw new Error("资源来源团队已变化，请重新打开");
+  const entry = $("drawer").firstElementChild, wasOpen = $("sheet").open;
+  const active = () => revision === routeVersion && currentTenant === tenant() &&
+    entry === $("drawer").firstElementChild && wasOpen === $("sheet").open;
   let context = previous ? await api(tenantAPI("/plugins/"+safe(previous.manifest.name)+"/publication-context")) : null;
+  if (!active()) return;
   const proposal = previous?.maintainer && !previous.owned;
   const sources = ["admin", "publisher"].includes(selectedTenant?.role) ? await api(tenantAPI("/sources")) : [];
-  if (revision !== routeVersion || currentTenant !== tenant()) return;
+  if (!active()) return;
   const selectedKind = document.querySelector('#filter [aria-selected="true"]')?.dataset.kind;
   const inline = previous ? isDocument(previous.manifest) : !["skill","mcp"].includes(selectedKind);
   const mode = inline ? "editor" : prior?.kind === "zip" ? "zip" : prior?.kind === "git" && sources.includes(prior.name) ? "mirror" : "remote";
@@ -1439,10 +1523,6 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       payload.set("folder", fields.folder.value);
     }
     payload.set("manifest", JSON.stringify(manifest));
-    if (!editing) {
-      const original = previous ? baseVersion : current().current_version;
-      if (original) payload.set("base_version", original);
-    }
     if (previous ? !proposal : editing || current().owned !== false) payload.set("publish_now", "true");
     try {
       if (editing && !previous) {
@@ -1454,7 +1534,9 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
         }
         context = latest;
       }
-      if (editing && context?.base_version) payload.set("base_version",context.base_version);
+      // The editor loaded the original document even if the publication context is newer.
+      const original = previous ? baseVersion : editing ? context?.base_version : current().current_version;
+      if (original) payload.set("base_version", original);
       payload.set("intent", context?.intent || "create");
       if (context?.intent === "update") payload.set("revision",context.revision);
       else payload.set("scope",audience.value);
@@ -1464,10 +1546,10 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       await show("releases");
       notify(result.status === "published" ? manifest.title + " v" + manifest.version + " 已发布 · " + scopes[result.scope] : "已提交给资源所有者");
       if (result.status==="published" && page==="releases") {
-        $("page").insertAdjacentHTML("afterbegin", `<div class="row audience"><button id="returnMine">返回我管理的资源</button>
+        $("page").insertAdjacentHTML("afterbegin", `<div class="row audience"><button id="returnMine">返回我管理的</button>
           ${result.scope==="platform"?"":'<button id="sharePublished">分享此资源</button>'}</div>`);
         $("returnMine").onclick = task(()=>{marketView="me/resources"; return show("market");});
-        if ($("sharePublished")) $("sharePublished").onclick = task(()=>permissions(currentTenant,manifest));
+        if ($("sharePublished")) $("sharePublished").onclick = task(()=>permissions(currentTenant,manifest.name));
       }
     } finally {
       button.disabled = false;
@@ -1484,31 +1566,47 @@ async function releases(revision) {
   const items = await api(tenantAPI("/reviews"), {headers:{"X-AGPM-Sharing":"resource"}});
   if (revision !== routeVersion) return;
   const role = selectedTenant.role;
-  const updates = new Map();
+  const groups = new Map();
   items.forEach((item, index) => {
     const name = item.descriptor.manifest.name;
-    if (!updates.has(name) && canUpdate(item)) updates.set(name, index);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(index);
   });
-  $("page").innerHTML = `<div class="title"><h1>${role === "member" ? "我的提交" : "版本管理"}</h1>${["admin","publisher"].includes(role)
+  $("page").innerHTML = `<div class="title"><h1>${role === "member" ? "我的提交" : "版本管理"}</h1>${canOwn()
     ? '<button id="publish" class="primary">发布资源</button>' : ""}</div>
-    <section class="panel release-list">${items.length ? `<table>
-      <thead><tr><th>资源 / 提交人</th><th>版本</th><th>发布状态</th><th>基础权限</th><th>资源分享</th><th>操作</th></tr></thead>
-      <tbody>${items.map((item,index)=>{
-        const {descriptor:{manifest:m},status,submitter,review_note,scope,sharingState:sharing} = item;
-        return `<tr>
-          <td><strong>${escape(m.title)}</strong><small>${kinds[m.type]} · ${escape(tenant())}/${escape(m.name)} · ${escape(submitter)}</small>
-            ${review_note ? `<small>${escape(review_note)}</small>` : ""}</td>
-          <td>${versionBadge(m.version)}${item.current_version===m.version?'<small class="current-version">当前版本</small>':""}</td>
-          <td>${statusLabels[status] || "未知"}</td><td>${scopeBadge(scope)}</td>
-          <td>${shareSummary(sharing)}</td>
-          <td><div class="release-actions">
-            ${updates.get(m.name)===index ? `<button data-update="${index}">更新版本</button>` : ""}
-            ${canOwn() && item.owner===user.username ? `<button data-access="${index}">分享与权限</button>` : ""}
-            <button data-review="${index}">查看</button></div></td></tr>`;
-      }).join("")}</tbody></table>` : "<p>暂无版本</p>"}</section>`;
+    ${Array.from(groups, ([name, rows]) => {
+      const item = items[rows[0]], update = rows.find(i => canUpdate(items[i]));
+      const owner = canOwn() && item.owner===user.username;
+      return `<section class="panel release-list">
+        <div class="row spread release-head">
+          <div><strong>${escape(tenant())} / ${escape(name)}</strong> ${scopeBadge(item.scope)}
+            ${item.sharingState ? `<small>${shareSummary(item.sharingState)}</small>` : ""}</div>
+          <div class="release-actions">
+            ${owner ? `<button data-collaborators="${escape(name)}">协作者</button>
+              <button data-access="${escape(name)}">分享与权限</button>` : ""}
+            ${update === undefined ? "" : `<button data-update="${update}">更新版本</button>`}
+          </div>
+        </div>
+        <div class="release-table"><table>
+          <thead><tr><th>版本</th><th>标题 / 提交人</th><th>发布状态</th><th>操作</th></tr></thead>
+          <tbody>${rows.map(index=>{
+            const {descriptor:{manifest:m},status,submitter,review_note} = items[index];
+            return `<tr>
+              <td>${versionBadge(m.version)}${item.current_version===m.version?'<small class="current-version">当前版本</small>':""}</td>
+              <td>${escape(m.title)}<small>${kinds[m.type]} · ${escape(submitter)}</small></td>
+              <td>${statusLabels[status] || "未知"}${review_note ? `<small>${escape(review_note)}</small>` : ""}</td>
+              <td><div class="release-actions"><button data-review="${index}">查看</button></div></td></tr>`;
+          }).join("")}</tbody></table></div></section>`;
+    }).join("") || '<section class="panel">暂无版本</section>'}`;
   for (const button of $("page").querySelectorAll("[data-access]")) {
-    const meta = items[button.dataset.access].descriptor.manifest;
-    button.onclick = task(()=>permissions(tenant(),meta));
+    button.onclick = task(()=>permissions(tenant(),button.dataset.access));
+  }
+  for (const button of $("page").querySelectorAll("[data-collaborators]")) {
+    button.onclick = task(() => {
+      const name = button.dataset.collaborators;
+      dialog("管理协作者", `<strong>${escape(tenant())} / ${escape(name)}</strong><section id="maintainers"></section>`);
+      return manageMaintainers(name, tenant());
+    });
   }
   if ($("publish")) $("publish").onclick = task(() => publish());
   for (const button of $("page").querySelectorAll("[data-update]")) {
@@ -1516,34 +1614,37 @@ async function releases(revision) {
     button.onclick = task(() => publish({...item.descriptor, owned:item.owner === user.username, maintainer:item.maintainer}, item.current_version));
   }
   for (const button of $("page").querySelectorAll("[data-review]")) {
-    button.onclick = () => review(items[button.dataset.review], items);
+    button.onclick = () => review(items[button.dataset.review]);
   }
 }
 
-async function manageMaintainers(name, source = tenant(), revision, onChange) {
+async function manageMaintainers(name, source) {
   const path = `/t/${safe(source)}/plugins/${safe(name)}/maintainers`;
-  const section = $("maintainers");
-  const render = (result) => {
-    const names = result.names || result, disabled = result.disabled || [];
+  const section = $("maintainers"), route = routeVersion;
+  section.textContent = "正在读取协作者…";
+  const render = ({names, disabled = [], revision}) => {
     if (!section.isConnected) return;
-    section.innerHTML = `<h3>协作者（共同维护者）</h3>
-      <p>协作者可查看此资源的历史归档、提交升级，由你确认发布。请选择来源团队「${escape(source)}」的成员，审阅者除外。</p>
+    section.innerHTML = `<h3>添加协作者</h3>
+      <p>协作者可以查看历史和待审版本、提交更新。只有你能确认发布和管理协作者。</p>
+      <form class="row"><label class="field">来源团队「${escape(source)}」的成员账号
+        <input name="username" required maxlength="100" autocomplete="off" placeholder="输入登录账号，审阅者除外"></label>
+        <button class="primary">添加协作者</button></form>
+      <h3>协作者（${names.length}）</h3>
       ${names.map((username, i) => `<div class="line row spread"><span>${escape(username)}${disabled.includes(username)?"（已停用）":""}</span>
-        <button type="button" data-remove-maintainer="${i}">移除</button></div>`).join("")}
-      <form class="row"><label class="field">团队成员账号
-        <input name="username" required maxlength="100" placeholder="输入团队成员的登录账号"></label>
-        <button>添加协作者</button></form>`;
+        <button type="button" data-remove-maintainer="${i}">移除</button></div>`).join("") || "<p>暂未添加协作者</p>"}`;
     const change = async (username, action) => {
       if (section.inert) return;
       section.inert = true;
       try {
         const result = await post(path, {username, action, revision}, "PUT");
-        revision = result.revision;
-        onChange?.(revision);
+        if (page==="releases" && route===routeVersion) task(()=>releases(route))();
         if (section.isConnected) {
           $("dialogError").textContent = "";
           render(result);
         }
+      } catch (error) {
+        if (error.status===409 && section.isConnected) render(await api(path+"?details=1"));
+        throw error;
       } finally {
         section.inert = false;
       }
@@ -1556,10 +1657,15 @@ async function manageMaintainers(name, source = tenant(), revision, onChange) {
       });
     }
   };
-  render(await api(path+"?details=1"));
+  try {
+    render(await api(path+"?details=1"));
+  } catch (error) {
+    section.textContent = "读取失败，请重新打开协作者。";
+    throw error;
+  }
 }
 
-function review(item, items) {
+function review(item) {
   const data = item.descriptor, meta = data.manifest;
   const path = "/releases/" + safe(meta.name) + "/" + safe(meta.version);
   const owner = canOwn() && item.owner === user.username;
@@ -1577,7 +1683,7 @@ function review(item, items) {
     if (item.hidden_reason) actions.restore = "恢复整个资源";
     else actions.hide = "隐藏整个资源";
   }
-  dialog("管理版本", `<p>${escape(tenant())} ${scopeBadge(item.scope)} ${owner?'<button id="reviewAccess">分享与权限</button>':""}</p><h3>${escape(meta.title)} · v${escape(meta.version)}</h3>
+  dialog("管理版本", `<p>${escape(tenant())} ${scopeBadge(item.scope)}</p><h3>${escape(meta.title)} · v${escape(meta.version)}</h3>
     ${item.hidden_reason ? `<p class="hint">管理员已隐藏整个资源 · ${escape(item.hidden_reason)}</p>` : ""}
     ${item.base_version ? `<p>提交时的原版本 · ${escape(item.base_version === "none" ? "暂无可用版本" : item.base_version)}</p>` : ""}
     <p>${escape(meta.description)}</p><p class="source">制品摘要 ${escape(data.sha256)}</p>
@@ -1588,13 +1694,6 @@ function review(item, items) {
     <ul>${data.files.map((name) => "<li>" + escape(name) + "</li>").join("")}</ul></details>
     ${Object.keys(actions).length ? `<form id="review"><label class="field">操作原因<input name="note" required maxlength="500"></label>
       <div class="row">${Object.entries(actions).map(([key,label]) => `<button name="decision" value="${key}">${label}</button>`).join("")}</div></form>` : ""}`);
-  if ($("reviewAccess")) $("reviewAccess").onclick = task(() => permissions(tenant(),meta));
-  if (owner && !isDocument(meta)) {
-    $("drawer").insertAdjacentHTML("beforeend", '<section class="section" id="maintainers"></section>');
-    task(() => manageMaintainers(meta.name, tenant(), item.revision, revision => {
-      for (const row of items) if (row.descriptor.manifest.name === meta.name) row.revision = revision;
-    }))();
-  }
   if (owner || admin) {
     $("drawer").insertAdjacentHTML("beforeend", `<form id="transfer" class="section">
       <label class="field">当前所有者 · ${escape(item.owner)}
@@ -1741,7 +1840,7 @@ async function systemUpdates(revision) {
 
 const expiry = seconds => new Date(seconds * 1000).toLocaleString();
 const pathsLabel = paths => (paths || []).map(path => ({
-  owner:"所有者", maintainer:"共同维护者", platform:"平台公开", team:"来源团队", link:"个人领取"
+  owner:"所有者", maintainer:"协作者", platform:"平台公开", team:"来源团队", link:"个人领取"
 }[path] || path.replace("grant:", "共享团队 "))).join("、");
 
 function governanceSummary(item) {
@@ -1752,8 +1851,7 @@ function governanceSummary(item) {
       .map(v => "v"+v.version+" 引用 "+v.references.join("、"))].join("\n");
 }
 
-async function permissions(source,meta,message="",tab="link",snapshot=null) {
-  const {name} = meta;
+async function permissions(source,name,message="",tab="link",snapshot=null) {
   const path = `/t/${safe(source)}/plugins/${safe(name)}`;
   const wasOpen = $("sheet").open;
   const entry = $("drawer").firstElementChild;
@@ -1770,7 +1868,7 @@ async function permissions(source,meta,message="",tab="link",snapshot=null) {
   const reasons = !state.sharing ? "平台已暂停分享。" : hidden ? "资源已隐藏，无法分享。" :
     !published.length ? "暂无在架版本，发布后可分享。" : "平台公开的资源可直接复制普通地址，无需新建授权。";
   const descriptions = {
-    restricted:"仅所有者和共同维护者可直接使用",
+    restricted:"仅所有者和协作者可直接使用",
     team:"来源团队的成员可直接使用",
     platform:"所有登录用户可直接使用"
   };
@@ -1781,7 +1879,7 @@ async function permissions(source,meta,message="",tab="link",snapshot=null) {
     <label class="line"><input type="checkbox" id="stopAll"> 同时关闭该资源的所有链接，撤销团队授权和待接受邀请</label>
     <details><summary>查看资源授权和各版本引用</summary><pre class="code">${escape(impact)}</pre></details>
     <button class="primary" id="applyScope">保存基础权限</button>`;
-  const linkForm = `${published.length ? `<div class="row spread share-block"><div><strong>普通地址</strong><p>仅定位 v${escape(published[0].version)}，不会新增权限。</p></div>
+  const linkForm = `${published.length ? `<div class="row spread share-block"><div><strong>普通地址</strong><p>打开资源后可切换在架版本。复制地址不会授予权限。</p></div>
     <button id="ordinary"><span>复制普通地址</span></button></div>` : ""}
     <div class="share-block"><strong>授权链接</strong>
     ${links.map(link=>`<div class="row spread"><p>链接 #${link.id} · ${expiry(link.expires_at)} 到期 · ${link.claims} 人领取</p>
@@ -1799,26 +1897,22 @@ async function permissions(source,meta,message="",tab="link",snapshot=null) {
       <button id="clearTargets">清空</button></div>
       <div id="selection"></div><button class="primary" id="invite" disabled>发送邀请</button></section>`:`<p>${reasons}</p>`}</div>`;
   const tabs = {link:"链接分享",team:"团队授权",scope:"基础权限"};
-  if (supportsCollaboration(meta)) tabs.collaborators = "添加协作者";
   dialog("分享与权限", `<div id="sharingPanel">
     <div class="row spread"><strong>${escape(source)}/${escape(name)}</strong>${scopeBadge(scope)}</div>
-    <p>${descriptions[scope]}${tab!=="collaborators" && scope==="restricted" && maintainers.length ? "（共同维护者："+escape(maintainers.join("、"))+"）":""}</p>
+    <p>${descriptions[scope]}${scope==="restricted" && maintainers.length ? "（协作者："+escape(maintainers.join("、"))+"）":""}</p>
     <div class="share-tabs">${Object.entries(tabs).map(([key,label])=>
       `<button data-share-tab="${key}" aria-pressed="${key===tab}">${label}</button>`).join("")}</div>
     ${message?`<p role="status">${escape(message)}</p>`:""}
-    ${tab==="collaborators" ? '<section id="maintainers">正在加载…</section>' : tab==="scope" ? scopeForm : `<p class="share-coverage">授权整个资源，包含全部在架版本和后续发布的版本。</p>
+    ${tab==="scope" ? scopeForm : `<p class="share-coverage">授权整个资源，包含全部在架版本和后续发布的版本。</p>
       <p>额外分享　${shareSummary(shares)}</p>
       ${tab==="link"?linkForm:teamForm}
       <p class="share-note">接收人可下载完整归档和脚本。引用资源需单独授权${references.length?"（"+escape(references.join("、"))+"）":""}。MCP 服务仍需自身认证。</p>`}
     </div>`);
   const selector = $("sharingPanel");
   for (const button of selector.querySelectorAll("[data-share-tab]")) {
-    if (button.dataset.shareTab!==tab) button.onclick=task(()=>permissions(source,meta,"",button.dataset.shareTab,tab==="collaborators" ? null : state));
+    if (button.dataset.shareTab!==tab) button.onclick=task(()=>permissions(source,name,"",button.dataset.shareTab,state));
   }
-  if (tab==="collaborators") return manageMaintainers(name,source,revision,() => {
-    if (page==="releases" && route===routeVersion) task(()=>releases(route))();
-  });
-  if ($("ordinary")) attachCopy($("ordinary"), resourceURL(name+"@"+published[0].version,source));
+  if ($("ordinary")) attachCopy($("ordinary"), resourceURL(name,source));
   if ($("newScope")) {
     $("newScope").onchange=$("stopAll").onchange=()=>{
       $("scopeHint").textContent=descriptions[$("newScope").value]+($("stopAll").checked?"。将撤销所有额外分享。":"。保留现有分享。");
@@ -1826,7 +1920,7 @@ async function permissions(source,meta,message="",tab="link",snapshot=null) {
     $("newScope").onchange();
   }
   const refresh = (msg, origin=selector) => origin.isConnected && $("sheet").open &&
-    route===routeVersion && permissions(source,meta,msg,tab);
+    route===routeVersion && permissions(source,name,msg,tab);
   async function change(url,data,method) {
     const controls = [...selector.querySelectorAll("button:enabled, select:enabled, input:enabled")];
     const sheet = $("sheet");

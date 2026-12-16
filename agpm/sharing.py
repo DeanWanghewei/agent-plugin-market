@@ -398,10 +398,15 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
         offset: int = 0,
         limit: int = 100,
         order: str = "name",
+        visible: bool = False,
     ):
         if offset < 0 or not 1 <= limit <= 100:
             raise HTTPException(422)
         view = request.url.path.split("/")[-1]
+        # Keep the public-only catalog for existing clients. The market also
+        # includes resources the user can manage but cannot currently install.
+        all_visible = view == "catalog" and visible
+        market = all_visible or view == "resources"
         with database(write=True) as db:
             user = actor(db, request)
             if consumer:
@@ -413,18 +418,19 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                     json_array_length(descriptor,'$.files') AS fileCount FROM releases r JOIN plugin_access a USING(tenant,name)
                     JOIN plugin_owners o USING(tenant,name) LEFT JOIN members m ON m.tenant=r.tenant AND m.user=?
                     LEFT JOIN plugin_maintainers p ON p.tenant=r.tenant AND p.name=r.name AND p.user=m.user
-                    WHERE (?='' OR r.tenant=?) AND (r.status='published' OR ?='resources')""",
-                (user, source, source, view),
+                    WHERE (?='' OR r.tenant=?) AND (r.status='published' OR
+                        (? AND (o.owner=? OR p.user IS NOT NULL)))""",
+                (user, source, source, market, user),
             )
             for r in sorted(
                 rows, key=lambda r: (r["status"] == "published", version_key(r["version"])), reverse=True
             ):
                 t, n, v = r["tenant"], r["name"], r["version"]
                 owned = r["owner"] == user and r["role"] in ("admin", "publisher")
-                maintained = bool(r["maintainer"])
+                maintained = bool(r["maintainer"]) and r["role"] != "reviewer"
                 routes = access.paths(db, t, n, v, user)
-                if view == "resources":
-                    if not (owned or maintained):
+                if market:
+                    if not (owned or maintained or (all_visible and routes)):
                         continue
                 elif view == "catalog":
                     if "platform" not in routes:
@@ -456,9 +462,30 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                 for i in groups.values()
                 if (not kind or i["manifest"]["type"] == kind)
                 and q.strip().casefold()
-                in " ".join(i["manifest"][k] for k in ("name", "title", "description")).casefold()
+                in (i["tenant"] + "/" + " ".join(i["manifest"][k] for k in ("name", "title", "description"))).casefold()
             ]
-            items.sort(
-                key=lambda i: (-i["submittedAt"] if order == "recent" else 0, i["manifest"]["name"], i["tenant"])
-            )
+            if market:
+                # Only expose activity already visible in the source team's plugin list.
+                installs = {(t, n): count for t, n, count in db.execute(
+                    """SELECT tenant,name,count(DISTINCT user) FROM events
+                    WHERE tenant IN (SELECT tenant FROM members WHERE user=?) AND stage='installed' AND at>=?
+                    GROUP BY tenant,name""", (user, time.time() - 30 * 86400))}
+                comments = {(t, n): count for t, n, count in db.execute(
+                    """SELECT tenant,name,count(*) FROM comments
+                    WHERE tenant IN (SELECT tenant FROM members WHERE user=?) GROUP BY tenant,name""", (user,))}
+                for item in items:
+                    key = item["tenant"], item["manifest"]["name"]
+                    if access.internal(item["paths"]):
+                        item["installs30d"] = installs.get(key, 0)
+                    if "team" in item["paths"]:
+                        item["comments"] = comments.get(key, 0)
+            def sort_key(item):
+                rank = 0
+                if order == "recent":
+                    rank = item["submittedAt"]
+                elif order == "popular":
+                    rank = item.get("installs30d", -1)
+                return -rank, item["manifest"]["name"], item["tenant"]
+
+            items.sort(key=sort_key)
             return items[offset : offset + limit]
