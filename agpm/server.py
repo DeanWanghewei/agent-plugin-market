@@ -85,6 +85,9 @@ with database() as db:
         CREATE TABLE IF NOT EXISTS plugin_owners (
           tenant TEXT REFERENCES tenants(id), name TEXT, owner TEXT NOT NULL REFERENCES users(name),
           PRIMARY KEY (tenant,name));
+        CREATE TABLE IF NOT EXISTS plugin_tags (
+          tenant TEXT, name TEXT, tags TEXT NOT NULL, PRIMARY KEY (tenant,name),
+          FOREIGN KEY (tenant,name) REFERENCES plugin_owners(tenant,name));
         CREATE TABLE IF NOT EXISTS plugin_hides (
           tenant TEXT, name TEXT, reason TEXT NOT NULL, PRIMARY KEY (tenant,name),
           FOREIGN KEY (tenant,name) REFERENCES plugin_owners(tenant,name));
@@ -858,7 +861,7 @@ def check_base(rows, base):
 
 
 def submit(tenant, request, manifest, bundle, source, device, preview_token="", folder="", publish_now=False,
-           document=None, base_version=None, publication=None, release_notes=""):
+           document=None, base_version=None, publication=None, release_notes="", tags=None):
     release_notes = release_notes.strip()
     if len(release_notes) > 2000:
         raise HTTPException(422, "更新说明最多 2000 字")
@@ -941,6 +944,8 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
             raise HTTPException(409, "发布方式已变化，请刷新页面，确认直接发布后重试")
         if publish_now and not direct:
             raise HTTPException(403, "只有资源所有者可以直接发布。协作者请从资源详情的「从此版本更新」提交")
+        if tags is not None and not direct:
+            raise HTTPException(403, "只有所有者直接发布时可以设置资源标签")
         if not direct and db.execute(
                 "SELECT count(*) FROM releases WHERE tenant=? AND submitter=? AND status='pending'", (tenant, user)
         ).fetchone()[0] >= 50:
@@ -972,6 +977,8 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
                         "所有者发布" if direct else "", time.time(), base_version))
         except sqlite3.IntegrityError:
             raise HTTPException(409, "版本已存在，请使用新的版本号") from None
+        if tags is not None:
+            sharing.save_tags(db, tenant, name, tags)
         if preview_token:
             db.execute("DELETE FROM previews WHERE tenant=? AND user=? AND token=?", (tenant, user, preview_token))
         log(db, tenant, user, "push" if device else "submit", name + "@" + version)
@@ -987,9 +994,10 @@ def publication_context(tenant: str,name: str,request: Request):
     with database(write=True) as db:
         authorize_submission(db,request,tenant,name,request.headers.get("authorization","").startswith("Bearer "))
         if not db.execute("SELECT 1 FROM plugin_owners WHERE tenant=? AND name=?",(tenant,name)).fetchone():
-            return {"intent":"create"}
+            return {"intent":"create","tags":[]}
         row = access.policy(db,tenant,name)
         return {"intent":"update","scope":row["scope"],"revision":row["revision"],
+                "tags":sharing.resource_tags(db,tenant,name),
                 "has_shares":any(sharing.summary(db,tenant,name).values()),
                 "base_version":published_version(db.execute("SELECT version,status FROM releases WHERE tenant=? AND name=?",(tenant,name)))}
 
@@ -1000,12 +1008,12 @@ def upload_v2(tenant: str, request: Request, manifest: str = Form(...), bundle: 
               source: str = Form(""), preview_token: str = Form(""), folder: str = Form(""), publish_now: bool = Form(False),
               document: str | None = Form(None), base_version: str | None = Form(None), intent: str = Form(...),
               scope: str = Form(""), revision: int | None = Form(None), confirmed_scope: str = Form(""),
-              release_notes: str = Form("")):
+              release_notes: str = Form(""), tags: list[str] | None = Form(None)):
     device = request.url.path.endswith("/push")
     if device and (not bundle or source or preview_token or document is not None):
         raise HTTPException(422)
     return submit(tenant,request,manifest,bundle,source,device,preview_token,folder,publish_now,document,base_version,
-                  (intent,scope,revision,confirmed_scope), release_notes)
+                  (intent,scope,revision,confirmed_scope), release_notes, tags)
 
 
 @app.post("/api/t/{tenant}/releases")
@@ -1159,8 +1167,9 @@ def plugins(tenant: str, request: Request, q: str = "", kind: str = "", order: s
         role(db, tenant, user)
         rows = db.execute("""SELECT r.name,r.version,json_remove(r.descriptor,'$.files') AS descriptor,
                                     json_array_length(r.descriptor,'$.files') AS file_count,r.created,o.owner,
-                                    m.user AS maintainer
+                                    m.user AS maintainer,t.tags
                              FROM releases r JOIN plugin_owners o ON r.tenant=o.tenant AND r.name=o.name
+                             LEFT JOIN plugin_tags t ON t.tenant=r.tenant AND t.name=r.name
                              LEFT JOIN plugin_maintainers m ON m.tenant=r.tenant AND m.name=r.name AND m.user=?
                              WHERE r.tenant=? AND r.status='published'""", (user, tenant))
         items = sorted(rows, key=lambda row: version_key(row["version"]), reverse=True)
@@ -1175,9 +1184,9 @@ def plugins(tenant: str, request: Request, q: str = "", kind: str = "", order: s
             if row["name"] in seen or not routes:
                 continue
             seen.add(row["name"])
-            if (not kind or meta["type"] == kind) and q.strip().casefold() in " ".join(
-                meta[k] for k in ("name", "title", "description")
-            ).casefold():
+            tags = json.loads(row["tags"]) if row["tags"] else []
+            if sharing.matches(meta, "", tags, q, kind):
+                info["tags"] = tags
                 info.update(installs30d=installs.get(row["name"], 0), comments=comments.get(row["name"], 0),
                             owned="owner" in routes, maintainer="maintainer" in routes, submittedAt=row["created"])
                 info["scope"] = access.policy(db,tenant,row["name"])["scope"]
@@ -1263,6 +1272,7 @@ def resolve(tenant: str, name: str, version: str, request: Request):
         versions = sorted(notes, key=version_key, reverse=True)
         audience = access.policy(db,tenant,name)
         return {"descriptor":descriptor,"signature":signature,"owned":"owner" in routes,"paths":routes,
+                "tags":sharing.resource_tags(db, tenant, name),
                 "current_version":versions[0],"versions":versions,**({"versionNotes": notes} if history else {}),
                 "maintainer":"maintainer" in routes,"scope":audience["scope"],
                 "revision":audience["revision"],"commentsAllowed":"team" in routes,

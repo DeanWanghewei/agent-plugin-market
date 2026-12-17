@@ -71,7 +71,7 @@ def check(directory, origin):
     bundle.write_bytes(blob)
     manifest.write_text(json.dumps(meta))
     with patch.object(sys, "argv", ["agpm", "push", "team/issue-summary", "--access", "restricted", "--manifest", str(manifest),
-                                   "--bundle", str(bundle)]):
+                                   "--bundle", str(bundle), "--tag", "大数据", "--tag", "SQL"]):
         assert cli.main() == 0
     for scope in ("team", "restricted"):
         with patch.object(sys, "argv", ["agpm", "access", "set", "team/issue-summary", "--scope", scope, "--yes"]):
@@ -91,8 +91,19 @@ def check(directory, origin):
 
         owner = login("owner", origin)
         owner.click('[data-scope="me/resources"]')
+        owner.click('[data-tag="大数据"]')
+        expect(owner.locator('[data-tag="大数据"]')).to_have_attribute("aria-pressed", "true")
         owner.click("[data-detail]")
         expect(owner.locator("#detailMain")).to_be_visible()
+        expect(owner.locator("#detailTags span")).to_have_text(["大数据", "SQL"])
+        owner.click("#showTagEditor")
+        owner.fill("#editTags input", "测" * 33)
+        owner.click("#editTags .primary")
+        expect(owner.locator("#editTags input")).to_have_attribute("aria-invalid", "true")
+        owner.fill("#editTags input", "大数据、测试，<b>SQL</b>")
+        owner.click("#editTags .primary")
+        expect(owner.locator("#detailTags span")).to_have_text(["大数据", "测试", "<b>SQL</b>"])
+        expect(owner.locator("#detailTags b")).to_have_count(0)
         expect(owner.locator('[aria-controls="changelog"]')).to_have_count(0)
         owner.click("#accessPanel")
         owner.click("#generate")
@@ -110,6 +121,7 @@ def check(directory, origin):
         guest.click("#claim")
         expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.1.0 --tenant team")
         expect(guest.locator("#collaborators")).to_have_count(0)
+        expect(guest.locator("#showTagEditor")).to_have_count(0)
         expect(guest.locator(".release-notes")).to_contain_text("更新 <摘要>")
         expect(guest.locator("#detailNav button")).to_have_text(["概览", "历史版本"])
         expect(guest.locator("#changelog")).to_be_hidden()
@@ -150,7 +162,13 @@ def check(directory, origin):
         command = [sys.executable,"-m","agpm.cli"]
         if os.environ.get("AGPM_TEST_BINARY"):
             command = [os.environ["AGPM_TEST_BINARY"]]
-        args = ["team/issue-summary@1.0.0","--tenant","team","--agent","codex"]
+        def search(*filters):
+            return json.loads(subprocess.check_output([*command, "search", "--json", *filters], env=env))
+
+        found, = search("--tag", "测试", "--tag", "大数据", "--type", "skill")
+        assert found["ref"] == "team/issue-summary@1.1.0" and found["action"] == "install"
+        assert found["market"] == origin and found["tags"] == ["大数据", "测试", "<b>SQL</b>"]
+        args = [found["ref"], "--agent", "codex"]
         install = [*command,"install",*args]
         subprocess.run([*install,"--dry-run"],env=env,check=True)
         target = directory / ".agents/skills/issue-summary/SKILL.md"
@@ -165,6 +183,7 @@ def check(directory, origin):
         expect(owner.locator("#generate")).to_have_text("创建授权链接")
         failed = subprocess.run([*install,"--dry-run"],env=env,capture_output=True)
         assert failed.returncode and b"404" in failed.stderr
+        assert search("--tag", "大数据") == []
         subprocess.run([*command,"uninstall",*args,"--yes"],env=env,check=True)
         assert not target.exists()
         guest.goto(address)
@@ -198,6 +217,7 @@ def check(directory, origin):
         owner.click("[data-detail]")
         owner.click("#accessPanel")
         owner.click('[data-share-tab="team"]')
+        expect(owner.locator("#sharingPanel")).to_contain_text("无需加入接收团队")
         expect(owner.locator("#candidates")).to_be_hidden()
         owner.click("#findTargets")
         owner.check("#candidates input")
@@ -211,6 +231,7 @@ def check(directory, origin):
         guest.click("[data-detail]")
         expect(guest.locator("#command")).to_contain_text("team/issue-summary@1.1.0 --tenant team")
         expect(guest.locator("#versions option")).to_have_count(2)
+        assert search("测试", "--tenant", "team") == [found]
         # The invited collaborator remains outside the source team.
         owner.click("#close")
         owner.click('[data-kind="role"]')
@@ -218,20 +239,40 @@ def check(directory, origin):
         owner.click("#readSource")
         for key, value in dict(slug="story", title="Story", description="Example", document="Original").items():
             owner.fill(f'#upload [name="{key}"]', value)
+        owner.fill('#upload [name=tags]', "测试，文档")
+        owner.select_option("#audience", "team")
+        expect(owner.locator("#audienceHelp")).to_contain_text("仅来源团队 team")
         owner.select_option("#audience", "restricted")
         owner.click("#submitVersion")
         owner.click("#returnMine")
+        owner.click('[data-tag="测试"]')
+        expect(owner.locator("#cards article")).to_have_count(2)
+        owner.click('[data-tag="文档"]')
+        expect(owner.locator("#cards article")).to_have_count(1)
         owner.get_by_role("button", name="Story", exact=True).click()
         owner.get_by_role("button", name="协作者", exact=True).click()
         owner.fill("#maintainers input", "guest")
         owner.get_by_role("button", name="添加协作者", exact=True).click()
         expect(owner.locator("#maintainers .line")).to_contain_text("guest")
+        owner.click('[aria-controls="detailMain"]')
+        owner.click("#showTagEditor")
+        owner.fill("#editTags input", "测试，文档，场景")
+        with owner.expect_response("**/plugins/story/tags") as saved:
+            owner.click("#editTags .primary")
+        assert saved.value.ok, saved.value.text()
+        expect(owner.locator("#detailTags span")).to_have_text(["测试", "文档", "场景"])
+        owner.click("#collaborators")
+        owner.fill("#maintainers input", "guest")
+        with owner.expect_response(lambda r: r.url.endswith("/maintainers") and r.request.method == "PUT") as added:
+            owner.click("#maintainers form button")
+        assert added.value.ok, added.value.text()
         guest.reload()
         guest.click('[data-scope="me/resources"]')
         guest.get_by_role("button", name="Story", exact=True).click()
         expect(guest.locator("#collaborators, #accessPanel")).to_have_count(0)
         guest.click("#resourceMenu summary")
         guest.click("#newVersion")
+        expect(guest.locator('#upload [name="tags"]')).to_be_hidden()
         expect(guest.locator('#upload [name="version"]')).to_have_value("1.0.1")
         guest.fill('#upload [name="document"]', "Updated")
         guest.click("#submitVersion")
@@ -241,6 +282,9 @@ def check(directory, origin):
         expect(guest.locator("#notice")).to_contain_text("已提交给资源所有者")
         guest.locator("tr").filter(has_text="待所有者确认").locator("[data-review]").click()
         expect(guest.locator("#documentBody")).to_have_text("Updated")
+        doc, = search("--tag", "文档", "--type", "role")
+        assert doc["action"] == "export" and doc["ref"] == "team/story@1.0.0", doc
+        assert subprocess.check_output([*command, doc["action"], doc["ref"]], env=env) == b"Original"
         expect(guest.locator("#review, #transfer")).to_have_count(0)
         guest.click("#close")
         owner.click("#close")
@@ -254,6 +298,9 @@ def check(directory, origin):
         guest.click('[data-route="market"]')
         guest.get_by_role("button", name="Story", exact=True).click()
         expect(guest.locator("#documentBody")).to_have_text("Updated")
+        doc, = search("--tag", "文档", "--type", "role")
+        assert doc["action"] == "export" and doc["ref"] == "team/story@1.0.1", doc
+        assert subprocess.check_output([*command, doc["action"], doc["ref"]], env=env) == b"Updated"
         owner.click('[data-route="settings"]')
         owner.click('[data-view="accounts"]')
         owner.fill("#directoryQuery", "guest")

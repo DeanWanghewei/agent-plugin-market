@@ -19,7 +19,7 @@ import tempfile
 import time
 import unicodedata
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 import webbrowser
@@ -34,7 +34,7 @@ from .cli_help import build_parser, show_help
 from .network import tailnet_origin
 from .package import (DOCUMENTS, MAX_ARCHIVE, SLUG, SLUG_RULE, TEAM_HINT, VERSION_HINT, ManifestFormatError,
                       archive, digest, document_text, executables, inspect_bundle, skill_header, valid_agent,
-                      valid_version, validate_name)
+                      normalize_tags, valid_version, validate_name)
 
 STATE = Path(os.getenv("AGPM_STATE_DIR", Path.home() / ".local/state/agpm")).resolve()
 SERVER = os.getenv("AGPM_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
@@ -1212,9 +1212,52 @@ def maintain(args):
             show_launcher(index[handle])
 
 
+def cli_tags(values):
+    try:
+        return normalize_tags(values or [])
+    except ValueError as exc:
+        raise ClientError(str(exc)) from None
+
+
+def search(args):
+    if args.tenant is not None:
+        check_team_id(args.tenant)
+    tags = cli_tags(args.tag)
+    params = dict(visible="true", brief="true", q=args.query, source=args.tenant or "",
+                  kind=args.type or "", tag=tags, offset=0, limit=50)
+    results = []
+    while True:
+        batch = api("/catalog?" + urlencode(params, doseq=True))
+        for item in batch:
+            # Pre-0.10 catalogs ignore brief and may include management-only rows.
+            if tags and "tags" not in item:
+                raise ClientError("按标签搜索需要 Agent Hub 0.10.0 或更高版本")
+            if "status" in item and (item["status"] != "published" or not item.get("paths")):
+                continue
+            meta = item["manifest"]
+            ref = f"{item['tenant']}/{meta['name']}@{meta['version']}"
+            results.append(dict(market=SERVER, ref=ref, tenant=item["tenant"], name=meta["name"],
+                                version=meta["version"], type=meta["type"], title=meta["title"],
+                                description=meta["description"], tags=item.get("tags", []),
+                                action="export" if meta["type"] in DOCUMENTS else "install"))
+        if len(batch) < params["limit"]:
+            break
+        params["offset"] += len(batch)
+    if args.json:
+        print(json.dumps(results, ensure_ascii=False))
+        return
+    for item in results:
+        labels = " ".join("#" + tag for tag in item["tags"])
+        line = f"{item['ref']} · {item['title']} · {item['type']} · {item['action']} {labels}"
+        print("".join(c if c.isprintable() else " " for c in line.rstrip()))
+    if not results:
+        print("没有匹配的可用资源")
+
+
 def push(args):
     tenant = getattr(args, "tenant", None) or args.plugin.partition("/")[0]
     name, version = coordinates(args.plugin, tenant)
+    tags = cli_tags(getattr(args, "tag", None))
     with Path(args.manifest).open("rb") as manifest_file:
         manifest = manifest_file.read(65537)
     if len(manifest) > 65536:
@@ -1239,6 +1282,8 @@ def push(args):
     prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="base_version"\r\n\r\n{base}\r\n'
               if base else "")
     context = api(f"/t/{tenant}/plugins/{name}/publication-context")
+    if tags and "tags" not in context:
+        raise ClientError("发布资源标签需要 Agent Hub 0.10.0 或更高版本")
     chosen = getattr(args, "access", None)
     fields = {"intent": context["intent"]}
     if context["intent"] == "create":
@@ -1266,6 +1311,8 @@ def push(args):
         fields["release_notes"] = notes
     for key, value in fields.items():
         prefix += f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
+    for tag in tags:
+        prefix += f'--{boundary}\r\nContent-Disposition: form-data; name="tags"\r\n\r\n{tag}\r\n'
     payload = (
         f'{prefix}--{boundary}\r\nContent-Disposition: form-data; name="manifest"\r\n\r\n'.encode() + manifest
         + (f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="bundle"; filename="plugin.zip"\r\n'
@@ -1324,7 +1371,7 @@ def main():
             run(args.binding)
             return 0
         select_market(args.market)
-        if hasattr(args, "tenant") and not args.tenant:
+        if args.action != "search" and hasattr(args, "tenant") and not args.tenant:
             plugin = getattr(args, "plugin", "")
             args.tenant = plugin.split("/", 1)[0] if "/" in plugin else PROFILE.get("tenant")
             if not args.tenant:
@@ -1360,17 +1407,7 @@ def main():
         elif args.action == "export":
             export_document(args)
         elif args.action == "search":
-            from urllib.parse import quote
-            check_team_id(args.tenant)
-            offset = 0
-            while True:
-                items = api(f"/t/{args.tenant}/plugins?q={quote(args.query, safe='')}&offset={offset}&limit=50&brief=true")
-                for item in items:
-                    meta = item["manifest"]
-                    print(f"{meta['name']}@{meta['version']} · {meta['title']} · {meta['type']}")
-                if len(items) < 50:
-                    break
-                offset += len(items)
+            search(args)
         elif args.action == "update":
             update(args)
         elif args.action == "install":

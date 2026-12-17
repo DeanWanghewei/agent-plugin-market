@@ -398,6 +398,7 @@ def check_agent_entry(page):
     hint = page.locator("#agentHint")
     expect(hint).to_be_in_viewport()
     expect(hint).to_contain_text("agpm --version")
+    expect(hint).to_contain_text("agpm search --json")
     expect(hint).to_contain_text("agpm push")
     expect(hint.locator('a[href="/llms.txt"]')).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth") <= 320
@@ -405,7 +406,9 @@ def check_agent_entry(page):
     hint.get_by_text("下载客户端").click()
     page.select_option("#clientTarget", "npm")
     expect(page.locator("#clientCommand")).to_contain_text("https://hub.test/api/client/download")
-    expect(page.locator("#clientConnect")).to_contain_text("agpm login --market https://hub.test --publish")
+    expect(page.locator("#clientConnect")).to_contain_text("agpm login --market https://hub.test")
+    expect(page.locator("#clientConnect")).not_to_contain_text("--publish")
+    expect(page.locator("#clientPublish")).to_have_text("agpm login --market https://hub.test --publish")
     assert not any(path.startswith(("/api/login", "/api/device/", "/api/client/download")) for path in requests)
     page.click("#close")
     page.route("**/api/auth/providers", lambda route: route.fulfill(status=503), times=1)

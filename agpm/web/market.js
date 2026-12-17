@@ -322,6 +322,25 @@ const teamNameInput = (value = "") => guidedInput("label", "团队名称", "可�
 const accountInput = (name, label, hint = "账号须已登录过市场且未停用") =>
   guidedInput(name, label, hint + "，最多 100 个字符。", 'pattern="(?=.*\\S).{1,100}" autocomplete="off"');
 
+const tagInput = hint => guidedInput("tags", "资源标签",
+  "用逗号或顿号分隔，最多 10 个，每个最多 32 字。" + hint, 'placeholder="大数据，测试"', false);
+const splitTags = value => value.split(/[,，、]/).map(s => s.trim()).filter(Boolean);
+const tagLabels = tags => (tags || []).map(tag => `<span class="resource-tag">${escape(tag)}</span>`).join("");
+
+function resetTagInput(input, tags = []) {
+  clearFieldError(input);
+  input.setCustomValidity("");
+  input.value = tags.join("，");
+}
+
+document.addEventListener("input", event => {
+  const input = event.target;
+  if (input.name !== "tags") return;
+  const tags = splitTags(input.value);
+  input.setCustomValidity(tags.length > 10 || tags.some(tag => Array.from(tag).length > 32)
+    ? "最多 10 个标签，每个最多 32 字。" : "");
+});
+
 function dialog(title, content, detail = null) {
   $("decision")?.close();
   const sheet = $("sheet");
@@ -959,7 +978,7 @@ function market() {
       <label class="search">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <circle cx="10.5" cy="10.5" r="7"/><path d="M16 16l5 5" stroke-linecap="round"/></svg>
-        <input type="search" id="query" placeholder="搜索资源、描述或来源团队" aria-label="搜索资源">
+        <input type="search" id="query" placeholder="搜索资源、标签、描述或来源团队" aria-label="搜索资源">
       </label>
       <div class="display-controls">
       <details class="menu" id="sort">
@@ -981,6 +1000,7 @@ function market() {
       </div>
       <span id="resultCount" class="muted"></span>
     </div>
+    <div id="tagFilter" role="group" aria-label="按标签筛选" hidden></div>
     <div id="cards" role="tabpanel" aria-live="polite"></div>`;
   for (const button of $("view").children) {
     button.onclick = task(() => {
@@ -1032,16 +1052,57 @@ function market() {
   return catalog();
 }
 
-function catalogPath() {
-  return "/" + marketView + "?" + new URLSearchParams({
+function selectedTags() {
+  return Array.from($("tagFilter").querySelectorAll('[data-tag][aria-pressed="true"]'), el => el.dataset.tag);
+}
+
+function renderTagFilter(items, selected) {
+  const bar = $("tagFilter");
+  const choices = new Map();
+  for (const tag of [...selected, ...items.flatMap(item => item.tags || [])]) {
+    const key = tag.toLowerCase();
+    if (!choices.has(key)) choices.set(key, tag);
+  }
+  bar.hidden = !choices.size;
+  const limit = Math.max(8, selected.length);
+  const more = choices.size - limit;
+  const expanded = bar.dataset.expanded === "true";
+  bar.innerHTML = `<span class="muted">标签</span>${[...choices.values()].slice(0, expanded ? choices.size : limit)
+    .map(tag => `<button data-tag="${escape(tag)}" aria-pressed="${selected.includes(tag)}">${escape(tag)}</button>`).join("")}
+    ${more > 0 ? `<button class="link" id="moreTags" aria-expanded="${expanded}">${expanded ? "收起" : "更多 (" + more + ")"}</button>` : ""}
+    ${selected.length ? '<button class="link" id="clearTags">清除标签筛选</button>' : ""}`;
+  if ($("moreTags")) $("moreTags").onclick = () => {
+    bar.dataset.expanded = String(!expanded);
+    renderTagFilter(items, selectedTags());
+  };
+  for (const button of bar.querySelectorAll("[data-tag]")) {
+    button.disabled = selected.length >= 10 && !selected.includes(button.dataset.tag);
+    button.onclick = task(() => {
+      const add = button.getAttribute("aria-pressed") !== "true";
+      if (add && selectedTags().length >= 10) return;
+      button.setAttribute("aria-pressed", add);
+      return catalog();
+    });
+  }
+  if ($("clearTags")) $("clearTags").onclick = task(() => {
+    renderTagFilter([], []);
+    return catalog();
+  });
+}
+
+function catalogPath(tags) {
+  const params = new URLSearchParams({
     visible:true, q:$("query").value.trim(), kind:$("filter").querySelector('[aria-selected="true"]').dataset.kind,
     order:$("sort").querySelector('[aria-pressed="true"]').dataset.order,
   });
+  for (const tag of tags) params.append("tag", tag);
+  return "/" + marketView + "?" + params;
 }
 
 async function catalog() {
   const rev = ++catalogRevision;
-  const path = catalogPath();
+  const tags = selectedTags();
+  const path = catalogPath(tags);
   const cards = $("cards");
   const current = () => rev === catalogRevision && cards.isConnected;
   if (cards.dataset.path !== path) {
@@ -1066,9 +1127,10 @@ async function catalog() {
     return;
   }
   $("resultCount").textContent = items.length + " 个资源";
+  renderTagFilter(items, tags);
   if (!items.length) {
-    $("cards").innerHTML = $("query").value.trim() || $("filter").querySelector('[aria-selected="true"]').dataset.kind
-      ? '<div class="panel blank"><h2>没有匹配的资源</h2><p>换一个关键词，或切换到「全部」。</p></div>'
+    $("cards").innerHTML = tags.length || $("query").value.trim() || $("filter").querySelector('[aria-selected="true"]').dataset.kind
+      ? '<div class="panel blank"><h2>没有匹配的资源</h2><p>换一个关键词，清除标签或切换到「全部」。</p></div>'
       : `<div class="panel blank"><h2>${marketView==="catalog"?"暂无可见资源":"暂无你管理的资源"}</h2>
         <p>${marketView==="catalog"?"加入团队或领取授权链接后，资源会显示在这里。":"你拥有或参与维护的资源会显示在这里。"}</p>
         ${canOwn()?'<a href="/guide.html#start">查看首次发布示例 →</a>':""}</div>`;
@@ -1085,6 +1147,7 @@ async function catalog() {
         <p>${escape(m.description)}</p>
         <div class="resource-facts">
           <span class="tag ${m.type === "mcp" ? "ok" : escape(m.type)}">${kinds[m.type]}</span>
+          ${tagLabels(item.tags)}
           <span>${escape(source)}/${escape(m.name)}</span>
           ${access ? `<span>${access}</span>` : ""}
           ${installs30d == null ? "" : `<span>${icon("download")} ${installs30d} 人安装</span>`}
@@ -1201,6 +1264,46 @@ function releaseNotes(data) {
   return `<div class="release-notes"><strong>更新说明</strong><p>${noteText(data.releaseNotes)}</p></div>`;
 }
 
+function attachTagEditor(item) {
+  const form = $("editTags"), edit = $("showTagEditor"), input = form.elements.tags;
+  const close = () => {
+    form.hidden = true;
+    edit.hidden = false;
+    $("dialogError").textContent = "";
+    edit.focus();
+  };
+  edit.onclick = () => {
+    resetTagInput(input, item.tags);
+    edit.hidden = true;
+    form.hidden = false;
+    input.focus();
+  };
+  $("cancelTags").onclick = close;
+  form.onsubmit = task(async () => {
+    const tags = splitTags(input.value);
+    const controls = form.querySelectorAll("button, input");
+    controls.forEach(control => control.disabled = true);
+    try {
+      const path = tenantAPI("/plugins/" + safe(item.manifest.name) + "/tags", item.tenant);
+      const {revision} = item;
+      const result = await post(path, {tags, revision}, "PUT");
+      if (form.isConnected && $("sheet").open) {
+        item.tags = result.tags;
+        // Advance the other panel only if it was based on the same snapshot.
+        if (item.maintainerState && item.maintainerState.revision === revision) {
+          item.maintainerState.revision = result.revision;
+        }
+        item.revision = result.revision;
+        $("detailTags").innerHTML = tagLabels(result.tags);
+        close();
+      }
+      if ($("cards")) await catalog();
+    } finally {
+      controls.forEach(control => control.disabled = false);
+    }
+  });
+}
+
 function detail(item) {
   item.manifest = {...item.manifest,sourceTenant:item.tenant};
   const {manifest:meta} = item;
@@ -1223,6 +1326,12 @@ function detail(item) {
       </div>
       <h1>${escape(meta.title)}</h1>
       <p class="detail-description">${escape(meta.description)}</p>
+      ${item.tags?.length || owner ? `<div class="resource-tags">
+        <span id="detailTags">${tagLabels(item.tags)}</span>
+        ${owner ? '<button class="link" id="showTagEditor">编辑标签</button>' : ""}</div>` : ""}
+      ${owner ? `<form id="editTags" hidden>${tagInput("所有版本共用。留空保存可移除全部标签。")}
+        <div class="row"><button class="primary">保存标签</button><button type="button" id="cancelTags">取消</button></div>
+        </form>` : ""}
       <div class="version-controls">
         ${item.versions?.length>1 ? `<label>使用版本 <select id="versions" aria-label="使用版本">${item.versions.map(v =>
           `<option value="${escape(v)}" ${v===meta.version?"selected":""}>v${escape(v)}${v===item.current_version?" · 最新":""}</option>`).join("")}</select></label>` :
@@ -1246,6 +1355,7 @@ function detail(item) {
     {heading:detailHeading(item), tabs, actions:detailActions(meta)});
   if (doc) task(() => loadDocument(meta))();
   else attachInstall(item);
+  if (owner) attachTagEditor(item);
   attachCopy($("pinVersion"), resourceURL(meta.name + "@" + meta.version, item.tenant));
   attachCopy($("share"), resourceURL(meta.name,item.tenant));
   if ($("resourceMenu")) {
@@ -1273,7 +1383,7 @@ function detail(item) {
       if ($("resourceMenu")) $("resourceMenu").hidden = $("detailMain").hidden;
       scroll.scrollTop = $("detailMain").hidden ? 0 : readingPosition;
       if (tab.id==="collaborators" && !$("maintainers").childElementCount) {
-        await manageMaintainers(meta.name,item.tenant);
+        await manageMaintainers(meta.name, item.tenant, item);
       }
     });
   }
@@ -1577,8 +1687,8 @@ function marketRegistration(team) {
   return `agpm market add ${alias} ${location.origin}${team ? " --tenant " + team : ""}${tailnet ? " --tailnet" : ""}`;
 }
 
-async function client(forUpload = false) {
-  if (forUpload) detectedTarget = await detectClient();
+async function client(loggedOut = false) {
+  if (loggedOut) detectedTarget = await detectClient();
   const info = clientInfo = await api("/client");
   const preferred = clientTarget(info);
   dialog("下载客户端 · v" + escape(info.version), `
@@ -1593,11 +1703,14 @@ async function client(forUpload = false) {
     <div id="clientOptions"></div>
     <h3>连接本市场</h3>
     <p>首次注册时请核对管理员提供的公钥，已注册可跳过第一行。已有授权可跳过登录。
-      ${forUpload ? "下方登录命令申请发布权限，仅安装时去掉 --publish。请用户本人在终端执行并确认设备和权限。" : "登录时在浏览器确认账号和设备即可。"}</p>
+      搜索、安装和导出只需普通登录。请用户本人在终端执行并确认设备和权限。</p>
     <div class="code" id="clientConnect"></div>
+    ${loggedOut ? '<p>需要上传时，请用下方命令替换上面的登录命令，申请发布权限。</p><div class="code" id="clientPublish"></div>' : ""}
     <a href="/guide.html#install" target="_blank" rel="noopener">安装与登录说明 ↗</a>`);
-  $("clientConnect").textContent = [marketRegistration(tenant()), `agpm login --market ${location.origin}${forUpload ? " --publish" : ""}`,
+  const login = `agpm login --market ${location.origin}`;
+  $("clientConnect").textContent = [marketRegistration(tenant()), login,
     `agpm whoami --market ${location.origin}`].join("\n");
+  if (loggedOut) $("clientPublish").textContent = login + " --publish";
   const render = () => {
     const target = $("clientTarget").value;
     const panel = $("clientOptions");
@@ -1754,6 +1867,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       </label>
       <label class="field">显示名称（必填，最多 1000 字）<input name="title" maxlength="1000" required></label>
       <label class="field">功能说明（必填，最多 1000 字）<textarea name="description" maxlength="1000" required></textarea></label>
+      ${tagInput("更新时填写会替换整项资源的标签，留空保留原标签。")}
       ${editorMarkup()}
       <details id="bundleFiles"><summary id="fileCount"></summary><ul id="fileList"></ul></details>
       <p id="permissions" class="source"></p>
@@ -1768,11 +1882,13 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   const audience = $("audience");
   let choice = "platform";
   function showAudience(pending) {
+    fields.tags.disabled = fields.tags.closest("label").hidden = pending;
     fields.release_notes.required = context?.intent === "update";
     audience.disabled = context?.intent === "update";
     audience.value = context?.scope || choice;
     const notes = {platform:"所有登录用户，含未入队和可登录的外部账号。请检查完整 ZIP、脚本和引用标识。",
-      team:"归属团队当前成员可使用。",restricted:"仅维护人员和另行获授权的人可用。管理员、审阅者仍可审查归档。"};
+      team:`仅来源团队 ${currentTenant} 的成员自动获得使用权。你加入的其他团队不会自动获得权限。发布后可在「分享与权限 → 团队授权」邀请其他团队。`,
+      restricted:"仅维护人员和另行获授权的人可用。管理员、审阅者仍可审查归档。"};
     $("audienceHelp").textContent = (audience.disabled ? "继承资源权限，已授权的团队和链接领取人也可使用新版。" : "") + notes[audience.value];
     $("submitVersion").textContent = pending ? "提交给所有者" : {platform:"发布到全平台",team:"发布到本团队",restricted:"发布为受限资源"}[audience.value];
   }
@@ -1797,6 +1913,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   const openEditor = async () => {
     if (editing) return toggleEditor(true);
     clearFieldError(fields.version);
+    resetTagInput(fields.tags);
     const meta = previous?.manifest;
     if (meta) {
       const {text, suggestion} = await api(releasePath({...meta,sourceTenant:currentTenant}) + "/document?review=true");
@@ -1831,6 +1948,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     // Replacing values from a preview does not fire input events.
     clearFieldError(fields.slug);
     clearFieldError(fields.version);
+    resetTagInput(fields.tags);
     const pending = previous ? proposal : item.owned === false;
     if (!previous) context = item.current_version ? {intent:"update",scope:item.scope,revision:item.revision} : null;
     showAudience(pending);
@@ -1904,6 +2022,9 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       payload.set("folder", fields.folder.value);
     }
     const notes = fields.release_notes.value.trim();
+    if (!fields.tags.disabled) {
+      for (const tag of splitTags(fields.tags.value)) payload.append("tags", tag);
+    }
     payload.set("release_notes", notes);
     payload.set("manifest", JSON.stringify(manifest));
     if (previous ? !proposal : editing || current().owned !== false) payload.set("publish_now", "true");
@@ -2006,12 +2127,14 @@ async function releases(revision, source = tenant()) {
   }
 }
 
-async function manageMaintainers(name, source) {
+async function manageMaintainers(name, source, detailItem) {
   const path = `/t/${safe(source)}/plugins/${safe(name)}/maintainers`;
   const section = $("maintainers"), route = routeVersion;
   section.textContent = "正在读取协作者…";
-  const render = ({names, disabled = [], revision}) => {
+  const render = state => {
     if (!section.isConnected) return;
+    const {names, disabled = []} = state;
+    if (detailItem) detailItem.maintainerState = state;
     section.innerHTML = `<h3>添加协作者</h3>
       <p>协作者可查看此资源的历史和待审版本、提交更新，无需加入团队。来源团队的审阅者仅可读。只有你能确认发布和管理协作者。</p>
       <form class="row">${accountInput("username", "协作者的平台账号", "可跨团队，账号须已登录过市场且未停用")}
@@ -2023,7 +2146,9 @@ async function manageMaintainers(name, source) {
       if (section.inert) return;
       section.inert = true;
       try {
+        const {revision} = state;
         const result = await post(path, {username, action, revision}, "PUT");
+        if (detailItem && detailItem.revision === revision) detailItem.revision = result.revision;
         if (page==="releases" && route===routeVersion) task(()=>releases(route))();
         if (section.isConnected) {
           $("dialogError").textContent = "";
@@ -2256,7 +2381,7 @@ async function permissions(source,name,message="",tab="link",snapshot=null) {
     !published.length ? "暂无在架版本，发布后可分享。" : "平台公开的资源可直接复制普通地址，无需新建授权。";
   const descriptions = {
     restricted:"仅所有者和协作者可直接使用",
-    team:"来源团队的成员可直接使用",
+    team:`仅来源团队 ${source} 的成员自动获得使用权。你加入的其他团队需通过「团队授权」另行邀请`,
     platform:"所有登录用户可直接使用"
   };
   const scopeForm = `<h3>资源基础权限</h3>
@@ -2276,6 +2401,7 @@ async function permissions(source,name,message="",tab="link",snapshot=null) {
       <button class="primary" id="generate">${links.length?"重置全部":"创建"}授权链接</button></div>` : `<p>${reasons}</p>`}</div>`;
   const teamForm = `<div class="share-block"><div class="row spread"><strong>团队授权（${grants.length}）</strong>
     ${enabled?'<button id="findTargets" class="primary">邀请团队</button>':""}</div>
+    ${enabled ? "<p>无需加入接收团队。可同时邀请最多 50 个团队，各团队管理员在 7 天内接受后，成员即可使用。找不到团队时，请对方管理员在「系统设置 → 基本设置」开启「接收共享邀请」。</p>" : ""}
     ${grants.map(g=>`<label class="line"><input type="checkbox" data-grant-id="${g.id}">
       ${escape(g.label)} · ${escape(g.consumer_tenant)} · ${g.status==="active"?"已接受":"待接受 · "+expiry(g.expires_at)+" 到期"}</label>`).join("") || "<p>此资源还没有团队授权或待接受邀请。</p>"}
     ${grants.length?'<button id="cancelGrants">撤销选中授权或邀请</button>':""}
@@ -2286,7 +2412,7 @@ async function permissions(source,name,message="",tab="link",snapshot=null) {
   const tabs = {link:"链接分享",team:"团队授权",scope:"基础权限"};
   dialog("分享与权限", `<div id="sharingPanel">
     <div class="row spread"><strong>${escape(source)}/${escape(name)}</strong>${scopeBadge(scope)}</div>
-    <p>${descriptions[scope]}${scope==="restricted" && maintainers.length ? "（协作者："+escape(maintainers.join("、"))+"）":""}</p>
+    <p>${escape(descriptions[scope])}${scope==="restricted" && maintainers.length ? "（协作者："+escape(maintainers.join("、"))+"）":""}</p>
     <div class="share-tabs">${Object.entries(tabs).map(([key,label])=>
       `<button data-share-tab="${key}" aria-pressed="${key===tab}">${label}</button>`).join("")}</div>
     ${message?`<p role="status">${escape(message)}</p>`:""}

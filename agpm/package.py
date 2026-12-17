@@ -19,6 +19,18 @@ DOCUMENTS = {kind: kind.upper() + ".md" for kind in ("role", "prompt", "rule", *
 RESOURCE_TYPES = ("skill", "mcp", *DOCUMENTS)
 
 
+def normalize_tags(values):
+    if not isinstance(values, list) or len(values) > 10:
+        raise ValueError("资源标签须为列表，最多 10 个")
+    tags = {}
+    for value in values:
+        tag = value.strip() if isinstance(value, str) else ""
+        if not 1 <= len(tag) <= 32 or not tag.isprintable() or any(c in tag for c in ",，、"):
+            raise ValueError("每个标签须为 1 至 32 个可显示字符，不能含逗号或顿号")
+        tags.setdefault(tag.casefold(), tag)
+    return list(tags.values())
+
+
 def valid_agent(value):
     return len(value) <= 64 and bool(SLUG.fullmatch(value))
 

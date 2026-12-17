@@ -21,8 +21,8 @@ class Sharing(unittest.TestCase):
 
     def create(self, scope="restricted", version="1.0.0", name="story", **fields):
         meta = dict(name=name, type="role", schemaVersion=1, title="Story", description="Sample", version=version)
-        if not fields:
-            fields = dict(intent="create", scope=scope)
+        if fields.setdefault("intent", "create") == "create":
+            fields["scope"] = scope
         return self.owner.post(
             self.root + "/v2/releases",
             data=dict(manifest=json.dumps(meta), publish_now="true", document="Body", release_notes="说明 " + version, **fields),
@@ -161,6 +161,97 @@ class Sharing(unittest.TestCase):
         self.assertEqual(names(self.other), ["public"])
         self.assertEqual(self.dev.get(visible + "&q=team/story").json()[0]["versions"], [])
         self.assertEqual(self.dev.get(self.v).status_code, 404)
+
+    def test_resource_tags_survive_versions_and_require_current_owner(self):
+        self.create(intent="create", scope="team", tags=[" 大数据 ", "SQL", "sql"]).raise_for_status()
+        entry = self.owner.get(self.v).json()
+        self.assertEqual(entry["tags"], ["大数据", "SQL"])
+        edit = self.p + "/tags"
+        change = dict(tags=["测试", "QA"], revision=entry["revision"])
+        for client in (self.dev, self.admin, self.other, self.device(self.owner)):
+            self.assertEqual(client.put(edit, json=change).status_code, 403)
+        for bad in (None, "SQL", [False], [""], ["a、b"], ["a\nb"], ["x" * 33], ["x"] * 11):
+            self.assertEqual(self.owner.put(edit, json=dict(change, tags=bad)).status_code, 422)
+        self.owner.put(edit, json=change).raise_for_status()
+        self.assertEqual(self.owner.put(edit, json=change).status_code, 409)
+        rev = self.revision()
+        self.assertEqual(self.create(version="2.0.0", intent="update", revision=rev,
+                                     tags=["x" * 33]).status_code, 422)
+        self.assertEqual(self.owner.get(self.p + "/latest").json()["version"], "1.0.0")
+        self.create(version="2.0.0", intent="update", revision=rev).raise_for_status()
+        old = self.dev.get(self.v).json()
+        self.assertEqual(old["signature"], entry["signature"])
+        self.assertEqual(old["tags"], change["tags"])
+        self.owner.put(self.p + "/maintainers", json=dict(username="dev", action="add")).raise_for_status()
+        rev = self.revision()
+        self.assertEqual(self.dev.put(edit, json=dict(change, revision=rev)).status_code, 403)
+        meta = dict(json.loads(old["descriptor"])["manifest"], version="3.0.0")
+        fields = dict(manifest=json.dumps(meta), document="draft", intent="update", base_version="2.0.0",
+                      release_notes="draft", revision=rev, tags=["协作者"])
+        self.assertEqual(self.dev.post(self.root + "/v2/releases", data=fields).status_code, 403)
+        self.owner.put(edit, json=dict(tags=[], revision=rev)).raise_for_status()
+        self.assertEqual(self.dev.get(self.v).json()["tags"], [])
+
+    def test_catalog_tag_search_before_pagination(self):
+        self.create(intent="create", scope="platform", tags=["测试", "SQL"]).raise_for_status()
+        self.create(name="alpha", intent="create", scope="team", tags=["测试"]).raise_for_status()
+        self.create(name="beta", intent="create", scope="restricted", tags=["秘密"]).raise_for_status()
+        self.create(version="1.10.0", intent="update", revision=self.revision()).raise_for_status()
+
+        def search(client, **params):
+            return client.get("/api/catalog", params=dict(visible=True, brief=True, **params)).raise_for_status().json()
+
+        rows = search(self.dev, tag=["测试", "sql"], kind="role", source="team", q="STORY", limit=1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["manifest"]["version"], "1.10.0")
+        self.assertEqual(set(rows[0]), {"tenant", "tags", "manifest"})
+        self.assertEqual(search(self.dev, tag="测试", offset=1, limit=1), rows)
+        self.assertEqual(search(self.other, q="sq"), rows)
+        self.assertEqual(search(self.other, tag="测"), [])
+        self.assertEqual(search(self.dev, kind="skill"), [])
+        self.assertEqual(search(self.dev, source="other"), [])
+        self.assertEqual(search(self.dev, q="秘密"), [])
+        self.assertEqual(search(self.admin, tag="秘密"), [])
+        self.assertEqual(len(self.owner.get("/api/me/resources?tag=测试").json()), 2)
+        self.assertEqual(len(self.dev.get("/api/catalog?visible=true&tag=测试").json()), 2)
+        self.assertEqual(len(self.dev.get("/api/catalog?tag=测试").json()), 1)
+        self.admin.put(self.p + "/visibility", json=dict(hidden=True, note="pause")).raise_for_status()
+        self.assertEqual(search(self.owner, tag="sql"), [])
+        self.assertEqual(search(self.other, tag="sql"), [])
+        self.assertEqual(self.owner.put(self.p + "/tags", json=dict(tags=[], revision=self.revision())).status_code, 409)
+
+    def test_team_scope_and_two_external_invitations(self):
+        self.target()
+        def team(name, admin):
+            self.admin.post("/api/admin/tenants", json=dict(id=name, label=name, admin=admin)).raise_for_status()
+        team("mine", "owner")
+        team("gamma", "peer")
+        self.owner.put("/api/t/mine/members", json=dict(username="other", role="member")).raise_for_status()
+        self.peer.put("/api/t/gamma/members", json=dict(username="other", role="member")).raise_for_status()
+        self.peer.put("/api/t/gamma/settings", json=dict(revision=1, allow_join_requests=False,
+                                                          accept_invitations=True)).raise_for_status()
+        self.create(intent="create", scope="team", tags=["测试"]).raise_for_status()
+        path = "/api/catalog?visible=true&brief=true&tag=测试"
+        self.assertEqual(len(self.dev.get(path).json()), 1)
+        self.assertEqual(self.other.get(path).json(), [])
+        batch = self.p + "/team-grants/batch"
+        self.owner.post(batch, json=dict(action="invite", revision=self.revision(),
+                                         target_ids=["beta", "gamma"])).raise_for_status()
+        self.assertEqual(self.other.get(path).json(), [])
+        self.assertEqual(self.other.get(self.v).status_code, 404)
+        for team_id, admin in (("beta", self.other), ("gamma", self.peer)):
+            inbox = f"/api/t/{team_id}/share-inbox"
+            invitation = admin.get(inbox).json()[0]
+            admin.post(f"{inbox}/{invitation['id']}/decision",
+                       json=dict(decision="accept", scope="resource")).raise_for_status()
+            self.assertEqual(len(self.other.get(path).json()), 1)
+        self.assertEqual(self.other.get(self.v).json()["paths"], ["grant:beta", "grant:gamma"])
+        for expected in (1, 0):
+            grants = self.owner.get(self.p + "/access").json()["sharingState"]["grants"]
+            self.owner.post(batch, json=dict(action="revoke", revision=self.revision(),
+                                             grant_ids=[grants[0]["id"]])).raise_for_status()
+            self.assertEqual(len(self.other.get(path).json()), expected)
+        self.assertEqual(self.other.get(self.v + "/artifact").status_code, 404)
 
     def test_same_name_resources_and_private_popularity(self):
         self.create("platform").raise_for_status()

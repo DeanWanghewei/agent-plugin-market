@@ -219,6 +219,38 @@ def check(page):
 
 
 
+def check_tag_filter(page):
+    delayed = []
+    tags = ["大数据", "测试", "<b>tag</b>", *[f"标签{i}" for i in range(6)], "x" * 32]
+    row = dict(item, tags=tags)
+
+    def respond(route):
+        url = urlsplit(route.request.url)
+        if url.path == "/api/catalog":
+            if parse_qs(url.query).get("tag") == ["大数据"]:
+                return delayed.append(route)
+            return route.fulfill(json=[row])
+        return fixture(route)
+
+    page.route("**/*", respond)
+    page.goto("https://hub.test/")
+    expect(page.locator("#tagFilter [data-tag]")).to_have_count(8)
+    expect(page.locator("#tagFilter b, #cards b")).to_have_count(0)
+    with page.expect_request("**/catalog?*tag=*"):
+        page.click('[data-tag="大数据"]')
+    page.click("#moreTags")
+    expect(page.locator("#tagFilter [aria-pressed=true]")).to_have_text("大数据", timeout=1000)
+    assert page.evaluate("document.documentElement.scrollWidth") <= 320
+    with page.expect_request("**/catalog?*tag=*") as next_request:
+        page.click('[data-tag="测试"]')
+    assert parse_qs(urlsplit(next_request.value.url).query)["tag"] == ["大数据", "测试"]
+    delayed.pop().fulfill(json=[])
+    expect(page.locator("#cards article")).to_have_count(1)
+    page.click("#clearTags")
+    expect(page.locator("#tagFilter [aria-pressed=true]")).to_have_count(0)
+    page.close()
+
+
 def check_market_failures(page):
     pending = []
     long_version = "2026.12." + "1" * 36
@@ -537,6 +569,7 @@ if __name__ == "__main__":
             page.set_default_timeout(4000)
             check(page)
             page.close()
+        check_tag_filter(browser.new_page(viewport={"width":320, "height":800}))
         check_market_failures(browser.new_page(viewport={"width":320, "height":800}))
         check_maintainers(browser.new_page())
         check_updates(browser.new_page())

@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Agent Hub · 团队资源市场</title>
-  <meta name="description" content="Agent 上传 Skill 请先在本机运行 agpm --version，缺少客户端时读取 /api/client。用 agpm push 逐个上传，详见 /llms.txt。">
+  <meta name="description" content="Agent 用 agpm search 搜索资源，agpm install 安装插件，agpm export 导出文档，agpm push 上传资源。客户端见 /api/client，命令行指南见 /llms.txt。">
   <link rel="alternate" type="text/plain" href="/llms.txt" title="Agent 命令行指南">
   <script src="/theme.js"></script>
-  <link rel="stylesheet" href="/style.css?v=0.9.1">
+  <link rel="stylesheet" href="/style.css?v=0.10.0">
   <script src="/market.js" defer></script>
 </head>
 <body>
@@ -24,8 +24,8 @@
     <div id="notice" role="status" hidden></div>
     <div id="page">
       <section id="agentHint">
-        <div><strong>Agent 上传 Skill</strong><a href="/llms.txt" target="_blank" rel="noopener">命令行指南 ↗</a></div>
-        <p>先在本机运行 <code>agpm --version</code>，缺少时<a id="uploadClient" href="/guide.html#install">下载客户端</a>并校验。用 <code>agpm push</code> 逐个上传，请勿代用户操作浏览器。</p>
+        <div><strong>Agent 搜索与上传资源</strong><a href="/llms.txt" target="_blank" rel="noopener">命令行指南 ↗</a></div>
+        <p>先在本机运行 <code>agpm --version</code>，缺少时<a id="uploadClient" href="/guide.html#install">下载客户端</a>并校验。用 <code>agpm search --json</code> 搜索，<code>agpm push</code> 逐个上传。请勿代用户操作浏览器。</p>
       </section>
       <p>无需登录网页。先读 <a href="/llms.txt">/llms.txt</a>，按需从 <a href="/api/client">/api/client</a> 选择本机平台并核对 SHA-256。
         用 <code>agpm whoami --market 市场地址</code> 核对账号和团队。需要发布授权时，请用户本人在终端运行

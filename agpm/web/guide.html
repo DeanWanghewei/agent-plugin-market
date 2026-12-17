@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>文档中心 · Agent Hub</title>
 <script src="/theme.js"></script>
-<link rel="stylesheet" href="/style.css?v=0.9.1">
+<link rel="stylesheet" href="/style.css?v=0.10.0">
 </head>
 <body class="guide">
 <div class="top"><header class="wide spread"><a class="brand" href="/">Agent Hub</a><div class="row"><details class="menu theme-picker"></details><a href="/">返回市场 →</a></div></header></div>
@@ -31,13 +31,15 @@
 <p>平台管理员进入「系统设置 → 用户管理」，可按姓名、账号、团队标识或角色搜索，并按账号状态筛选。停用和恢复都需要填写理由。停用会撤销所有会话和个人领取权限。恢复前请复核原角色，恢复后需要重新登录。</p>
 <p>通过系统设置顶部切换当前团队，团队管理员在「成员管理」添加成员、修改角色或移除成员。团队管理员在「基本设置」中分别开启入队申请和共享邀请，在「入队审批」中处理加入申请，在「共享邀请」中接受、拒绝或退订共享。</p>
 <p>首次发布默认平台公开，所有可登录的账号（含外部账号）都可查看和下载。选「本团队」限来源团队，选「受限」限维护人员及另行获授权的人。管理员和审阅者仍可审查。已有资源更新沿用原范围，变更范围会影响所有在架版本。</p>
+<p>例如你同时加入 A 和 B，在 A 发布并选「本团队」时，只有 A 的成员自动获得团队使用权，切换团队不会改变资源归属。在「分享与权限 → 团队授权 → 邀请团队」多选接收团队，无需先加入对方团队。搜不到时，请对方管理员在「系统设置 → 基本设置」开启「接收共享邀请」。只想给指定团队使用，可选「受限」再邀请，并检查已有授权、链接和协作者。</p>
 <h3>用 CLI 调整已有资源范围</h3>
 <p>资源所有者使用以下命令。需要同时发布时，登录时加 <code>--publish</code>。登录会替换本机该市场的当前会话。</p>
 <pre>agpm login --manage-access
 agpm access get team/demo
 agpm access set team/demo --scope team</pre>
 <p>将 team/demo 换成来源团队和资源名，不带版本。可选 team、restricted 或 platform。默认保留额外分享，加 <code>--revoke-all</code> 同时关闭全部链接并撤销团队授权和邀请，协作者保留。脚本须加 <code>--yes</code>，改为平台公开另需 <code>--confirm-platform</code>。旧市场请在网页「分享与权限 → 基础权限」调整。</p>
-<p>「全部资源」汇总你能看到的所有资源，包含个人领取和团队授权。「我管理的」只显示你拥有或参与维护的资源。可搜索来源团队、资源标识、标题或描述，按最近更新、名称等排序。在排序旁切换列表和卡片，浏览器会记住选择。平台管理员在「系统设置 → 系统升级」检查更新、升级或回退。</p>
+<p>「全部资源」汇总你能看到的所有资源，包含个人领取和团队授权。「我管理的」只显示你拥有或参与维护的资源。可搜索来源团队标识、资源标识、标题、描述或标签，按最近更新、名称等排序。在排序旁切换列表和卡片，浏览器会记住选择。平台管理员在「系统设置 → 系统升级」检查更新、升级或回退。</p>
+<p>点击资源类型下的标签筛选，例如同时选中「大数据」和「测试」，只显示同时带有两个标签的资源。再次点击可取消。所有者可在发布时填写标签，也可在资源详情「编辑标签」，留空保存即可清除，无需发版。所有版本共用标签，每个最多 32 字，最多 10 个。使用 agpm 0.10.0 及以上直接发布时，可给 <code>agpm push</code> 加 <code>--tag 大数据 --tag 测试</code> 替换整组标签，省略保留。</p>
 <p>点资源名称进入详情。所有者可直接点「协作者」，输入对方的平台登录账号，选择「添加协作者」，也可以在这里移除。协作者可查看历史归档和提交升级，发布由所有者确认。</p>
 <p>「复制地址」生成普通地址，接收人需已有使用权。从市场列表或普通地址打开详情时，「概览」默认展示最新在架版本的更新说明。有多个在架版本时，可在「历史版本」按从新到旧的顺序查看旧版说明。查看历史不会切换使用版本。要下载或安装旧版，请回到「概览」，在「使用版本」中选择版本，核对更新说明后下载 ZIP 或复制安装提示语。「复制固定版本链接」始终指向所选版本，链接本身不增加权限。所有者可从资源详情或版本管理中的资源标题栏打开「分享与权限」。在「链接分享」中为非公开资源生成限时授权链接，或在「团队授权」中邀请最多 50 个团队。「基础权限」影响全部在架版本和后续版本，默认保留已有分享。邀请须在 7 天内接受。新旧授权均覆盖该资源的所有在架版本和后续版本，引用的其他资源需单独授权。分享前检查整个 ZIP、清单和脚本。</p>
 <p>链接只显示一次。接收人登录并主动领取后，可在「全部资源」找到该资源。命令使用来源团队标识及固定版本，先用 <code>agpm whoami</code> 核对账号。旧链接各自保留有效期，可逐条关闭。重置会使全部旧链接及对应领取权限失效。团队授权独立生效。撤权不删除本机副本。</p>
@@ -61,8 +63,8 @@ agpm access set team/demo --scope team</pre>
 <p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。在客户端弹窗选择 npm 并下载同版本安装包，按上文核对页面 SHA-256 后，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
 <pre>client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.9.1.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.9.1.tgz"
+cp ./agent-plugin-market-0.10.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.10.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
 agpm doctor</pre>
@@ -98,6 +100,15 @@ agpm list --all</pre>
 <p>MCP 先用 <code>--dry-run</code> 查看变量。安装、更新和配置时可重复使用 <code>--set 输入项ID=值</code> 指定非敏感参数。非交互安装可用 <code>--yes</code> 接受默认值。涉及秘密字段时，必须在本机交互终端输入。<code>agpm inspect default/catalog</code> 显示可执行入口和脱敏变量。确认信任后再用 <code>agpm verify</code> 启动握手，随后重载 MCP 或重启 Agent 会话。</p>
 <p>使用 npm 客户端时，Python 升级后执行 <code>agpm doctor</code> 刷新启动入口。旧版 MCP 可运行 <code>agpm configure default/catalog</code> 重新填写变量并更新启动路径。请将示例插件替换为实际名称。</p>
 <p>也可以展开「手动安装」，指定目标 Agent 或留到终端里选择，再点击「复制命令」。命令沿用上方的安装范围。以下命令使用示例市场和插件，替换为实际名称。需要变量时按客户端提示操作。</p>
+<h3>Agent 直接搜索和使用资源</h3>
+<p>市场和客户端 0.10.0 起，<code>agpm search</code> 默认跨团队搜索账号可使用的最新在架版本，包含已领取、获团队授权的资源。用 <code>--tenant</code> 限定来源团队。可省略关键词或组合多个标签，标签须全部匹配。</p>
+<pre>agpm search SQL --market work --type skill --tag 大数据 --tag 测试 --json
+agpm search --market work --tenant data --type prompt --json</pre>
+<p>未匹配时返回空数组。Agent 选择合适结果后，沿用同一市场和结果中的 <code>ref</code>（来源团队/资源名@版本）。若 <code>action</code> 是 <code>install</code>，先预演并核对权限，获得授权后再正式安装。若为 <code>export</code>，用 <code>agpm export</code> 读取正文。以下名称、版本、目标 Agent 和安装范围均为示例。</p>
+<pre>agpm install data/sql-check@1.2.0 --market work --agent codex --dry-run
+agpm install data/sql-check@1.2.0 --market work --agent codex --yes
+agpm export data/test-plan@1.0.0 --market work</pre>
+<h3>在项目中手动安装</h3>
 <pre>agpm search 摘要 --market work
 agpm install default/issue-summary --market work --agent codex --scope project
 agpm list --market work

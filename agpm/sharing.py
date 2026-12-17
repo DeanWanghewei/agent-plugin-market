@@ -2,13 +2,41 @@
 import json
 import secrets
 import time
-from fastapi import HTTPException, Request, Response
+from fastapi import HTTPException, Query, Request, Response
 from . import access
-from .package import COMPOSITES
+from .package import COMPOSITES, normalize_tags
 
 P = "/api/t/{tenant}/plugins/{name}"
 V = "/api/t/{tenant}/releases/{name}/{version}"
 INVALID = "链接已失效或无权访问，请向分享人索取新链接"
+
+
+def resource_tags(db, tenant, name):
+    row = db.execute("SELECT tags FROM plugin_tags WHERE tenant=? AND name=?", (tenant, name)).fetchone()
+    return json.loads(row[0]) if row else []
+
+
+def checked_tags(values):
+    try:
+        return normalize_tags(values)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+def save_tags(db, tenant, name, values):
+    tags = checked_tags(values)
+    db.execute("""INSERT INTO plugin_tags VALUES(?,?,?)
+        ON CONFLICT(tenant,name) DO UPDATE SET tags=excluded.tags""", (tenant, name, json.dumps(tags)))
+    return tags
+
+
+def matches(meta, tenant, tags, query, kind, required=None):
+    if kind and meta["type"] != kind:
+        return False
+    if required and not required.issubset(tag.casefold() for tag in tags):
+        return False
+    text = (tenant + "/" if tenant else "") + " ".join([meta["name"], meta["title"], meta["description"], *tags])
+    return query.strip().casefold() in text.casefold()
 
 
 def versions(db, tenant, name):
@@ -79,6 +107,16 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
         if body is not None:
             access.check_revision(policy, body.get("revision"))
         return user, policy
+
+    @app.put(P + "/tags")
+    def change_tags(request: Request, tenant: str, name: str, body: dict):
+        with database(write=True) as db:
+            user, _ = owner(db, request, tenant, name, body)
+            if db.execute("SELECT 1 FROM plugin_hides WHERE tenant=? AND name=?", (tenant, name)).fetchone():
+                raise HTTPException(409, "隐藏期间不能修改资源标签")
+            tags = save_tags(db, tenant, name, body.get("tags"))
+            log(db, tenant, user, "tags", name)
+            return dict(tags=tags, revision=access.bump(db, tenant, name, user))
 
     @app.get(P + "/access")
     def panel(request: Request, tenant: str, name: str):
@@ -402,6 +440,8 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
         limit: int = 100,
         order: str = "name",
         visible: bool = False,
+        tag: list[str] | None = Query(None),
+        brief: bool = False,
     ):
         if offset < 0 or not 1 <= limit <= 100:
             raise HTTPException(422)
@@ -409,7 +449,10 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
         # Keep the public-only catalog for existing clients. The market also
         # includes resources the user can manage but cannot currently install.
         all_visible = view == "catalog" and visible
-        market = all_visible or view == "resources"
+        # The CLI only needs usable releases, never pending or hidden management entries.
+        search = all_visible and brief
+        market = (all_visible and not search) or view == "resources"
+        required = {value.casefold() for value in checked_tags(tag or [])}
         with database(write=True) as db:
             user = actor(db, request)
             if consumer:
@@ -417,8 +460,9 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
             rate(request, ("discovery", user), 240)
             groups = {}
             rows = db.execute(
-                """SELECT r.tenant,r.name,r.version,r.status,r.created,r.manifest,a.scope,o.owner,m.role,p.user AS maintainer,
+                """SELECT r.tenant,r.name,r.version,r.status,r.created,r.manifest,a.scope,o.owner,m.role,p.user AS maintainer,t.tags,
                     json_array_length(descriptor,'$.files') AS fileCount FROM releases r JOIN plugin_access a USING(tenant,name)
+                    LEFT JOIN plugin_tags t USING(tenant,name)
                     JOIN plugin_owners o USING(tenant,name) LEFT JOIN members m ON m.tenant=r.tenant AND m.user=?
                     LEFT JOIN plugin_maintainers p ON p.tenant=r.tenant AND p.name=r.name AND p.user=?
                     WHERE (?='' OR r.tenant=?) AND (r.status='published' OR
@@ -429,10 +473,15 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                 rows, key=lambda r: (r["status"] == "published", version_key(r["version"])), reverse=True
             ):
                 t, n, v = r["tenant"], r["name"], r["version"]
+                if search and (t, n) in groups:
+                    continue
                 owned = r["owner"] == user and r["role"] in ("admin", "publisher")
                 maintained = bool(r["maintainer"]) and r["role"] != "reviewer"
                 routes = access.paths(db, t, n, v, user)
-                if market:
+                if search:
+                    if not routes:
+                        continue
+                elif market:
                     if not (owned or maintained or (all_visible and routes)):
                         continue
                 elif view == "catalog":
@@ -449,6 +498,7 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                     groups[t, n] = dict(
                         tenant=t,
                         manifest=json.loads(r["manifest"]),
+                        tags=json.loads(r["tags"]) if r["tags"] else [],
                         scope=r["scope"],
                         status=r["status"],
                         paths=routes,
@@ -463,9 +513,7 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
             items = [
                 i
                 for i in groups.values()
-                if (not kind or i["manifest"]["type"] == kind)
-                and q.strip().casefold()
-                in (i["tenant"] + "/" + " ".join(i["manifest"][k] for k in ("name", "title", "description"))).casefold()
+                if matches(i["manifest"], i["tenant"], i["tags"], q, kind, required)
             ]
             if market:
                 # Only expose activity already visible in the source team's plugin list.
@@ -492,4 +540,9 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
                 return -rank, item["manifest"]["name"], item["tenant"]
 
             items.sort(key=sort_key)
-            return items[offset : offset + limit]
+            page = items[offset : offset + limit]
+            if search:
+                fields = ("name", "version", "type", "title", "description")
+                return [dict(tenant=i["tenant"], tags=i["tags"],
+                             manifest={k: i["manifest"][k].strip() for k in fields}) for i in page]
+            return page

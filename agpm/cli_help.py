@@ -3,6 +3,7 @@ import argparse
 import json
 
 from . import __version__
+from .package import RESOURCE_TYPES
 
 
 def describe(parser):
@@ -60,7 +61,7 @@ def build_parser():
     parser = argparse.ArgumentParser(prog="agpm", description="管理 Agent Hub 市场、Skill、MCP 和文档资源",
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     document(parser, ["help install", "help market add", "help --json", "whoami",
-                      "search demo --tenant team", "install team/demo --agent codex --dry-run",
+                      "search 摘要 --type skill --json", "install team/demo --agent codex --dry-run",
                       "install team/demo --agent codex", "inspect team/demo --agent codex",
                       "verify team/demo --agent codex"],
              "请替换示例中的团队、资源和 Agent。先用 market list 核对市场，未登录时在本机终端执行 agpm login。\n"
@@ -116,6 +117,7 @@ def build_parser():
                     "先用 agpm login --publish 授权。非交互首次创建须指定 --access。")
     upload.add_argument("plugin", metavar="[tenant/]name[@version]", help=plugin)
     upload.add_argument("--tenant", help="来源团队标识")
+    upload.add_argument("--tag", action="append", help="所有者直接发布时设置整项资源的标签，可重复，省略保留原标签")
     upload.add_argument("--access", choices=("platform", "team", "restricted"),
                         help="首次发布范围。已有资源继承范围，平台公开或有分享时须传当前范围确认")
     upload.add_argument("--release-notes", help="本次版本的更新说明，更新已有资源时必填，最多 2000 字")
@@ -134,9 +136,14 @@ def build_parser():
                     "只支持文档资源。引用提示写到标准错误，需逐项核对。")
     export.add_argument("plugin", help=plugin)
     export.add_argument("--tenant", help="来源团队标识")
-    search = scoped("search", "在来源团队中搜索可见资源", "search demo --tenant team")
-    search.add_argument("query", nargs="?", default="", help="搜索关键词，省略时列出可见资源")
-    search.add_argument("--tenant", help="来源团队标识，未配置默认团队时必填")
+    search = scoped("search", "搜索当前账号在市场中可使用的在架资源", "search SQL --tag 大数据 --type skill --json",
+                    "默认跨团队搜索，包含已领取和已获团队授权的资源。用结果中的 ref 固定来源与版本。\n"
+                    "Skill / MCP 用 agpm install REF --agent AGENT --dry-run 预演，文档用 agpm export REF。请沿用同一 --market。")
+    search.add_argument("query", nargs="?", default="", help="按来源团队标识、名称、标题、描述或标签搜索，省略时列出所有匹配资源")
+    search.add_argument("--tenant", help="仅搜索指定来源团队，省略时搜索所有可用的团队")
+    search.add_argument("--type", "--kind", choices=RESOURCE_TYPES, help="仅搜索指定类型的资源")
+    search.add_argument("--tag", action="append", help="精确匹配标签，可重复，要求同时具备所有指定标签")
+    search.add_argument("--json", action="store_true", help="输出 JSON 数组，包含固定版本的 ref、标签和下一步 action")
     actions = {
         "install": ("安装 Skill 或 MCP", " --dry-run", "非交互预演和安装都须指定 --agent。核对版本、目标路径和权限，遇到冲突请停止。\n"
                     "正式安装去掉 --dry-run，非交互安装须获授权后加 --yes。涉及密钥请交给用户在本机终端输入。"),

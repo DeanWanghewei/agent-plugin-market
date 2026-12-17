@@ -615,6 +615,15 @@ body:has(#cards){background:var(--surface)}
 #sort .popup{top:calc(100% + 5px);border-radius:10px}
 #resultCount{white-space:nowrap;font-size:13px}
 .kind-row{margin-bottom:14px}
+#tagFilter,.resource-tags,#detailTags{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+#tagFilter,.resource-tags{margin-bottom:14px}
+#tagFilter,#tagFilter button,.resource-tags button{font-size:13px}
+#tagFilter button,.resource-tags button{min-height:28px;padding:3px 10px;overflow-wrap:anywhere}
+#tagFilter [data-tag]{border-radius:16px}
+#tagFilter [aria-pressed=true]{background:color-mix(in srgb,var(--g) 12%,var(--surface));color:var(--g);border-color:var(--g)}
+.resource-tag{color:var(--mut);background:color-mix(in srgb,var(--mut) 9%,transparent);padding:2px 7px;border-radius:5px;overflow-wrap:anywhere;font-size:12px}
+#detailTags:empty{display:none}
+#editTags{margin-bottom:16px}
 #filter{display:flex;gap:4px;background:color-mix(in srgb,var(--mut) 10%,transparent);padding:4px;border-radius:11px}
 #cards{border-top:1px solid var(--b)}
 #cards .blank{margin-top:20px}
