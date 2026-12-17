@@ -264,6 +264,64 @@ if (dropdowns) {
   }, true);
 }
 
+let hintSequence = 0;
+function guidedInput(name, label, hint, attributes, required = true) {
+  // Closed dialogs can still contain a field with the same name as the page.
+  const id = "hint-" + ++hintSequence;
+  return `<label class="field">${label}（${required ? "必填" : "选填"}）
+    <input name="${name}" ${required ? "required" : ""} ${attributes} aria-label="${label}" aria-describedby="${id}">
+    <small id="${id}"><strong></strong>${escape(hint)}</small></label>`;
+}
+
+const guidedSelector = 'input[aria-describedby^="hint-"]';
+// Keep native constraints. A later native prompt must not steal focus from the first inline error.
+document.addEventListener("invalid", event => {
+  const input = event.target;
+  const first = input.form?.querySelector("input:invalid, select:invalid, textarea:invalid");
+  if (!input.matches(guidedSelector)) {
+    if (first?.matches(guidedSelector)) event.preventDefault();
+    return;
+  }
+  event.preventDefault();
+  const hint = $(input.getAttribute("aria-describedby"));
+  const label = input.getAttribute("aria-label");
+  const message = input.required && !input.value.trim() ? `请填写${label}。` :
+    input.hasAttribute("data-slug") && /[A-Z]/.test(input.value) ? `${label}不能含大写字母。` :
+    `${label}格式有误。`;
+  hint.querySelector("strong").textContent = message;
+  input.setCustomValidity(hint.textContent);
+  input.setAttribute("aria-invalid", "true");
+  if (input === first) {
+    input.focus();
+    input.scrollIntoView({block:"center"});
+  }
+}, true);
+
+function clearFieldError(input) {
+  if (!input.hasAttribute("aria-invalid")) return;
+  input.setCustomValidity("");
+  input.removeAttribute("aria-invalid");
+  $(input.getAttribute("aria-describedby")).querySelector("strong").textContent = "";
+}
+document.addEventListener("input", event => {
+  if (event.target.matches(guidedSelector)) clearFieldError(event.target);
+});
+
+const slugPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const slugHint = (limit, example) =>
+  `如 ${example}。最多 ${limit} 个字符，只用小写英文字母、数字和连字符（-）。连字符不能在首尾或连续出现。`;
+
+function slugInput(name, label, limit, example, readonly = false) {
+  return guidedInput(name, label, slugHint(limit, example) + (name === "slug" ? "发布后不可更改。" : "创建后不可更改。"),
+    `pattern="(?=.{1,${limit}}$)${slugPattern.source}" data-slug autocapitalize="none" spellcheck="false" placeholder="${example}" ${readonly ? "readonly" : ""}`);
+}
+
+const teamIdInput = name => slugInput(name, "团队标识", 50, "data-analys");
+const teamNameInput = (value = "") => guidedInput("label", "团队名称", "可用中文，最多 200 个字符，如数据分析师。",
+  `pattern="(?=.*\\S).{1,200}" value="${escape(value)}"`);
+const accountInput = (name, label, hint = "账号须已登录过市场且未停用") =>
+  guidedInput(name, label, hint + "，最多 100 个字符。", 'pattern="(?=.*\\S).{1,100}" autocomplete="off"');
+
 function dialog(title, content, detail = null) {
   $("decision")?.close();
   const sheet = $("sheet");
@@ -302,7 +360,7 @@ function ask(title, message, {action = "确认", danger = false, reason, copy} =
   box.innerHTML = `<form>
     <h2 id="decisionTitle">${escape(title)}</h2>
     <p id="decisionMessage">${escape(message)}</p>
-    ${reason ? '<label class="field">操作理由<textarea maxlength="500" required placeholder="请填写理由"></textarea></label>' : ""}
+    ${reason ? '<label class="field">操作理由（必填，最多 500 字）<textarea maxlength="500" required placeholder="请填写理由"></textarea></label>' : ""}
     ${copy ? '<input aria-label="复制地址" readonly autofocus>' : ""}
     <div class="alert" role="alert"></div>
     <div class="row">${copy ? "" : '<button type="button" id="cancelDecision">取消</button>'}
@@ -1112,9 +1170,10 @@ function installPanel(item) {
       <pre class="code" id="installPrompt"></pre></details>
     <details class="fold" id="manual"><summary>手动安装</summary>
       <div id="manualTarget">
-      <label class="field">目标 Agent
-        <input id="target" ${dropdowns ? 'role="combobox" aria-autocomplete="list" aria-expanded="false" data-suggestions' : 'list'}="agentExamples" placeholder="输入标识，如 dsh，留空在终端选择" autocomplete="off" spellcheck="false">
+      <label class="field">目标 Agent（选填）
+        <input id="target" ${dropdowns ? 'role="combobox" aria-autocomplete="list" aria-expanded="false" data-suggestions' : 'list'}="agentExamples" placeholder="留空在终端选择" autocomplete="off" spellcheck="false" aria-describedby="agentHintText">
         <datalist id="agentExamples"><option value="codex">Codex</option><option value="zcode">ZCode</option></datalist>
+        <small id="agentHintText">${slugHint(64, "dsh")}</small>
       </label>
       ${manifest.type === "skill" ? `<label class="field">Skill 父目录（可选）
         <input id="skillsDir" placeholder="默认 .agents/skills，ZCode 默认 .zcode/skills" spellcheck="false">
@@ -1179,7 +1238,7 @@ function detail(item) {
         <p>${noteText(item.versionNotes?.[version])}</p></div>`).join("")}
     </section>` : ""}
     <section id="commentPanel" hidden>
-      <form id="comment-form"><label class="field">写评论<textarea name="body" maxlength="2000" required
+      <form id="comment-form"><label class="field">写评论（最多 2000 字）<textarea name="body" maxlength="2000" required
         placeholder="分享使用体验或提出问题"></textarea></label></form>
       <div id="comment-list" aria-live="polite"></div>
     </section>
@@ -1420,14 +1479,14 @@ function attachInstall(item) {
     const target = $("target").value.trim();
     const directory = $("skillsDir")?.value.trim();
     let error = "";
-    if (target && (target.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(target))) {
-      error = "请输入小写字母或数字，可用连字符分隔，最长 64 字符。";
+    if (target && (target.length > 64 || !slugPattern.test(target))) {
+      error = "目标 Agent 标识有误。" + slugHint(64, "dsh");
     } else if (directory && (/^[~/-]|[\\\x00-\x1f\x7f]/.test(directory) ||
         directory.split("/").includes("..") || !directory.split("/").some(part => part && part !== "."))) {
-      error = "请输入有效的相对目录，不能包含 .. 或使用绝对路径。";
+      error = "Skill 父目录请填相对路径，如 .agents/skills。不能以 ~、/ 或 - 开头，不能用反斜杠、控制字符或上级目录 ..。";
     }
     const powershell = detectedTarget === "windows-amd64";
-    if (powershell && directory && /[:‘’‚‛]/.test(directory)) error = "请输入 Windows 支持的相对目录。";
+    if (powershell && directory && /[:‘’‚‛]/.test(directory)) error = "Windows 下的 Skill 父目录不能含冒号或弯单引号，如 .agents/skills。";
     $("copy").disabled = !!error;
     $("command").textContent = error || "agpm install " + base + (target ? " --agent " + target : "") +
       " --scope " + scope() + (directory ? " --skills-dir '" + directory.replaceAll("'", powershell ? "''" : "'\\''") + "'" : "");
@@ -1573,8 +1632,9 @@ function clearDevice() {
 
 function device(pending = null) {
   dialog("授权命令行客户端", `<p>当前账号 <b>${escape(user.username)}</b>。请核对终端设备码，只确认自己的登录。<button type="button" id="switchUser">切换账号</button></p>
-    <form id="approve" ${pending ? "hidden" : ""}><label class="field">终端显示的设备码 · 5 分钟有效
-    <input name="code" autocomplete="off" required minlength="8" maxlength="8"></label>
+    <form id="approve" ${pending ? "hidden" : ""}>
+    ${guidedInput("code", "终端显示的设备码", "共 8 位，只用数字 0-9 和字母 A-F，大小写均可，5 分钟内有效。",
+      'autocomplete="off" pattern="[0-9a-fA-F]{8}" spellcheck="false"')}
     <button class="primary">检查设备</button></form><div id="deviceInfo" aria-live="polite"></div>
     <p>授权后 30 天内使用会自动续期，可在「已授权设备」随时撤销。</p>
     <a href="/guide.html#device" target="_blank" rel="noopener">查看权限和退出方式 ↗</a>`);
@@ -1631,6 +1691,16 @@ function device(pending = null) {
   }
 }
 
+const versionPattern = /^(?=.{1,48}$)(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}$/;
+
+function newerVersion(candidate, base) {
+  // Individual segments may exceed Number.MAX_SAFE_INTEGER.
+  const parts = candidate.split(".").map(BigInt);
+  const suggested = base.split(".").map(BigInt);
+  const different = parts.findIndex((v, i) => v !== suggested[i]);
+  return different >= 0 && parts[different] > suggested[different];
+}
+
 async function publish(previous = null, baseVersion = previous?.manifest.version) {
   const baseVersionLabel = baseVersion === "none" ? "暂无可用版本" : "v" + baseVersion;
   const revision = routeVersion;
@@ -1657,10 +1727,12 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     <div class="choices">${[["editor","在线编辑"],["remote","Git 仓库"],["zip","上传 ZIP"],["mirror","登记源"]].filter(([key]) => key !== "editor" || !previous || inline).map(([key,label]) =>
       `<label><input type="radio" name="mode" value="${key}" ${mode === key ? "checked" : ""}>${label}</label>`).join("")}</div>
     <fieldset id="editorInfo" hidden><p>直接编写角色、提示词、规则、智能体、工作流或智能体团队。Skill 和 MCP 请使用 Git 或 ZIP 导入。</p></fieldset>
-    <fieldset id="remote"><label class="field">公开仓库地址<input type="url" required name="repository" placeholder="https://github.com/owner/repo"
-      value="${escape(prior?.kind === "remote" ? prior.name : "")}"></label>
-      <label class="field">分支、标签或提交号<input name="ref" placeholder="留空使用默认分支" value="${escape(prior?.ref)}"></label>
-      <p>支持 GitHub、GitLab 和管理员允许的 Git 主机。粘贴仓库首页链接，下一步选择资源目录。</p></fieldset>
+    <fieldset id="remote">
+      ${guidedInput("repository", "公开仓库地址", "用 HTTPS 仓库根地址，如 https://github.com/owner/repo。路径限 2 至 8 段，可用英文字母、数字、下划线、连字符和点。各段不能以点开头，不带查询参数或锚点。",
+        String.raw`type="url" pattern="[Hh][Tt][Tt][Pp][Ss]://[^\/?#]+(/[A-Za-z0-9_\-][A-Za-z0-9._\-]*){2,8}/?" placeholder="https://github.com/owner/repo" value="${escape(prior?.kind === "remote" ? prior.name : "")}"`)}
+      ${guidedInput("ref", "分支、标签或提交号", "留空使用默认分支。最多 181 个字符，以英文字母、数字或下划线开头，还可用 . / -，不能含 ..，如 feature/v2。",
+        String.raw`pattern="\s*([a-zA-Z0-9_](?!.*\.\.)[a-zA-Z0-9._\/\-]{0,180}\s*)?" value="${escape(prior?.ref)}"`, false)}
+      <p>支持 GitHub、GitLab 和管理员允许的 Git 主机。下一步选择资源目录。</p></fieldset>
     <fieldset id="zip"><label class="field">选择 ZIP 文件<input name="bundle" type="file" accept=".zip,application/zip" required></label>
       <p>可包含一层或多层文件夹。Skill 需要 SKILL.md，MCP 需要 plugin.json 和可运行文件。其他资源只分发 plugin.json 和对应的 Markdown 正文。最大 32 MiB。</p></fieldset>
     <fieldset id="mirror">${sources.length ? `<label class="field">登记的 Git 仓库<select name="source">${sources.map((source) =>
@@ -1671,14 +1743,17 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       <div class="row spread"><h3>确认资源信息</h3><button class="link" id="back" type="button">重新选择来源</button></div>
       <p id="revision" class="source"></p>
       <label id="folderField" class="field">资源目录<select name="folder"></select></label>
-      <div class="row"><label class="field">资源标识<input name="slug" required maxlength="64" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="如 code-review" readonly></label>
-      <label class="field">版本号<input name="version" required pattern="[0-9]+[.][0-9]+[.][0-9]+" placeholder="1.0.0"></label></div>
+      <div class="row">
+        ${slugInput("slug", "资源标识", 64, "code-review", true)}
+        ${guidedInput("version", "版本号", "用英文句点分隔三段数字，如 1.0.0。每段不能有前导零，最多 48 个字符。",
+          `pattern="${versionPattern.source}" placeholder="1.0.0"`)}
+      </div>
       <small id="versionHint"></small>
-      <label class="field">更新说明（更新已有资源时必填）
+      <label class="field">更新说明（更新已有资源时必填，最多 2000 字）
         <textarea name="release_notes" maxlength="2000" rows="3" placeholder="说明本版新增功能、修复和使用时的注意事项。所有使用者可见。"></textarea>
       </label>
-      <label class="field">显示名称<input name="title" maxlength="1000" required></label>
-      <label class="field">功能说明<textarea name="description" maxlength="1000" required></textarea></label>
+      <label class="field">显示名称（必填，最多 1000 字）<input name="title" maxlength="1000" required></label>
+      <label class="field">功能说明（必填，最多 1000 字）<textarea name="description" maxlength="1000" required></textarea></label>
       ${editorMarkup()}
       <details id="bundleFiles"><summary id="fileCount"></summary><ul id="fileList"></ul></details>
       <p id="permissions" class="source"></p>
@@ -1721,6 +1796,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   };
   const openEditor = async () => {
     if (editing) return toggleEditor(true);
+    clearFieldError(fields.version);
     const meta = previous?.manifest;
     if (meta) {
       const {text, suggestion} = await api(releasePath({...meta,sourceTenant:currentTenant}) + "/document?review=true");
@@ -1734,7 +1810,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     fields.slug.value = meta?.name || "";
     fields.title.value = meta?.title || "";
     fields.description.value = meta?.description || "";
-    $("versionHint").textContent = "标识使用小写字母、数字和连字符，发布后不可更改。";
+    $("versionHint").textContent = previous ? "更新时请使用高于已发布版本的版本号。" : "";
     $("revision").textContent = "在线编辑";
     toggleEditor(true);
   };
@@ -1752,6 +1828,9 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   const current = () => preview.choices[fields.folder.selectedIndex];
   const fill = () => {
     const item = current(), meta = item.manifest;
+    // Replacing values from a preview does not fire input events.
+    clearFieldError(fields.slug);
+    clearFieldError(fields.version);
     const pending = previous ? proposal : item.owned === false;
     if (!previous) context = item.current_version ? {intent:"update",scope:item.scope,revision:item.revision} : null;
     showAudience(pending);
@@ -1765,14 +1844,13 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     fields.slug.value = meta.name || "";
     fields.title.value = previous?.manifest.title || meta.title || meta.name || "";
     fields.description.value = meta.description || "";
-    fields.version.value = item.suggestion || meta.version || "1.0.0";
-    if (item.suggestion && /^\d+\.\d+\.\d+$/.test(meta.version)) {
-      const parts = meta.version.split(".").map(Number);
-      const suggested = item.suggestion.split(".").map(Number);
-      const different = parts.findIndex((v,i) => v !== suggested[i]);
-      if (different >= 0 && parts[different] > suggested[different]) fields.version.value = meta.version;
-    }
-    $("versionHint").textContent = item.suggestion ? "已建议下一个补丁版本，可手动调整。" : "首次发布可从 1.0.0 开始。";
+    const supplied = typeof meta.version === "string" ? meta.version : "";
+    const valid = versionPattern.test(supplied);
+    const useSuggestion = item.suggestion && (!valid || !newerVersion(supplied, item.suggestion));
+    fields.version.value = useSuggestion ? item.suggestion : supplied || "1.0.0";
+    $("versionHint").textContent = useSuggestion ? "已建议下一个补丁版本，可手动调整。" :
+      valid ? "已填入清单版本，可手动调整。" :
+      meta.version == null ? "首次发布可从 1.0.0 开始。" : "清单版本号格式有误，请按上方规则确认版本号。";
     $("fileCount").textContent = "检查将要分发的 " + item.files.length + " 个文件";
     $("fileList").innerHTML = item.files.map((file) => `<li>${escape(file)}</li>`).join("");
     $("permissions").textContent = meta.type === "mcp" ?
@@ -1936,8 +2014,7 @@ async function manageMaintainers(name, source) {
     if (!section.isConnected) return;
     section.innerHTML = `<h3>添加协作者</h3>
       <p>协作者可查看此资源的历史和待审版本、提交更新，无需加入团队。来源团队的审阅者仅可读。只有你能确认发布和管理协作者。</p>
-      <form class="row"><label class="field">协作者的平台账号（可跨团队）
-        <input name="username" required maxlength="100" autocomplete="off" placeholder="输入已登录过市场的账号"></label>
+      <form class="row">${accountInput("username", "协作者的平台账号", "可跨团队，账号须已登录过市场且未停用")}
         <button class="primary">添加协作者</button></form>
       <h3>协作者（${names.length}）</h3>
       ${names.map((username, i) => `<div class="line row spread"><span>${escape(username)}${disabled.includes(username)?"（已停用）":""}</span>
@@ -2002,13 +2079,13 @@ function review(item) {
     <a href="/api${tenantAPI(path + "/review-artifact", data.tenant)}">下载版本归档</a>
     <details class="section"><summary>查看制品文件清单（${data.files.length}）</summary>
     <ul>${data.files.map((name) => "<li>" + escape(name) + "</li>").join("")}</ul></details>
-    ${Object.keys(actions).length ? `<form id="review"><label class="field">操作原因<input name="note" required maxlength="500"></label>
+    ${Object.keys(actions).length ? `<form id="review"><label class="field">操作原因（必填，最多 500 字）<input name="note" required maxlength="500"></label>
       <div class="row">${Object.entries(actions).map(([key,label]) => `<button name="decision" value="${key}">${label}</button>`).join("")}</div></form>` : ""}`);
   if (owner || admin) {
     $("drawer").insertAdjacentHTML("beforeend", `<form id="transfer" class="section">
-      <label class="field">当前所有者 · ${escape(item.owner)}
-      <input name="username" placeholder="新所有者的账号（发布者或管理员）" required></label>
-      ${owner ? "" : '<label class="field">管理员转让原因<input name="note" maxlength="500" required></label>'}
+      <p>当前所有者 · ${escape(item.owner)}</p>
+      ${accountInput("username", "新所有者的账号", "请填写本团队未停用的发布者或管理员账号")}
+      ${owner ? "" : '<label class="field">管理员转让原因（必填，最多 500 字）<input name="note" maxlength="500" required></label>'}
       <button>转让所有权</button></form>`);
     $("transfer").onsubmit = task(async event => {
       const username = event.currentTarget.elements.username.value.trim();
@@ -2498,9 +2575,10 @@ async function settingsPage(revision, requested, directoryState = {}) {
     $("newTeam").onclick = () => {
       dialog(
         "创建团队",
-        `<form id="create"><label class="field">团队标识<input name="id" required pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>
-      <label class="field">名称<input name="label" required></label>
-      <label class="field">首位管理员 用户名<input name="admin" required></label>
+        `<form id="create">
+      ${teamIdInput("id")}
+      ${teamNameInput()}
+      ${accountInput("admin", "首位管理员用户名", `可填本人账号 ${user.username}。账号须已登录过市场且未停用`)}
       <button class="primary">创建团队</button></form>`,
       );
       $("create").onsubmit = task((e) => refresh(paths.teams, Object.fromEntries(new FormData(e.currentTarget))));
@@ -2510,8 +2588,8 @@ async function settingsPage(revision, requested, directoryState = {}) {
       dialog(
         "补充管理员 · " + escape(id),
         `<form id="grant">
-        <label class="field">已登录的账号<input name="username" required></label>
-        <label class="field">操作理由<input name="reason" required maxlength="500"></label>
+        ${accountInput("username", "管理员用户名")}
+        <label class="field">操作理由（必填，最多 500 字）<input name="reason" required maxlength="500"></label>
         <button>授予管理员权限</button></form>`,
       );
       $("grant").onsubmit = task((e) =>
@@ -2529,8 +2607,8 @@ async function settingsPage(revision, requested, directoryState = {}) {
     const edit = (item) => {
       dialog(
         item ? "修改角色" : "添加成员",
-        `<form id="member"><label class="field">用户名<input name="username" required
-        ${item ? `readonly value="${escape(item.user)}"` : 'placeholder="已登录过市场的账号"'}></label>
+        `<form id="member">${item ? `<label class="field">用户名<input name="username" readonly value="${escape(item.user)}"></label>`
+          : accountInput("username", "用户名")}
         <label class="field">角色<select name="role">${Object.entries(roleNames)
           .map(
             ([key, label]) =>
@@ -2569,8 +2647,10 @@ async function settingsPage(revision, requested, directoryState = {}) {
       dialog(
         "申请创建团队",
         `<form id="askTeam">
-      <label class="field">名称<input name="label" required></label><label class="field">团队标识<input name="requested_slug" maxlength="50" required></label>
-      <label class="field">用途<input name="purpose" required maxlength="500"></label><button>提交申请</button></form>`,
+      ${teamNameInput()}
+      ${teamIdInput("requested_slug")}
+      <label class="field">用途（必填，最多 500 字）<input name="purpose" required maxlength="500"></label>
+      <p>申请通过后，你将成为团队的首位管理员。</p><button>提交申请</button></form>`,
       );
       $("askTeam").onsubmit = task((e) =>
         refresh("/team-requests", Object.fromEntries(new FormData(e.currentTarget)), "POST", "requests"),
@@ -2582,7 +2662,7 @@ async function settingsPage(revision, requested, directoryState = {}) {
       dialog(
         "加入团队",
         `<form id="joinTeam"><label class="field">搜索开放申请的团队<input id="joinQuery" type="search"></label>
-      <select required name="team" aria-label="选择团队"></select><label class="field">理由<input name="reason" required maxlength="500"></label><button>申请加入</button></form>`,
+      <select required name="team" aria-label="选择团队"></select><label class="field">理由（必填，最多 500 字）<input name="reason" required maxlength="500"></label><button>申请加入</button></form>`,
       );
       $("joinQuery").oninput = () => {
         const q = $("joinQuery").value.toLowerCase();
@@ -2617,8 +2697,8 @@ async function settingsPage(revision, requested, directoryState = {}) {
   } else if (view === "settings") {
     const settings = rows;
     render(`<form id="teamSettings">
-      <label class="field">名称<input name="label" required value="${escape(settings.label)}"></label>
-      <label class="field">简介<input name="description" value="${escape(settings.description)}"></label>
+      ${teamNameInput(settings.label)}
+      ${guidedInput("description", "团队简介", "最多 500 个字符。", `pattern=".{0,500}" value="${escape(settings.description)}"`, false)}
       <label class="line"><input type="checkbox" name="join" ${settings.allow_join_requests ? "checked" : ""}> 允许搜索并申请加入</label>
       <label class="line"><input type="checkbox" name="invite" ${settings.accept_invitations ? "checked" : ""}> 接收共享邀请（关闭会取消未决邀请）</label>
       <button>保存团队设置</button></form>`);

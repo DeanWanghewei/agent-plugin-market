@@ -3,7 +3,14 @@ import json
 import time
 from fastapi import HTTPException, Request
 from . import access
-from .package import SLUG
+from .package import SLUG, TEAM_HINT
+
+
+def team_slug(body, key):
+    value = body.get(key)
+    if not isinstance(value, str) or len(value) > 50 or not SLUG.fullmatch(value.strip()):
+        raise HTTPException(422, TEAM_HINT)
+    return value.strip()
 
 
 def register(app, database, actor, role, log, rate, field, admins):
@@ -41,12 +48,9 @@ def register(app, database, actor, role, log, rate, field, admins):
                 )
                 join, invite = body.get("allow_join_requests"), body.get("accept_invitations")
                 description = body.get("description", "")
-                if (
-                    type(join) != bool
-                    or type(invite) != bool
-                    or not isinstance(description, str)
-                    or len(description) > 500
-                ):
+                if not isinstance(description, str) or len(description) > 500:
+                    raise HTTPException(422, "团队简介最多 500 个字符")
+                if type(join) != bool or type(invite) != bool:
                     raise HTTPException(422)
                 if "label" in body:
                     db.execute("UPDATE tenants SET label=? WHERE id=?", (field(body, "label"), tenant))
@@ -84,12 +88,10 @@ def register(app, database, actor, role, log, rate, field, admins):
             if tenant is None:
                 kind, tenant, label, reason = (
                     "create",
-                    field(body, "requested_slug", 50),
+                    team_slug(body, "requested_slug"),
                     field(body, "label"),
                     field(body, "purpose", 500),
                 )
-                if not SLUG.fullmatch(tenant):
-                    raise HTTPException(422, "团队标识无效")
                 if db.execute("SELECT 1 FROM tenants WHERE id=?", (tenant,)).fetchone():
                     raise HTTPException(409, "团队标识已存在")
             else:

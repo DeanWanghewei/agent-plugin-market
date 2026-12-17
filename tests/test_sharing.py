@@ -52,6 +52,44 @@ class Sharing(unittest.TestCase):
         ).raise_for_status()
         self.assertEqual(self.dev.get("/api/teams").json(), [])
 
+    def test_team_form_errors_and_first_admin(self):
+        path = "/api/admin/tenants"
+        for value in ("DataAnalys", "-a", "a--b", "a-", "a" * 51):
+            for response in (
+                self.admin.post(path, json=dict(id=value, label="数据分析师", admin="other")),
+                self.other.post("/api/team-requests", json=dict(requested_slug=value, label="数据分析师", purpose="分析")),
+            ):
+                self.assertEqual(response.status_code, 422)
+                self.assertRegex(response.json()["detail"], "团队标识.*50.*小写.*data-analys")
+        team = dict(id="data-analys", label="数据分析师")
+        for extra in ({}, {"admin": "  "}, {"admin": "unknown"}):
+            response = self.admin.post(path, json={**team, **extra})
+            self.assertEqual(response.status_code, 422)
+            self.assertRegex(response.json()["detail"], "首位管理员.*已登录")
+        self.assertEqual(self.other.get("/api/me/team-requests").json(), [])
+        self.assertEqual([t["id"] for t in self.admin.get(path).json()], ["team"])
+        self.admin.post(path, json=dict(team, admin="other")).raise_for_status()
+        self.assertEqual(self.other.get("/api/me").json()["tenants"], [dict(team, role="admin")])
+
+    def test_input_errors_name_the_field(self):
+        settings = self.root + "/settings"
+        before = self.admin.get(settings).json()
+        response = self.admin.put(settings, json=dict(before, description="中" * 501,
+            allow_join_requests=True, accept_invitations=True))
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("团队简介最多 500", response.json()["detail"])
+        self.assertEqual(self.admin.get(settings).json(), before)
+        response = self.admin.post("/api/device/approve", json=dict(code="1234567G", action="inspect"))
+        self.assertEqual(response.status_code, 422)
+        self.assertRegex(response.json()["detail"], "设备码.*8.*A-F")
+        for fields, hint in (
+            (dict(repository="https://github.com/org/.repo"), "2 至 8 段"),
+            (dict(repository="https://github.com/org/repo", ref="bad..ref"), "feature/v2"),
+        ):
+            response = self.admin.post(self.root + "/preview", data=fields)
+            self.assertEqual(response.status_code, 422)
+            self.assertIn(hint, response.json()["detail"])
+
     def test_publication_boundaries(self):
         self.create("platform").raise_for_status()
         self.assertEqual(self.create(version="1.1.0").status_code, 409)

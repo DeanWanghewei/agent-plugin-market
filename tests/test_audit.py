@@ -271,6 +271,25 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}'
         with self.assertRaisesRegex(ValueError, "inputs"):
             inspect_bundle(bundle({"SKILL.md": skill()}), dict(self.meta, inputs=[dict(id="token", type="secret")]))
 
+    def test_format_guidance(self):
+        Path("plugin.json").write_text(json.dumps(dict(self.meta, version="01.0.0")))
+        Path("demo.zip").write_bytes(bundle({"SKILL.md": skill()}))
+        for command, hint in (
+            ("search demo --tenant DataAnalys", "data-analys"),
+            ("search demo --tenant " + "a" * 51, "50"),
+            ("market add work https://hub.test --tenant " + "a" * 51, "50"),
+            ("install DataAnalys/demo --agent codex", "data-analys"),
+            ("install team/CodeReview --agent codex", "code-review"),
+            ("install team/" + "a" * 65 + " --agent codex", "64"),
+            ("install team/demo@1.0." + "1" * 45 + " --agent codex", "48"),
+            ("install team/demo@01.0.0 --agent codex", "前导零"),
+            ("push team/demo --manifest plugin.json --bundle demo.zip", "前导零"),
+        ):
+            with self.subTest(command=command), redirect_stderr(io.StringIO()) as error, patch.object(cli, "api") as api:
+                self.assertEqual(self.command(command), 1)
+                self.assertIn(hint, error.getvalue())
+                api.assert_not_called()
+
     def test_selection(self):
         with patch.object(sys.stdin, "isatty", return_value=True), patch.object(cli, "detect", return_value=True), \
                 patch("builtins.input", return_value="zcode, codex"):

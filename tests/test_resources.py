@@ -23,6 +23,10 @@ def metadata(kind, **extra):
 
 class Resources(unittest.TestCase):
     def test_document_validation(self):
+        for version in ("01.2.3", "1.2", "1.2." + "1" * 45):
+            meta = dict(metadata("role"), version=version)
+            with self.assertRaisesRegex(ValueError, "版本号.*前导零.*48"):
+                inspect_bundle(document_bundle(meta, "角色"), meta)
         for text in ("  ", "\x00", "中" * 90000):
             with self.assertRaises(ValueError):
                 inspect_bundle(document_bundle(metadata("role"), text), metadata("role"))

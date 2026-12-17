@@ -466,6 +466,10 @@
 [hidden]{display:none!important}
 a{color:#087565}
 label.field{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:4px;margin:12px 0;color:#324c51}
+.field input[aria-invalid=true]{border-color:#b73532}
+.field input[aria-invalid=true]+small{color:#a02f24}
+[data-theme=dark] .field input[aria-invalid=true]{border-color:#ffa89a}
+[data-theme=dark] .field input[aria-invalid=true]+small{color:#ffa89a}
 textarea{width:100%;min-height:135px;border:1px solid #dfe6e7;border-radius:8px;padding:10px;font:13px monospace}
 .form{max-width:540px}
 .alert{margin:12px 0;color:#993213}
@@ -530,6 +534,7 @@ textarea{width:100%;min-height:135px;border:1px solid #dfe6e7;border-radius:8px;
 .choices label:has(:checked){background:white;border-radius:8px;box-shadow:0 1px 4px #14372e1a;color:var(--g)}
 .choices label:focus-within{outline:2px solid #48a58e}
 #upload .row label{flex:1;min-width:0}
+#upload .row:has([name=slug]){align-items:flex-start}
 #upload input,#upload select,#importForm input:not([type=radio]),#importForm select{width:100%;min-width:0;margin:0}
 #upload input:read-only{background:#eef3f2}
 #upload textarea{min-height:90px;font:inherit}

@@ -347,7 +347,12 @@ def check(page):
     expect(page.locator("#publish")).to_have_count(0)
     page.click("#account summary")
     page.click("#device")
-    page.fill("#approve input", "12345678")
+    for code in ("123", "1234567G", "012345678"):
+        page.fill("#approve input", code)
+        page.click("#approve button")
+        assert "A-F" in page.locator("#approve input").evaluate("e => e.validationMessage")
+        expect(page.locator("#deviceInfo")).to_be_empty()
+    page.fill("#approve input", "12ab56ef")
     page.click("#approve button")
     page.click("#deny")
     expect(page.locator("#deviceInfo")).to_contain_text("已拒绝")
@@ -472,6 +477,55 @@ def check_downloads(page):
     expect(page.locator("#clientTarget option[value=windows-amd64]")).to_be_disabled()
 
 
+def check_form_guidance(page):
+    page.route("**/*", fixture)
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if r.method == "POST" else None)
+    page.goto("https://hub.test/")
+    page.click('[data-route="settings"]')
+    page.click("#newTeam")
+    team = page.locator("#create [name=id]")
+    admin = page.locator("#create [name=admin]")
+    team.fill("DataAnalys")
+    page.fill("#create [name=label]", "数据分析师")
+    expect(page.locator("#create")).to_contain_text("data-analys")
+    expect(page.locator("#create")).to_contain_text("首位管理员用户名（必填）")
+    page.click("#create button")
+    expect(team).to_be_focused()
+    assert "小写" in team.evaluate("e => e.validationMessage")
+    assert "已登录" in admin.evaluate("e => e.validationMessage")
+    expect(admin).to_have_attribute("aria-invalid", "true")
+    expect(page.locator("#create [name=label]")).to_have_value("数据分析师")
+    assert page.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth")
+    for value in ("-data", "data-", "data--team", "组", "a" * 51):
+        team.fill(value)
+        assert not team.evaluate("e => e.validity.valid")
+    team.fill("data-analys")
+    page.click("#create button")
+    expect(admin).to_be_focused()
+    admin.fill("  ")
+    page.click("#create button")
+    assert not sent
+    admin.fill("admin")
+    with page.expect_request("**/api/admin/tenants") as request:
+        page.click("#create button")
+    assert request.value.post_data_json == dict(id="data-analys", label="数据分析师", admin="admin")
+    expect(page.locator("#sheet")).to_be_hidden()
+    page.select_option("#settingsView", "mine")
+    page.click("#askCreate")
+    page.fill("#askTeam [name=label]", "数据分析师")
+    requested = page.locator("#askTeam [name=requested_slug]")
+    requested.fill("data_team")
+    page.fill("#askTeam [name=purpose]", "分析")
+    page.click("#askTeam button")
+    assert "data-analys" in requested.evaluate("e => e.validationMessage")
+    assert len(sent) == 1
+    requested.fill("a" * 50)
+    with page.expect_request("**/api/team-requests"):
+        page.click("#askTeam button")
+    expect(page.locator("#sheet")).to_be_hidden()
+
+
 def check_settings(page):
     accounts = [dict(name="admin", label="管理员", roles="one/admin"),
                 dict(name="dev", label="林晓", roles="one/publisher,two/member"),
@@ -592,6 +646,7 @@ if __name__ == "__main__":
         check_agent_entry(browser.new_page(viewport={"width": 320, "height": 680}))
         check_dropdowns(browser.new_page(viewport={"width": 360, "height": 480}, has_touch=True, is_mobile=True))
         check_layout(browser.new_page())
+        check_form_guidance(browser.new_page(viewport={"width": 320, "height": 580}))
         check_settings(browser.new_page())
         check_updates(browser.new_page())
         check(browser.new_page())

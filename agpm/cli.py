@@ -31,9 +31,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from . import __version__
 from .cli_help import build_parser, show_help
-from .package import DOCUMENTS, document_text, executables, skill_header
 from .network import tailnet_origin
-from .package import archive, MAX_ARCHIVE, SLUG, VERSION, digest, inspect_bundle, valid_agent
+from .package import (DOCUMENTS, MAX_ARCHIVE, SLUG, SLUG_RULE, TEAM_HINT, VERSION_HINT, ManifestFormatError,
+                      archive, digest, document_text, executables, inspect_bundle, skill_header, valid_agent,
+                      valid_version, validate_name)
 
 STATE = Path(os.getenv("AGPM_STATE_DIR", Path.home() / ".local/state/agpm")).resolve()
 SERVER = os.getenv("AGPM_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
@@ -180,6 +181,11 @@ def select_market(name=None):
     secure_origin()
 
 
+def check_team_id(value):
+    if len(value) > 50 or not SLUG.fullmatch(value):
+        raise ClientError(TEAM_HINT)
+
+
 def market_command(args):
     global SERVER, PROFILE
     with lock():
@@ -196,8 +202,10 @@ def market_command(args):
         name = args.name
         if args.operation == "add":
             SERVER = args.url.rstrip("/")
-            if not SLUG.fullmatch(name) or args.tenant and not SLUG.fullmatch(args.tenant):
-                raise ClientError("市场别名和团队仅支持小写字母、数字与连字符")
+            if not SLUG.fullmatch(name):
+                raise ClientError(f"市场别名{SLUG_RULE}，如 my-market。")
+            if args.tenant:
+                check_team_id(args.tenant)
             if name in items or any(item["origin"] == SERVER for item in items.values()):
                 raise ClientError("别名或地址已注册，请查看 agpm market list")
             PROFILE = {"origin": SERVER, "tenant": args.tenant, "tailnet": args.tailnet}
@@ -369,7 +377,7 @@ def select_targets(args):
         choice = input(f"输入任意 Agent 标识，多个用逗号分隔{hint} ").strip() or default
     targets = list(dict.fromkeys(item.strip() for item in choice.split(",")))
     if not all(valid_agent(agent) for agent in targets):
-        raise ClientError("Agent 标识须为小写字母或数字，可用连字符分隔，最长 64 字符")
+        raise ClientError(f"每个 Agent 标识最多 64 个字符，{SLUG_RULE}，如 my-agent。多个标识用英文逗号分隔。")
     return targets
 
 
@@ -378,9 +386,15 @@ def coordinates(value, tenant):
     if not slash and tenant:
         owner, rest = tenant, value
     name, at, version = rest.partition("@")
-    if (owner != tenant or not SLUG.fullmatch(owner) or not SLUG.fullmatch(name)
-            or at and not VERSION.fullmatch(version)):
-        raise ClientError("请使用当前团队的 owner/name[@version]")
+    check_team_id(owner)
+    if owner != tenant:
+        raise ClientError("资源所属团队须与当前团队一致，如 data-analys/code-review --tenant data-analys")
+    try:
+        validate_name(name)
+    except ManifestFormatError as exc:
+        raise ClientError(str(exc)) from None
+    if at and not valid_version(version):
+        raise ClientError(VERSION_HINT)
     return name, version
 
 
@@ -1214,11 +1228,13 @@ def push(args):
         archive = archive_file.read(MAX_ARCHIVE + 1)
     try:
         inspect_bundle(archive, metadata)
+    except ManifestFormatError as exc:
+        raise ClientError(str(exc)) from None
     except (ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile, RuntimeError):
         raise ClientError("本地校验失败，请检查 ZIP 和插件清单") from None
     base = getattr(args, "base_version", None)
-    if base is not None and base != "none" and (len(base) > 48 or not VERSION.fullmatch(base)):
-        raise ClientError("--base-version 请填写原版本号（如 1.0.0）或 none")
+    if base is not None and base != "none" and not valid_version(base):
+        raise ClientError("--base-version 请填写原版本号或 none。" + VERSION_HINT)
     boundary = "agpm-" + uuid.uuid4().hex
     prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="base_version"\r\n\r\n{base}\r\n'
               if base else "")
@@ -1345,8 +1361,7 @@ def main():
             export_document(args)
         elif args.action == "search":
             from urllib.parse import quote
-            if not SLUG.fullmatch(args.tenant):
-                raise ClientError("团队标识无效")
+            check_team_id(args.tenant)
             offset = 0
             while True:
                 items = api(f"/t/{args.tenant}/plugins?q={quote(args.query, safe='')}&offset={offset}&limit=50&brief=true")

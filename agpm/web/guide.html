@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>文档中心 · Agent Hub</title>
 <script src="/theme.js"></script>
-<link rel="stylesheet" href="/style.css?v=0.9.0">
+<link rel="stylesheet" href="/style.css?v=0.9.1">
 </head>
 <body class="guide">
 <div class="top"><header class="wide spread"><a class="brand" href="/">Agent Hub</a><div class="row"><details class="menu theme-picker"></details><a href="/">返回市场 →</a></div></header></div>
@@ -27,6 +27,7 @@
 <h1>Agent Hub 文档中心</h1>
 <section id="resources"><h2>分享和复用资源</h2>
 <p>登录后可以浏览全部公开资源，无需先加入团队。进入「系统设置 → 我的团队」申请加入或创建团队。平台管理员在「团队管理」补充管理员，在「建队审批」处理申请。</p>
+<p>团队标识如 <code>data-analys</code>，最多 50 个字符，只用小写英文字母和数字，单词之间可用单个连字符，创建后固定。团队名称可用中文，如「数据分析师」，最多 200 个字符。申请建队获批后，你将成为首位管理员。平台管理员从「团队管理」直接创建时，必须填写首位管理员的市场用户名，可填自己的账号。该账号须已登录过市场且未停用。</p>
 <p>平台管理员进入「系统设置 → 用户管理」，可按姓名、账号、团队标识或角色搜索，并按账号状态筛选。停用和恢复都需要填写理由。停用会撤销所有会话和个人领取权限。恢复前请复核原角色，恢复后需要重新登录。</p>
 <p>通过系统设置顶部切换当前团队，团队管理员在「成员管理」添加成员、修改角色或移除成员。团队管理员在「基本设置」中分别开启入队申请和共享邀请，在「入队审批」中处理加入申请，在「共享邀请」中接受、拒绝或退订共享。</p>
 <p>首次发布默认平台公开，所有可登录的账号（含外部账号）都可查看和下载。选「本团队」限来源团队，选「受限」限维护人员及另行获授权的人。管理员和审阅者仍可审查。已有资源更新沿用原范围，变更范围会影响所有在架版本。</p>
@@ -60,8 +61,8 @@ agpm access set team/demo --scope team</pre>
 <p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。在客户端弹窗选择 npm 并下载同版本安装包，按上文核对页面 SHA-256 后，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
 <pre>client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.9.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.9.0.tgz"
+cp ./agent-plugin-market-0.9.1.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.9.1.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
 agpm doctor</pre>
@@ -104,6 +105,7 @@ agpm verify default/issue-summary --market work --agent codex --scope project</p
 <h2>发布与维护团队插件</h2>
 <p>有 Git 仓库就粘贴链接，手头有资源目录就压缩成 ZIP。市场会读取文件，帮你填好发布表单。</p>
 <section id="start"><h2>第一次发布</h2>
+<p>资源标识如 <code>code-review</code>，最多 64 个字符，只用小写英文字母和数字，单词之间可用单个连字符。版本号最多 48 个字符，用英文句点分隔三段数字，如 <code>1.0.0</code>。每段不能有前导零，更新时须高于已发布的版本。</p>
 <h3>用命令行直接发布</h3>
 <p>上传多个本地 Skill 时，按<a href="/llms.txt">命令行指南</a>逐个准备 <code>plugin.json</code> 和 ZIP，确保每个 ZIP 根目录都直接包含 <code>SKILL.md</code>。用 <code>--market</code> 指定用户选择的市场。按每条命令的返回结果区分已发布和等待所有者确认。</p>
 <p>使用 agpm 0.2.13 或更新版本。首次非交互发布须明确选择 <code>--access platform</code>、<code>--access team</code> 或 <code>--access restricted</code>。更新公开资源需加 <code>--access platform</code> 确认。已有有效分享链接、团队授权或待接受邀请时，也须用 <code>--access</code> 确认当前范围，新版会继承分享。将团队名和插件名替换为自己的值，准备清单和 ZIP。已获得发布授权可跳过登录。</p>

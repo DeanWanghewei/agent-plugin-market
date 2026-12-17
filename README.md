@@ -8,6 +8,8 @@
 
 在「系统设置 → 我的团队」申请创建或加入团队，平台管理员审批建队，团队管理员审批入队。团队的入队目录与共享邀请分别开启，默认都关闭。退队或降权前需先交接资源并保留有效管理员。
 
+团队标识最多 50 个字符，用小写英文字母和数字，单词间可用单个连字符，如 `data-analys`。标识创建后固定。团队名称可用中文，如「数据分析师」，最多 200 个字符。申请建队获批后，申请人成为首位管理员。平台管理员从「团队管理」直接创建时，必须填写首位管理员的市场用户名，可填自己的账号。该账号须已登录过市场且未停用。
+
 平台管理员在「系统设置 → 用户管理」按姓名、账号、团队标识或角色搜索，可筛选正常或已停用账号。停用和恢复都需要填写理由。停用会撤销所有会话及个人领取权限，恢复前请复核原团队角色。
 
 新版网页首次发布默认**平台公开**，包括所有可登录的外部账号。也可选本团队或受限。已有资源沿用当前范围，升级时存量资源设为本团队。点资源名称打开详情，所有者可直接进入「分享与权限」或「协作者」。修改范围影响全部在架版本。受限时仍有维护权和显式授权，治理人员仍可审查。
@@ -99,8 +101,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.9.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.9.0.tgz"
+cp ./agent-plugin-market-0.9.1.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.9.1.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'

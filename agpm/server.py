@@ -29,7 +29,7 @@ from .auth import CredentialsRejected, ProviderUnavailable, providers
 
 from .imports import candidates, remote_snapshot, select_folder
 from .package import COMPOSITES, DOCUMENTS, document_bundle, document_text
-from .package import archive, MAX_ARCHIVE, SLUG, canonical, digest, inspect_bundle, valid_agent
+from .package import archive, MAX_ARCHIVE, canonical, digest, inspect_bundle, valid_agent, validate_name
 
 ROOT = Path(os.getenv("AGPM_DATA", ".var")).resolve()
 ROOT.mkdir(mode=0o700, exist_ok=True, parents=True)
@@ -250,6 +250,10 @@ def log(db, tenant, user, action, target):
 def field(body, name, limit=200):
     value = body.get(name)
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        label = {"label": "团队名称", "purpose": "用途", "reason": "理由", "note": "操作原因",
+                 "username": "账号", "body": "评论"}.get(name)
+        if label:
+            raise HTTPException(422, f"请填写{label}，最多 {limit} 个字符，不能只填空格")
         raise HTTPException(422, f"请填写有效的 {name}")
     return value.strip()
 
@@ -433,15 +437,18 @@ def all_tenants(request: Request):
 
 @app.post("/api/admin/tenants")
 def create_tenant(request: Request, body: dict):
-    tenant, label, admin = field(body, "id", 50), field(body, "label"), field(body, "admin", 100)
-    if not SLUG.fullmatch(tenant):
-        raise HTTPException(422, "团队标识只能使用小写字母、数字和连字符")
+    tenant, label = teams.team_slug(body, "id"), field(body, "label")
+    admin = body.get("admin")
+    admin_hint = "请填写首位管理员用户名，须为已登录过市场且未停用的账号，最多 100 个字符。"
+    if not isinstance(admin, str) or not admin.strip() or len(admin) > 100:
+        raise HTTPException(422, admin_hint)
+    admin = admin.strip()
     with database(write=True) as db:
         user = actor(db, request, web=True)
         if user not in ADMINS:
             raise HTTPException(403)
         if not access.enabled(db,admin) or not db.execute("SELECT 1 FROM users WHERE name=?", (admin,)).fetchone():
-            raise HTTPException(422, "管理员需要先登录市场")
+            raise HTTPException(422, admin_hint)
         try:
             db.execute("INSERT INTO tenants VALUES (?,?)", (tenant, label))
             db.execute("INSERT INTO members VALUES (?,?,?)", (tenant, admin, "admin"))
@@ -620,7 +627,10 @@ def device_start(request: Request, body: dict):
 @app.post("/api/device/approve")
 def device_approve(request: Request, body: dict):
     rate(request, "approve", 20)
-    code = token_hash(field(body, "code", 8).upper())
+    raw = body.get("code")
+    if not isinstance(raw, str) or not re.fullmatch(r"[0-9a-fA-F]{8}", raw):
+        raise HTTPException(422, "设备码须为 8 位，只用数字 0-9 和字母 A-F，大小写均可。")
+    code = token_hash(raw.upper())
     action = field(body, "action")
     if action not in ("inspect", "approve", "deny"):
         raise HTTPException(422)
@@ -856,11 +866,13 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
         raise HTTPException(422, "清单过大")
     try:
         metadata = json.loads(manifest)
-        name = metadata["name"]
-        if not SLUG.fullmatch(name) or len(name) > 64:
-            raise ValueError
-    except (ValueError, KeyError, TypeError, RecursionError):
-        raise HTTPException(422, "请检查清单名称") from None
+        name = metadata.get("name") if isinstance(metadata, dict) else None
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(422, "请检查清单的 JSON 格式") from None
+    try:
+        validate_name(name)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     with database() as db:
         author, _ = authorize_submission(db, request, tenant, name, device)
         if source:

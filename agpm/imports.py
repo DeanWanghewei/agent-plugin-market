@@ -19,11 +19,12 @@ def remote_snapshot(url, ref):
     hosts.update(h.strip() for h in os.getenv("AGPM_GIT_HOSTS", "").split(",") if h.strip())
     if (parsed.scheme != "https" or parsed.netloc not in hosts or parsed.query or parsed.fragment
             or not re.fullmatch(r"(/[A-Za-z0-9_-][A-Za-z0-9._-]*){2,8}", parsed.path)):
-        raise ValueError("请使用受支持的 HTTPS 仓库根地址，私有仓库请选择登记源")
+        raise ValueError("请填写 GitHub、GitLab 或管理员允许的 HTTPS 仓库根地址，如 https://github.com/owner/repo。"
+                         "路径需有 2 至 8 段，仅用英文字母、数字、下划线、连字符和非段首的点，不带查询参数或锚点。私有仓库请选择登记源。")
     repository = parsed.path.removesuffix(".git")
     branch = ref.strip() or "HEAD"
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._/-]{0,180}", branch) or ".." in branch:
-        raise ValueError("请填写有效的分支、标签或提交号")
+        raise ValueError("分支、标签或提交号最多 181 个字符，以英文字母、数字或下划线开头，还可用 . / -，不能含 ..，如 feature/v2。")
     remote = f"https://{parsed.netloc}{repository}.git"
     with tempfile.TemporaryDirectory() as directory:
         env = {"HOME": directory, "PATH": os.defpath, "GIT_TERMINAL_PROMPT": "0",

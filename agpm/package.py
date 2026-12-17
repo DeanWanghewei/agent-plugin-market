@@ -9,6 +9,10 @@ from pathlib import PurePosixPath
 
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
+SLUG_RULE = "只用小写英文字母、数字和连字符（-），连字符不能在首尾或连续出现"
+TEAM_HINT = f"团队标识最多 50 个字符，{SLUG_RULE}，如 data-analys。"
+NAME_HINT = f"资源标识（name）最多 64 个字符，{SLUG_RULE}，如 code-review。"
+VERSION_HINT = "版本号须用英文句点分隔三段数字，如 1.0.0。每段不能有前导零，最多 48 个字符。"
 MAX_ARCHIVE = 32 * 1024 * 1024
 COMPOSITES = ("agent", "workflow", "team")
 DOCUMENTS = {kind: kind.upper() + ".md" for kind in ("role", "prompt", "rule", *COMPOSITES)}
@@ -17,6 +21,10 @@ RESOURCE_TYPES = ("skill", "mcp", *DOCUMENTS)
 
 def valid_agent(value):
     return len(value) <= 64 and bool(SLUG.fullmatch(value))
+
+
+def valid_version(value):
+    return isinstance(value, str) and len(value) <= 48 and bool(VERSION.fullmatch(value))
 
 
 def document_text(files, kind):
@@ -52,8 +60,7 @@ def validate_references(manifest):
     seen = {manifest["name"]}
     for ref in references:
         name, _, version = ref.partition("@") if isinstance(ref, str) else ("", "", "")
-        if (not SLUG.fullmatch(name) or len(name) > 64 or name in seen
-                or not VERSION.fullmatch(version) or len(version) > 48):
+        if not SLUG.fullmatch(name) or len(name) > 64 or name in seen or not valid_version(version):
             raise ValueError("引用格式为 name@1.2.3，不能重复或引用自身")
         seen.add(name)
 
@@ -95,9 +102,13 @@ def skill_header(data):
     return values
 
 
+class ManifestFormatError(ValueError):
+    """A field hint safe to display without echoing untrusted archive content."""
+
+
 def validate_name(name):
     if not isinstance(name, str) or not SLUG.fullmatch(name) or len(name) > 64:
-        raise ValueError("插件名称须为小写字母、数字和连字符，最长 64 字符，例如 my-skill")
+        raise ManifestFormatError(NAME_HINT)
 
 
 def archive(data):
@@ -169,11 +180,11 @@ def inspect_bundle(data, manifest):
     if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 1:
         raise ValueError("清单 schemaVersion 必须为 1")
     validate_name(manifest.get("name"))
-    if not VERSION.fullmatch(manifest["version"]) or len(manifest["version"]) > 48:
-        raise ValueError("名称需使用小写字母、数字和连字符，版本格式为 1.2.3")
-    for key in ("title", "description"):
-        if not isinstance(manifest[key], str) or not 1 <= len(manifest[key].strip()) <= 1000:
-            raise ValueError(f"请填写 {key}")
+    if not valid_version(manifest.get("version")):
+        raise ManifestFormatError(VERSION_HINT)
+    for key, label in (("title", "显示名称"), ("description", "功能说明")):
+        if not isinstance(manifest.get(key), str) or not 1 <= len(manifest[key].strip()) <= 1000:
+            raise ManifestFormatError(f"请填写{label}（{key}），最多 1000 个字符，不能只填空格")
     fields = validate_inputs(manifest)
     if manifest["type"] == "skill":
         name = skill_header(files.get("SKILL.md", b""))["name"]
