@@ -69,7 +69,7 @@ def secure_origin():
         raise ClientError("市场地址须使用 HTTPS，本机测试可用 HTTP")
 
 
-def api(path, body=None, authenticated=True, binary=False, content_type="application/json"):
+def api(path, body=None, authenticated=True, binary=False, content_type="application/json", method=None):
     secure_origin()
     headers = {}
     if authenticated:
@@ -81,7 +81,7 @@ def api(path, body=None, authenticated=True, binary=False, content_type="applica
         headers["Content-Type"] = content_type
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
-    request = Request(SERVER + "/api" + path, body, headers)
+    request = Request(SERVER + "/api" + path, body, headers, method=method)
     try:
         if use_tailnet() or urlsplit(SERVER).hostname in ("127.0.0.1", "localhost", "::1"):
             from urllib.request import ProxyHandler
@@ -287,8 +287,11 @@ def login_browser(code, enabled, loopback):
             listener.server_close()
 
 
-def login(publish=False, no_browser=False):
-    info = api("/device/start", {"name": socket.gethostname()[:100], "publish": publish}, authenticated=False)
+def login(publish=False, no_browser=False, manage_access=False):
+    data = {"name": socket.gethostname()[:100], "publish": publish, "manage_access": manage_access}
+    info = api("/device/start", data, authenticated=False)
+    if manage_access and info.get("manage_access") is not True:
+        raise ClientError("市场不支持资源权限管理授权，请升级服务端")
     interval = info["interval"]
     deadline = time.monotonic() + 300
     auto = not no_browser and sys.stdin.isatty() and not os.getenv("SSH_CONNECTION")
@@ -317,8 +320,10 @@ def login(publish=False, no_browser=False):
                 if listener.proof:
                     continue
                 print("未收到本机回调，改用新的手动设备码。")
-                return login(publish, no_browser=True)
+                return login(publish, no_browser=True, manage_access=manage_access)
             if reply["status"] == "approved":
+                if manage_access and reply.get("manage_access") is not True:
+                    raise ClientError("市场未授予资源管理权限，已保留原登录。请确认服务端版本后重试")
                 with lock():
                     save_json(session_path(SERVER), {"origin": SERVER, "token": reply["token"]})
                     forget_legacy(SERVER)
@@ -1228,7 +1233,7 @@ def push(args):
         fields["scope"] = chosen
     else:
         if chosen and chosen != context["scope"]:
-            raise ClientError("新版继承 " + context["scope"] + "，修改范围请使用网页")
+            raise ClientError("新版继承 " + context["scope"] + "，修改范围请使用 agpm access set 或网页")
         if context.get("has_shares") and not chosen:
             raise ClientError(f"新版将继承现有分享链接和团队授权，请加 --access {context['scope']} 确认")
         if context["scope"] == "platform" and not chosen:
@@ -1255,6 +1260,41 @@ def push(args):
     print(f"{tenant}/{result['name']}@{result['version']} · {status} · {result['scope']}")
 
 
+def access_command(args):
+    tenant = args.plugin.partition("/")[0]
+    name, version = coordinates(args.plugin, tenant)
+    if version or "/" not in args.plugin:
+        raise ClientError("请指定 tenant/name，范围适用于整个资源")
+    path = f"/t/{tenant}/plugins/{name}/access"
+    state = api(path)
+    shares = state["sharingState"]
+    published = sum(v["status"] == "published" for v in state["versions"])
+    print(f"{SERVER} · {args.plugin} · {state['scope']} · 修订号 {state['revision']}"
+          + (" · 已隐藏" if state["hidden"] else ""))
+    print(f"在架版本 {published} · 有效链接 {len(shares['links'])} · 团队授权及邀请 {len(shares['grants'])}"
+          f" · 协作者 {len(state['maintainers'])}")
+    if args.operation == "get":
+        return
+    if args.scope == state["scope"] and not args.revoke_all:
+        print("范围未变化")
+        return
+    public = args.scope == "platform" and state["scope"] != "platform"
+    print(f"改为 {args.scope}，影响全部在架及后续版本。"
+          + ("关闭全部链接并撤销团队授权和邀请。" if args.revoke_all else "保留已有分享。"), flush=True)
+    if public:
+        print("所有登录账号（含外部账号）都可下载完整归档。", flush=True)
+        if not args.confirm_platform:
+            raise ClientError("扩大到平台公开需显式指定 --confirm-platform")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise ClientError("非交互操作请核对范围后指定 --yes")
+        if input("确认修改？[y/N] ").strip().lower() not in ("y", "yes"):
+            raise ClientError("已取消")
+    result = api(path, dict(scope=args.scope, revision=state["revision"], revoke_all=args.revoke_all,
+                            confirm_platform=public), method="PUT")
+    print(f"已保存 {result['scope']} · 修订号 {result['revision']}")
+
+
 def main():
     parser = build_parser()
     args = parser.parse_args()
@@ -1274,7 +1314,9 @@ def main():
             if not args.tenant:
                 raise ClientError("请指定 --tenant 或为该市场设置默认团队")
         if args.action == "login":
-            login(args.publish, args.no_browser)
+            login(args.publish, args.no_browser, args.manage_access)
+        elif args.action == "access":
+            access_command(args)
         elif args.action == "push":
             push(args)
         elif args.action == "logout":

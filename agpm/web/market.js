@@ -662,7 +662,8 @@ async function show(next, adminView, reviewSource = tenant(), directoryState) {
     const sessions = await api("/sessions");
     dialog("已授权设备", sessions.map(item =>
       `<div class="line"><strong>${escape(item.label || "CLI")}</strong>
-      · ${item.kind === "cli-release" ? "可创建和发布" : item.kind === "cli-publish" ? "可提交版本" : "可安装"}
+      · ${item.kind === "cli-release-access" ? "可创建和发布、管理本人资源范围" :
+          item.kind === "cli-access" ? "可管理本人资源范围" : item.kind === "cli-release" ? "可创建和发布" : item.kind === "cli-publish" ? "可提交版本" : "可安装"}
       · ${escape(new Date(item.expires * 1000).toLocaleString())} 到期，使用后自动续期
       <button data-revoke="${escape(item.id)}">撤销授权</button></div>`).join("") || "<p>没有有效的设备授权</p>");
     for (const button of $("drawer").querySelectorAll("[data-revoke]")) {
@@ -1591,14 +1592,15 @@ function device(pending = null) {
     });
     if (!form.isConnected || !$("sheet").open || revision !== inspection) return;
     $("deviceInfo").innerHTML = `<div class="hint">设备 <b>${escape(entry.name)}</b> · ${escape(code)}<br>
-      允许读取和安装本人有权限的资源${entry.publish ? "，以及按团队权限创建资源、直接发布本人资源和提交共同维护的版本" : ""}。</div>
+      允许读取和安装本人有权限的资源${entry.publish ? "，以及按团队权限创建资源、直接发布本人资源和提交共同维护的版本" : ""}。
+      ${entry.manage_access ? "<strong>允许更改本人资源全部在架及后续版本的范围，包括平台公开、关闭链接和撤销团队授权及邀请。</strong>" : ""}</div>
       <button id="accept" class="primary">确认授权</button><button id="deny">拒绝</button>`;
     for (const [id, action] of [["accept", "approve"], ["deny", "deny"]]) {
       $(id).onclick = task(async () => {
         if (!form.isConnected || revision !== inspection) return;
         $("accept").disabled = $("deny").disabled = form.elements.code.disabled = true;
         const result = await post("/device/approve", {
-          code, action, account:user.username, direct:entry.publish, loopback:!!pending
+          code, action, account:user.username, direct:entry.publish, manage_access:entry.manage_access, loopback:!!pending
         }).catch(error => {
           if (form.isConnected) $("accept").disabled = $("deny").disabled = form.elements.code.disabled = false;
           throw error;

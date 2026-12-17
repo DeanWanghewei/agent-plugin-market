@@ -33,7 +33,7 @@ def check(directory, origin):
         unnecessary = []
         page.on("request", lambda r: unnecessary.append(r.url) if r.url.endswith("/api/client") else None)
         for publish in (False, True):
-            session = pool.submit(cli.login, publish)
+            session = pool.submit(cli.login, publish, manage_access=publish)
             try:
                 page.goto(browser_urls.get(timeout=5))
                 if publish:
@@ -46,6 +46,7 @@ def check(directory, origin):
                 expect(page.locator("#accept")).to_be_visible()
                 expect(page.locator("#approve")).to_be_hidden()
                 assert ("直接发布" in page.locator("#deviceInfo").inner_text()) == publish
+                assert ("关闭链接和撤销团队授权" in page.locator("#deviceInfo").inner_text()) == publish
                 page.click("#accept")
                 expect(page.locator("body")).to_contain_text("已收到授权")
                 session.result(timeout=5)
@@ -72,6 +73,10 @@ def check(directory, origin):
     with patch.object(sys, "argv", ["agpm", "push", "team/issue-summary", "--access", "restricted", "--manifest", str(manifest),
                                    "--bundle", str(bundle)]):
         assert cli.main() == 0
+    for scope in ("team", "restricted"):
+        with patch.object(sys, "argv", ["agpm", "access", "set", "team/issue-summary", "--scope", scope, "--yes"]):
+            assert cli.main() == 0
+        assert cli.api("/t/team/plugins/issue-summary/access")["scope"] == scope
     assert cli.api("/t/team/plugins/issue-summary/latest")["version"] == "1.0.0"
     with sync_playwright() as pw:
         browser = pw.chromium.launch()

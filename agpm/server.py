@@ -108,6 +108,7 @@ with database(write=True) as db:
         db.execute("ALTER TABLE devices ADD COLUMN can_push INTEGER NOT NULL DEFAULT 0")
     for table, column, definition in (("releases", "base_version", "TEXT"),
                                       ("sessions", "label", "TEXT DEFAULT ''"),
+                                      ("devices", "manage_access", "INTEGER NOT NULL DEFAULT 0"),
                                       ("devices", "proof", "TEXT"),
                                       ("devices", "denied", "INTEGER DEFAULT 0")):
         if column not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
@@ -208,7 +209,10 @@ def issue(db, user, kind, label=""):
     return token
 
 
-def actor(db, request, web=False, push=False):
+DIRECT_PUBLISH = ("cli-release", "cli-release-access")
+
+
+def actor(db, request, web=False, push=False, manage_access=False):
     auth = request.headers.get("authorization", "")
     token = auth[7:] if auth.startswith("Bearer ") else request.cookies.get("agpm_session", "")
     row = db.execute("SELECT * FROM sessions WHERE hash=? AND expires>?", (token_hash(token), time.time())).fetchone()
@@ -216,7 +220,10 @@ def actor(db, request, web=False, push=False):
         raise HTTPException(401, "请登录")
     if web and row["kind"] != "web":
         raise HTTPException(403, "请使用浏览器")
-    if push and (row["kind"] not in ("cli-publish", "cli-release") or not auth.startswith("Bearer ")):
+    if manage_access and row["kind"] != "web" and (
+            row["kind"] not in ("cli-access", "cli-release-access") or not auth.startswith("Bearer ")):
+        raise HTTPException(403, "请运行 agpm login --manage-access 并授权设备")
+    if push and (row["kind"] not in ("cli-publish", *DIRECT_PUBLISH) or not auth.startswith("Bearer ")):
         raise HTTPException(403, "请先运行 agpm login --publish 并授权设备")
     request.state.session_kind = row["kind"]
     # Avoid writing for every request during bursts. Never recreate a revoked session.
@@ -600,13 +607,14 @@ def grant_admin(tenant: str, request: Request, body: dict):
 @app.post("/api/device/start")
 def device_start(request: Request, body: dict):
     rate(request, "device", 15)
+    manage = body.get("manage_access") is True
     name, token, code = field(body, "name", 100), secrets.token_urlsafe(32), secrets.token_hex(4).upper()
     with database(write=True) as db:
         db.execute("DELETE FROM devices WHERE expires <= ?", (time.time(),))
-        db.execute("INSERT INTO devices(token,code,name,expires,can_push) VALUES (?,?,?,?,?)",
-                   (token_hash(token), token_hash(code), name, time.time() + 300, int(body.get("publish") is True)))
+        db.execute("INSERT INTO devices(token,code,name,expires,can_push,manage_access) VALUES (?,?,?,?,?,?)",
+                   (token_hash(token), token_hash(code), name, time.time() + 300, int(body.get("publish") is True), manage))
     return {"device_code": token, "user_code": code, "interval": 3, "verification_uri": ORIGIN + "/#device",
-            "loopback": True}
+            "loopback": True, "manage_access": manage}
 
 
 @app.post("/api/device/approve")
@@ -620,20 +628,24 @@ def device_approve(request: Request, body: dict):
         user = actor(db, request, web=True)
         if "account" in body and body["account"] != user:
             raise HTTPException(409, "浏览器登录账号已改变，请刷新后重新授权")
-        row = db.execute("SELECT name,can_push FROM devices WHERE code=? AND expires>? AND user IS NULL AND denied=0", (code, time.time())).fetchone()
+        row = db.execute("SELECT name,can_push,manage_access FROM devices WHERE code=? AND expires>? AND user IS NULL AND denied=0", (code, time.time())).fetchone()
         if not row:
             raise HTTPException(404, "设备码已失效")
         if action == "deny":
             db.execute("UPDATE devices SET denied=1 WHERE code=?", (code,))
-        result = {"name": row["name"], "publish": bool(row["can_push"])}
+        result = {"name": row["name"], "publish": bool(row["can_push"]), "manage_access": bool(row["manage_access"])}
         if action == "approve":
             # Only an explicit confirmation in the new UI grants direct publication.
             scope = 2 if row["can_push"] and body.get("direct") is True else row["can_push"]
+            if row["manage_access"] and (body.get("manage_access") is not True or scope == 1):
+                raise HTTPException(409, "请刷新页面并明确确认资源权限管理授权")
             proof = None
             if body.get("loopback") is True:
                 result["proof"] = secrets.token_urlsafe(32)
                 proof = token_hash(result["proof"])
-            db.execute("UPDATE devices SET user=?,can_push=?,proof=? WHERE code=?", (user, scope, proof, code))
+            # A legacy approver can set user without confirming the new permission.
+            db.execute("UPDATE devices SET user=?,can_push=?,proof=?,manage_access=? WHERE code=?",
+                       (user, scope, proof, 2 if row["manage_access"] else 0, code))
         return result
 
 
@@ -658,7 +670,12 @@ def device_token(body: dict):
             return {"status": "pending"}
         db.execute("DELETE FROM devices WHERE token=?", (token,))
         kind = ("cli", "cli-publish", "cli-release")[row["can_push"]]
-        return {"status": "approved", "token": issue(db, row["user"], kind, row["name"])}
+        if row["manage_access"] not in (0, 2):
+            return {"status": "denied"}
+        if row["manage_access"] == 2:
+            kind = "cli-release-access" if row["can_push"] == 2 else "cli-access"
+        return {"status": "approved", "token": issue(db, row["user"], kind, row["name"]),
+                "manage_access": row["manage_access"] == 2}
 
 
 @app.get("/api/examples/issue-summary.zip")
@@ -728,7 +745,7 @@ def authorize_submission(db, request, tenant, name, device):
     membership = publication_role(db, tenant, user)
     owner = db.execute("SELECT owner FROM plugin_owners WHERE tenant=? AND name=?", (tenant, name)).fetchone()
     if owner is None:
-        if device and request.state.session_kind != "cli-release":
+        if device and request.state.session_kind not in DIRECT_PUBLISH:
             raise HTTPException(403, "创建资源请重新运行 agpm login --publish 确认发布权限")
         if membership not in ("admin", "publisher"):
             raise HTTPException(403, "只有发布者或团队管理员可以创建插件")
@@ -738,7 +755,7 @@ def authorize_submission(db, request, tenant, name, device):
         raise HTTPException(403, "只有所有者或协作者可以提交新版本")
     if hidden(db, tenant, name):
         raise HTTPException(409, "资源已被管理员隐藏，恢复后才能发布")
-    direct = (owner is None or owner["owner"] == user) and (not device or request.state.session_kind == "cli-release")
+    direct = (owner is None or owner["owner"] == user) and (not device or request.state.session_kind in DIRECT_PUBLISH)
     return user, direct
 
 

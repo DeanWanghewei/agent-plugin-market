@@ -30,6 +30,12 @@
 <p>平台管理员进入「系统设置 → 用户管理」，可按姓名、账号、团队标识或角色搜索，并按账号状态筛选。停用和恢复都需要填写理由。停用会撤销所有会话和个人领取权限。恢复前请复核原角色，恢复后需要重新登录。</p>
 <p>通过系统设置顶部切换当前团队，团队管理员在「成员管理」添加成员、修改角色或移除成员。团队管理员在「基本设置」中分别开启入队申请和共享邀请，在「入队审批」中处理加入申请，在「共享邀请」中接受、拒绝或退订共享。</p>
 <p>首次发布默认平台公开，所有可登录的账号（含外部账号）都可查看和下载。选「本团队」限来源团队，选「受限」限维护人员及另行获授权的人。管理员和审阅者仍可审查。已有资源更新沿用原范围，变更范围会影响所有在架版本。</p>
+<h3>用 CLI 调整已有资源范围</h3>
+<p>资源所有者使用以下命令。需要同时发布时，登录时加 <code>--publish</code>。登录会替换本机该市场的当前会话。</p>
+<pre>agpm login --manage-access
+agpm access get team/demo
+agpm access set team/demo --scope team</pre>
+<p>将 team/demo 换成来源团队和资源名，不带版本。可选 team、restricted 或 platform。默认保留额外分享，加 <code>--revoke-all</code> 同时关闭全部链接并撤销团队授权和邀请，协作者保留。脚本须加 <code>--yes</code>，改为平台公开另需 <code>--confirm-platform</code>。旧市场请在网页「分享与权限 → 基础权限」调整。</p>
 <p>「全部资源」汇总你能看到的所有资源，包含个人领取和团队授权。「我管理的」只显示你拥有或参与维护的资源。可搜索来源团队、资源标识、标题或描述，按最近更新、名称等排序。在排序旁切换列表和卡片，浏览器会记住选择。平台管理员在「系统设置 → 系统升级」检查更新、升级或回退。</p>
 <p>点资源名称进入详情。所有者可直接点「协作者」，输入对方的平台登录账号，选择「添加协作者」，也可以在这里移除。协作者可查看历史归档和提交升级，发布由所有者确认。</p>
 <p>「复制地址」生成普通地址，接收人需已有使用权。从市场列表或普通地址打开详情时，「概览」默认展示最新在架版本的更新说明。有多个在架版本时，可在「历史版本」按从新到旧的顺序查看旧版说明。查看历史不会切换使用版本。要下载或安装旧版，请回到「概览」，在「使用版本」中选择版本，核对更新说明后下载 ZIP 或复制安装提示语。「复制固定版本链接」始终指向所选版本，链接本身不增加权限。所有者可从资源详情或版本管理中的资源标题栏打开「分享与权限」。在「链接分享」中为非公开资源生成限时授权链接，或在「团队授权」中邀请最多 50 个团队。「基础权限」影响全部在架版本和后续版本，默认保留已有分享。邀请须在 7 天内接受。新旧授权均覆盖该资源的所有在架版本和后续版本，引用的其他资源需单独授权。分享前检查整个 ZIP、清单和脚本。</p>
@@ -53,8 +59,8 @@
 <p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。登录后点击「客户端」选择 npm 并下载同版本安装包，按上文核对页面 SHA-256 后，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
 <pre>client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.7.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.7.0.tgz"
+cp ./agent-plugin-market-0.8.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.8.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
 agpm doctor</pre>

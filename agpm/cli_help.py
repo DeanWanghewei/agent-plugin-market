@@ -93,7 +93,23 @@ def build_parser():
     signin = scoped("login", "在本机终端授权登录", "login --market work",
                     "浏览器无法打开时用 --no-browser 手动授权。登录后用 agpm whoami 核对账号。")
     signin.add_argument("--publish", action="store_true", help="申请发布权限，供创建、更新或提交共同维护版本使用")
+    signin.add_argument("--manage-access", action="store_true", help="申请管理本人资源范围和撤销分享，可同时指定 --publish")
     signin.add_argument("--no-browser", action="store_true", help="使用设备码手动授权")
+
+    access = subcommands(scoped("access", "管理本人资源的基础权限", "access get team/demo",
+                                "先运行 agpm login --manage-access。范围覆盖所有在架和后续版本。"), "operation")
+    get_scope = access("get", "查看范围和分享摘要", "access get team/demo",
+                       "需要 agpm login --manage-access。", parents=[selector])
+    set_scope = access("set", "修改资源范围", "access set team/demo --scope team",
+                       "需要 agpm login --manage-access。影响全部在架及后续版本，默认保留已有分享。",
+                       parents=[selector], allow_abbrev=False)
+    for cmd in (get_scope, set_scope):
+        cmd.add_argument("plugin", metavar="tenant/name", help="来源团队和资源名，不含版本号")
+    set_scope.add_argument("--scope", required=True, choices=("restricted", "team", "platform"), help="新的基础范围")
+    set_scope.add_argument("--revoke-all", action="store_true", help="同时关闭全部链接，撤销团队授权和待接受邀请")
+    set_scope.add_argument("--yes", action="store_true", help="跳过交互确认，扩大到平台公开仍需 --confirm-platform")
+    set_scope.add_argument("--confirm-platform", action="store_true", help="明确允许所有登录账号下载，包括外部账号")
+
     plugin = "资源坐标 [tenant/]name[@version]，省略团队时使用 --tenant 或默认团队"
     upload = scoped("push", "创建资源、发布新版本或提交给所有者确认",
                     "push team/demo --access team --manifest plugin.json --bundle plugin.zip",

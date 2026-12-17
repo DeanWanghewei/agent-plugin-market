@@ -67,8 +67,8 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
             raise HTTPException(404, INVALID)
         return policy, release
 
-    def owner(db, request, tenant, name, body=None):
-        user = actor(db, request, web=True)
+    def owner(db, request, tenant, name, body=None, *, allow_cli=False):
+        user = actor(db, request, web=not allow_cli, manage_access=allow_cli)
         if not db.execute(
             """SELECT 1 FROM plugin_owners JOIN members USING(tenant)
             WHERE tenant=? AND name=? AND owner=? AND user=owner AND role IN ('admin','publisher')""",
@@ -83,7 +83,7 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
     @app.get(P + "/access")
     def panel(request: Request, tenant: str, name: str):
         with database(write=True) as db:
-            user, row = owner(db, request, tenant, name)
+            user, row = owner(db, request, tenant, name, allow_cli=True)
             state = summary(db, tenant, name)
             return dict(row) | dict(
                 versions=sorted(legacy_versions(db, tenant, name, state), key=lambda v: version_key(v["version"]), reverse=True),
@@ -110,12 +110,15 @@ def register(app, database, actor, role, log, rate, field, token_hash, origin, v
     @app.put(P + "/access")
     def scope_change(request: Request, tenant: str, name: str, body: dict):
         with database(write=True) as db:
-            user, row = owner(db, request, tenant, name, body)
+            user, row = owner(db, request, tenant, name, body, allow_cli=True)
             scope = field(body, "scope")
             scopes = ["restricted", "team", "platform"]
             revoke = body.get("revoke_all", False)
             if scope not in scopes or type(revoke) != bool:
                 raise HTTPException(422)
+            if (request.state.session_kind != "web" and scope == "platform" and row["scope"] != scope
+                    and body.get("confirm_platform") is not True):
+                raise HTTPException(422, "请明确确认平台公开")
             if (
                 scopes.index(scope) > scopes.index(row["scope"])
                 and db.execute("SELECT 1 FROM plugin_hides WHERE tenant=? AND name=?", (tenant, name)).fetchone()

@@ -18,6 +18,18 @@
 
 **升级提醒**　原有有效链接、领取记录和已接受的团队授权会直接覆盖同一资源的全部在架及后续版本。待接受邀请仍须对方确认。下架单个版本不会终止整项授权。要停止分享，请关闭链接或撤销团队授权。
 
+## 用 CLI 管理已有资源的范围
+
+资源所有者在浏览器确认设备权限后，可在终端逐项操作。每次登录会替换本机该市场的当前会话，需要同时发布时用 `agpm login --manage-access --publish`。仅有发布权限的设备不能改范围。
+
+```sh
+agpm login --manage-access
+agpm access get team/demo
+agpm access set team/demo --scope team
+```
+
+把 `team/demo` 换成来源团队和资源标识，不带版本。范围可选 `team`、`restricted`、`platform`，影响全部在架和后续版本。默认保留链接及团队授权。加 `--revoke-all` 同时关闭所有链接、撤销团队授权和待接受邀请，协作者保留。非交互需加 `--yes`，扩大到平台公开还须加 `--confirm-platform`，所有登录账号都可下载。若权限或版本发生变化，请重新查看后确认。旧市场请使用网页的「分享与权限 → 基础权限」。
+
 ## 分享和使用资源
 
 在「资源市场 → 发布资源 → 在线编辑」选择类型，填写标识、版本、标题和说明。可以直接粘贴正文、插入示例或从本地文本文件填入。「复制地址」生成整项资源的普通地址，接收人需要已有使用权。从市场列表或普通地址打开详情时，「概览」默认展示最新在架版本的更新说明。有多个在架版本时，可在「历史版本」按从新到旧的顺序查看旧版说明。切换「使用版本」会同时更新概览中的说明、正文、安装命令和 ZIP 下载。「复制固定版本链接」可让有权限的人打开指定版本，下架后不会自动改用新版。正文可直接复制、导出 Markdown 或下载带清单的 ZIP。使用 `agpm export data/demo-role@1.0.0` 可将校验过签名和摘要的正文输出到标准输出。只有 Skill 和 MCP 使用 `agpm install` 安装。
@@ -81,8 +93,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.7.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.7.0.tgz"
+cp ./agent-plugin-market-0.8.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.8.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
