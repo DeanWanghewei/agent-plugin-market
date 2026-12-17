@@ -301,6 +301,31 @@ def check(directory, origin):
         doc, = search("--tag", "文档", "--type", "role")
         assert doc["action"] == "export" and doc["ref"] == "team/story@1.0.1", doc
         assert subprocess.check_output([*command, doc["action"], doc["ref"]], env=env) == b"Updated"
+        # Owner updates preserve untouched tags, replace the full set or explicitly clear it.
+        owner.click('[data-route="market"]')
+        for before, edit, after in [
+            ("测试，文档，场景", None, ["测试", "文档", "场景"]),
+            ("测试，文档，场景", "大数据、测试,SQL，sql", ["大数据", "测试", "SQL"]),
+            ("大数据，测试，SQL", "大数据，SQL", ["大数据", "SQL"]),
+            ("大数据，SQL", "", []),
+        ]:
+            owner.get_by_role("button", name="Story", exact=True).click()
+            owner.click("#resourceMenu summary")
+            owner.click("#newVersion")
+            tags = owner.locator('#upload [name="tags"]')
+            expect(tags).to_have_value(before)
+            if edit is not None:
+                tags.fill(edit)
+            owner.fill('#upload [name="release_notes"]', "修订正文")
+            with owner.expect_request("**/v2/releases") as submitted:
+                owner.click("#submitVersion")
+            payload = submitted.value.post_data_buffer.decode()
+            assert ('name="clear_tags"' in payload) == (edit == "")
+            assert ('name="tags"' in payload) == bool(edit)
+            owner.click("#returnMine")
+            story, = search("--type", "role", "story")
+            assert story["tags"] == after, story
+        assert search("--tag", "大数据", "--type", "role") == []
         owner.click('[data-route="settings"]')
         owner.click('[data-view="accounts"]')
         owner.fill("#directoryQuery", "guest")

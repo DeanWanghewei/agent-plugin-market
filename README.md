@@ -6,7 +6,9 @@
 
 登录后默认进入「全部资源」，可查看平台公开、本团队可见、已领取、团队授权和自己管理的资源。切换到「我管理的」只显示本人拥有或作为协作者维护的资源。可按名称、描述、标签或来源团队标识搜索。点击类型下方的标签筛选，选中多个标签时只显示同时具备这些标签的资源。排序旁可切换列表和卡片，浏览器会记住选择。未加入团队也能领取链接。
 
-所有者可在发布时填写「大数据，测试」等标签，也可在详情点「编辑标签」，留空保存即可清除。每项最多 10 个标签，每个最多 32 字，英文不区分大小写。标签对能查看资源的用户可见，全部版本共用，修改无需发版。使用 agpm 0.10.0 及以上直接发布时可重复传入 `--tag 大数据 --tag 测试`，填写会替换整组标签，省略会保留原标签。
+所有者可在发布时填写多个标签，如「大数据，测试，SQL」。用中英文逗号或顿号分隔，每项最多 10 个标签，每个最多 32 字，英文不区分大小写。标签对能查看资源的用户可见，全部版本共用。
+
+从 0.11.0 起，网页更新资源会自动填入原标签。不修改就保留，删掉部分只保留剩余标签，全部删掉并成功发布就清空。只改标签可直接在详情点「编辑标签」，无需发版。协作者提交新版不会改变标签。使用 agpm 0.10.0 及以上直接发布时可重复传入 `--tag 大数据 --tag 测试`，填写会替换整组标签，省略会保留原标签。
 
 在「系统设置 → 我的团队」申请创建或加入团队，平台管理员审批建队，团队管理员审批入队。团队的入队目录与共享邀请分别开启，默认都关闭。退队或降权前需先交接资源并保留有效管理员。
 
@@ -104,8 +106,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.10.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.10.0.tgz"
+cp ./agent-plugin-market-0.11.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.11.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'

@@ -192,6 +192,50 @@ class Sharing(unittest.TestCase):
         self.owner.put(edit, json=dict(tags=[], revision=rev)).raise_for_status()
         self.assertEqual(self.dev.get(self.v).json()["tags"], [])
 
+    def test_publish_can_explicitly_clear_only_on_owner_update(self):
+        self.create("team", tags=["大数据", "测试"]).raise_for_status()
+        rev = self.revision()
+        change = dict(intent="update", revision=rev, version="1.1.0", clear_tags="true")
+        self.assertEqual(self.create(name="another", clear_tags="true").status_code, 422)
+        self.assertEqual(self.create(**change, tags=["冲突"]).status_code, 422)
+        self.assertEqual(self.create(**dict(change, version="1.0.0")).status_code, 409)
+        self.assertEqual(self.revision(), rev)
+        self.assertEqual(self.dev.get(self.v).json()["tags"], ["大数据", "测试"])
+
+        self.owner.put(self.p + "/maintainers", json=dict(username="dev", action="add")).raise_for_status()
+        change["base_version"] = "1.0.0"
+        self.assertEqual(self.create(**change).status_code, 409)
+        change["revision"] = self.revision()
+        meta = dict(json.loads(self.owner.get(self.v).json()["descriptor"])["manifest"], version="1.1.0")
+        data = dict(change, manifest=json.dumps(meta), release_notes="更新")
+        blob = self.owner.get(self.v + "/artifact").raise_for_status().content
+        device = self.device(self.owner)
+        reply = device.post(self.root + "/v2/push", data=data, files={"bundle": ("src.zip", blob)})
+        self.assertEqual(reply.status_code, 422)
+        self.assertIn("仅网页更新", reply.json()["detail"])
+        self.assertFalse(self.dev.get(self.p + "/publication-context").json()["direct"])
+        self.assertEqual(self.dev.post(self.root + "/v2/releases", data=dict(data, document="draft")).status_code, 403)
+        self.assertEqual(self.dev.get(self.v).json()["tags"], ["大数据", "测试"])
+        self.create(**change).raise_for_status()
+        self.assertEqual(self.dev.get(self.v).json()["tags"], [])
+        self.assertEqual(self.dev.get("/api/catalog?visible=true&brief=true&tag=测试").json(), [])
+        self.assertEqual(self.dev.get(self.p + "/latest").json()["version"], "1.1.0")
+
+    def test_preview_supplies_only_owners_current_resource_tags(self):
+        self.create(tags=["大数据", "测试"]).raise_for_status()
+        blob = self.owner.get(self.v + "/artifact").raise_for_status().content
+
+        def preview(client):
+            reply = client.post(self.root + "/preview", files={"bundle": ("src.zip", blob)})
+            return reply.raise_for_status().json()["choices"][0]
+
+        choice = preview(self.owner)
+        self.assertEqual(choice["tags"], ["大数据", "测试"])
+        self.assertEqual(choice["revision"], self.revision())
+        self.assertNotIn("tags", preview(self.peer))
+        self.owner.put(self.p + "/maintainers", json=dict(username="dev", action="add")).raise_for_status()
+        self.assertNotIn("tags", preview(self.dev))
+
     def test_catalog_tag_search_before_pagination(self):
         self.create(intent="create", scope="platform", tags=["测试", "SQL"]).raise_for_status()
         self.create(name="alpha", intent="create", scope="team", tags=["测试"]).raise_for_status()

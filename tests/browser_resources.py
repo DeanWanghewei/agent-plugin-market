@@ -39,11 +39,13 @@ def market(route):
         return route.fulfill(json=dict(descriptor=json.dumps(dict(item,manifest=meta)),owned=True))
     if url.path.endswith("/team-demo/publication-context"):
         return route.fulfill(json=dict(intent="create"))
+    if url.path.endswith("/collab/publication-context"):
+        return route.fulfill(json=dict(intent="update", scope="team", direct=False, revision=1, tags=["只读"]))
     if url.path == "/api/share/preview":
         assert route.request.post_data_json == {"token":"same-page"}
         return route.fulfill(json=dict(prompt,tenant="one",expires_at=2000000000))
     if url.path.endswith("/publication-context"):
-        return route.fulfill(json=dict(intent="update",scope="team",revision=1,base_version="1.0.0"))
+        return route.fulfill(json=dict(intent="update",scope="team",revision=1,base_version="1.0.0",tags=["大数据", "测试"]))
     if url.path.endswith("/releases"):
         return route.fulfill(json={"status": "published"})
     return fixture(route)
@@ -86,6 +88,7 @@ def check(page):
     page.click("#newVersion")
     expect(page.locator('[name="document"]')).to_have_value(body)
     expect(page.locator('[name="version"]')).to_have_value("1.3.4")
+    expect(page.locator('#upload [name="tags"]')).to_have_value("大数据，测试")
     page.click("#close")
     page.click('[data-kind="team"]')
     page.click("#publish")
@@ -155,8 +158,37 @@ def check(page):
     expect(page.locator("#notice")).to_contain_text("已发布")
     page.click("#publish")
     page.click("#readSource")
-    page.fill('[name="slug"]', "existing")
+    slug = page.locator('#upload [name="slug"]')
+    tags = page.locator('#upload [name="tags"]')
+    slug.fill("team-demo")
     page.fill('[name="title"]', "更新")
+    tags.fill("草稿标签")
+    slug.fill("existing")
+    slug.press("Tab")
+    expect(tags).to_have_value("大数据，测试")
+    slug.fill("collab")
+    slug.press("Tab")
+    expect(page.locator("#submitHint")).to_contain_text("从此版本更新")
+    expect(page.locator("#submitVersion")).to_be_hidden()
+    expect(tags).to_be_hidden()
+    # A slower response for a previously selected resource must not change this draft.
+    pending = []
+    for name in ("delayed", "denied"):
+        endpoint = f"**/{name}/publication-context"
+        page.route(endpoint, lambda route: pending.append(route), times=1)
+        slug.fill(name)
+        with page.expect_request(endpoint):
+            slug.press("Tab")
+        expect(tags).not_to_be_editable()
+    slug.fill("existing")
+    slug.press("Tab")
+    expect(tags).to_have_value("大数据，测试")
+    pending.pop().fulfill(status=403, json={"detail": "没有权限"})
+    pending.pop().fulfill(json=dict(intent="update", scope="team", revision=99, tags=["过期"]))
+    page.wait_for_load_state("networkidle")
+    expect(tags).to_have_value("大数据，测试")
+    expect(page.locator("#dialogError")).to_be_empty()
+    tags.fill("")
     page.fill('#upload [name="description"]', "团队写作")
     page.click("#insertTemplate")
     page.fill('[name="release_notes"]', "改进示例")
@@ -166,6 +198,7 @@ def check(page):
     payload = request.value.post_data_buffer.decode()
     for key, value in [("intent","update"),("revision","1"),("base_version","1.0.0")]:
         assert f'name="{key}"\r\n\r\n{value}' in payload
+    assert 'name="clear_tags"\r\n\r\ntrue' in payload and 'name="tags"' not in payload
     page.click('[data-route="market"]')
     page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text } }")
     for kind in ("team", "workflow", "rule", "agent", "role"):
@@ -357,7 +390,8 @@ def check_maintainers(page):
         if path.endswith("/preview"):
             return route.fulfill(json=dict(origin={"kind": "zip"}, token="sample",
                                            choices=[dict(descriptor, folder="", suggestion="1.0.1",
-                                                         scope="team",revision=1,current_version="1.0.0", owned=members["username"] == "owner"),
+                                                         scope="team",revision=1,current_version="1.0.0", tags=["SQL", "测试"],
+                                                         owned=members["username"] == "owner"),
                                                 dict(descriptor, folder="other", manifest=dict(meta, name="other"))]))
         if path.endswith("/releases"):
             return route.fulfill(status=409, json={"detail": "原版本已变化"})
@@ -447,14 +481,22 @@ def check_maintainers(page):
     page.set_input_files("#zip input", {"name": "test.zip", "mimeType": "application/zip", "buffer": b"test"})
     page.click("#readSource")
     page.fill('[name="release_notes"]', "内部说明")
+    expect(page.locator('#upload [name="tags"]')).to_have_value("SQL，测试")
+    page.fill('#upload [name="tags"]', "修改")
     page.select_option('[name="folder"]', "other")
+    expect(page.locator('#upload [name="tags"]')).to_have_value("")
     expect(page.locator('[name="release_notes"]')).to_have_value("", timeout=1000)
     page.select_option('[name="folder"]', "")
+    expect(page.locator('#upload [name="tags"]')).to_have_value("SQL，测试")
+    page.fill('#upload [name="tags"]', "")
     page.fill('[name="release_notes"]', "改进示例")
     with page.expect_request("**/releases") as request:
         page.click("#submitVersion")
     payload = request.value.post_data_buffer.decode()
     assert 'name="base_version"\r\n\r\n1.0.0' in payload and "publish_now" in payload
+    assert 'name="clear_tags"\r\n\r\ntrue' in payload and 'name="tags"' not in payload
+    expect(page.locator("#dialogError")).to_contain_text("原版本已变化")
+    expect(page.locator('#upload [name="tags"]')).to_have_value("")
     members.update(username="dev", role="member")
     # A newer release between opening the document and editing must not
     # silently substitute a different base for the collaborator's draft.

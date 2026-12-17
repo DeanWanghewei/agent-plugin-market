@@ -824,6 +824,8 @@ def preview(tenant: str, request: Request, repository: str = Form(""), ref: str 
                 choice["suggestion"] = suggest_version(versions[name])
                 choice["current_version"] = published_version(versions[name])
                 choice["owned"] = versions[name][0]["owner"] == user
+                if choice["owned"]:
+                    choice["tags"] = sharing.resource_tags(db, tenant, name)
     return {"token": token, "origin": origin, "choices": choices}
 
 
@@ -992,12 +994,12 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
 @app.get("/api/t/{tenant}/plugins/{name}/publication-context")
 def publication_context(tenant: str,name: str,request: Request):
     with database(write=True) as db:
-        authorize_submission(db,request,tenant,name,request.headers.get("authorization","").startswith("Bearer "))
+        _, direct = authorize_submission(db, request, tenant, name, request.headers.get("authorization","").startswith("Bearer "))
         if not db.execute("SELECT 1 FROM plugin_owners WHERE tenant=? AND name=?",(tenant,name)).fetchone():
             return {"intent":"create","tags":[]}
         row = access.policy(db,tenant,name)
         return {"intent":"update","scope":row["scope"],"revision":row["revision"],
-                "tags":sharing.resource_tags(db,tenant,name),
+                "tags":sharing.resource_tags(db,tenant,name), "direct":direct,
                 "has_shares":any(sharing.summary(db,tenant,name).values()),
                 "base_version":published_version(db.execute("SELECT version,status FROM releases WHERE tenant=? AND name=?",(tenant,name)))}
 
@@ -1008,10 +1010,16 @@ def upload_v2(tenant: str, request: Request, manifest: str = Form(...), bundle: 
               source: str = Form(""), preview_token: str = Form(""), folder: str = Form(""), publish_now: bool = Form(False),
               document: str | None = Form(None), base_version: str | None = Form(None), intent: str = Form(...),
               scope: str = Form(""), revision: int | None = Form(None), confirmed_scope: str = Form(""),
-              release_notes: str = Form(""), tags: list[str] | None = Form(None)):
+              release_notes: str = Form(""), tags: list[str] | None = Form(None), clear_tags: bool = Form(False)):
     device = request.url.path.endswith("/push")
     if device and (not bundle or source or preview_token or document is not None):
         raise HTTPException(422)
+    if clear_tags:
+        if device or intent != "update" or tags is not None:
+            raise HTTPException(422, "仅网页更新资源时可清空标签，不能同时填写标签")
+        # Omission keeps the old set. An explicit empty list uses the same owner,
+        # revision and transaction checks as replacing the tags.
+        tags = []
     return submit(tenant,request,manifest,bundle,source,device,preview_token,folder,publish_now,document,base_version,
                   (intent,scope,revision,confirmed_scope), release_notes, tags)
 

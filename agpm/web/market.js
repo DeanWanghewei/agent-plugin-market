@@ -1867,7 +1867,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       </label>
       <label class="field">显示名称（必填，最多 1000 字）<input name="title" maxlength="1000" required></label>
       <label class="field">功能说明（必填，最多 1000 字）<textarea name="description" maxlength="1000" required></textarea></label>
-      ${tagInput("更新时填写会替换整项资源的标签，留空保留原标签。")}
+      ${tagInput("所有版本共用。更新时自动填入已有标签，全部删除后发布即可清空。")}
       ${editorMarkup()}
       <details id="bundleFiles"><summary id="fileCount"></summary><ul id="fileList"></ul></details>
       <p id="permissions" class="source"></p>
@@ -1878,11 +1878,19 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       <p id="submitHint">${proposal ? "由资源所有者确认后发布。" : "请核对文件、权限和使用范围。"}</p>
     </form>`);
   const sourceForm = $("importForm"), form = $("upload"), fields = form.elements;
-  let preview, editing = false;
+  let preview, editing = false, lookup;
+  let initialTags = "";
+  function fillTags(tags) {
+    resetTagInput(fields.tags, tags);
+    initialTags = fields.tags.value;
+  }
   const audience = $("audience");
   let choice = "platform";
+  const needsSourceVersion = () => editing && !previous && context?.direct === false;
   function showAudience(pending) {
     fields.tags.disabled = fields.tags.closest("label").hidden = pending;
+    fields.tags.readOnly = editing && !context;
+    fields.tags.placeholder = fields.tags.readOnly ? "请先填写资源标识" : "大数据，测试";
     fields.release_notes.required = context?.intent === "update";
     audience.disabled = context?.intent === "update";
     audience.value = context?.scope || choice;
@@ -1891,6 +1899,9 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       restricted:"仅维护人员和另行获授权的人可用。管理员、审阅者仍可审查归档。"};
     $("audienceHelp").textContent = (audience.disabled ? "继承资源权限，已授权的团队和链接领取人也可使用新版。" : "") + notes[audience.value];
     $("submitVersion").textContent = pending ? "提交给所有者" : {platform:"发布到全平台",team:"发布到本团队",restricted:"发布为受限资源"}[audience.value];
+    $("submitVersion").hidden = needsSourceVersion();
+    if (editing) $("submitHint").textContent = needsSourceVersion() ? "协作者请从资源详情的「从此版本更新」提交。" :
+      pending ? "由资源所有者确认后发布。" : "请核对资源范围。";
   }
   audience.onchange = () => { choice = audience.value; showAudience(false); };
   const editor = setupEditor(fields, previous);
@@ -1903,17 +1914,20 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     fields.slug.readOnly = !active || Boolean(previous);
     if (active) {
       editor.change();
-      if (!previous) context = null;
-      showAudience(proposal);
-      $("submitHint").textContent = "请核对资源范围。";
+      showAudience(proposal || context?.direct === false);
     }
     sourceForm.hidden = true;
     form.hidden = false;
   };
   const openEditor = async () => {
-    if (editing) return toggleEditor(true);
+    if (editing) {
+      toggleEditor(true);
+      if (!previous && fields.slug.validity.valid) await lookupDraft(fields.slug.value.trim());
+      return;
+    }
     clearFieldError(fields.version);
-    resetTagInput(fields.tags);
+    if (!previous) context = null;
+    fillTags(proposal ? [] : context?.tags);
     const meta = previous?.manifest;
     if (meta) {
       const {text, suggestion} = await api(releasePath({...meta,sourceTenant:currentTenant}) + "/document?review=true");
@@ -1931,6 +1945,40 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     $("revision").textContent = "在线编辑";
     toggleEditor(true);
   };
+  // An online draft can become an update when the owner types an existing name.
+  // Bind the displayed tags and the eventual write to the same revision.
+  async function lookupDraft(name) {
+    if (context) return;
+    const request = lookup ??= api(publishAPI("/plugins/" + safe(name) + "/publication-context"));
+    const currentDraft = () => lookup === request && form.isConnected && $("sheet").open && revision === routeVersion;
+    fields.tags.placeholder = "正在读取标签…";
+    try {
+      const result = await request;
+      if (!currentDraft()) return;
+      $("dialogError").textContent = "";
+      context = result;
+      fillTags(result.direct === false ? [] : result.tags);
+      showAudience(result.direct === false);
+    } catch (error) {
+      if (!currentDraft()) return;
+      fields.tags.placeholder = "未能读取标签";
+      throw error;
+    } finally {
+      if (lookup === request) lookup = null;
+    }
+  }
+  if (!previous) {
+    fields.slug.oninput = () => {
+      lookup = null;
+      $("dialogError").textContent = "";
+      fillTags([]);
+      context = null;
+      showAudience(false);
+    };
+    fields.slug.onblur = task(() => {
+      if (editing && fields.slug.validity.valid) return lookupDraft(fields.slug.value.trim());
+    });
+  }
   const updateMode = () => {
     const choice = sourceForm.elements.mode.value;
     for (const group of sourceForm.querySelectorAll("fieldset")) {
@@ -1948,9 +1996,9 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     // Replacing values from a preview does not fire input events.
     clearFieldError(fields.slug);
     clearFieldError(fields.version);
-    resetTagInput(fields.tags);
     const pending = previous ? proposal : item.owned === false;
-    if (!previous) context = item.current_version ? {intent:"update",scope:item.scope,revision:item.revision} : null;
+    if (!previous) context = item.current_version ? {intent:"update",scope:item.scope,revision:item.revision,tags:item.tags} : null;
+    fillTags(pending ? [] : context?.tags);
     showAudience(pending);
     $("submitHint").textContent = pending ? "由资源所有者确认后发布。" : "请核对文件、权限和使用范围。";
     if (!previous && item.current_version) {
@@ -1977,6 +2025,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   };
   fields.folder.onchange = fill;
   $("back").onclick = () => {
+    lookup = null;
     form.hidden = true;
     sourceForm.hidden = false;
     $("dialogError").textContent = "";
@@ -1999,8 +2048,8 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       fields.folder.innerHTML = preview.choices.map(({folder,manifest}) =>
         `<option value="${escape(folder)}" ${folder === prior?.folder ? "selected" : ""}>${escape(folder || "根目录")} · ${escape(manifest.name)} (${escape(manifest.type)})</option>`).join("");
       $("revision").textContent = preview.origin.commit ? "已固定提交 " + preview.origin.commit.slice(0,12) : "已读取 ZIP";
-      fill();
       toggleEditor(false);
+      fill();
     } finally {
       delete sourceForm.dataset.busy;
       button.disabled = false;
@@ -2022,22 +2071,25 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       payload.set("folder", fields.folder.value);
     }
     const notes = fields.release_notes.value.trim();
-    if (!fields.tags.disabled) {
-      for (const tag of splitTags(fields.tags.value)) payload.append("tags", tag);
+    if (!fields.tags.disabled && fields.tags.value !== initialTags) {
+      const tags = splitTags(fields.tags.value);
+      for (const tag of tags) payload.append("tags", tag);
+      if (!tags.length && initialTags) payload.set("clear_tags", "true");
     }
     payload.set("release_notes", notes);
     payload.set("manifest", JSON.stringify(manifest));
-    if (previous ? !proposal : editing || current().owned !== false) payload.set("publish_now", "true");
     try {
       if (editing && !previous) {
-        const latest = await api(publishAPI("/plugins/"+safe(manifest.name)+"/publication-context"));
-        if (!form.isConnected || !$("sheet").open || revision !== routeVersion) return;
-        if (latest.intent === "update" && notes) {
-          const shares = latest.has_shares ? "现有授权链接和团队分享也将覆盖新版。" : "";
-          if (!await ask("确认更新", `已有资源 ${manifest.name}（当前版本 ${latest.base_version}），新版继承「${scopes[latest.scope]}」权限。${shares}确认更新？`)) return;
+        await lookupDraft(manifest.name);
+        if (!form.isConnected || form.hidden || !$("sheet").open || revision !== routeVersion ||
+            !context || fields.slug.value.trim() !== manifest.name || !editing) return;
+        if (needsSourceVersion()) return;
+        if (context.intent === "update" && notes) {
+          const shares = context.has_shares ? "现有授权链接和团队分享也将覆盖新版。" : "";
+          if (!await ask("确认更新", `已有资源 ${manifest.name}（当前版本 ${context.base_version}），新版继承「${scopes[context.scope]}」权限。${shares}确认更新？`)) return;
         }
-        context = latest;
       }
+      if (previous ? !proposal : editing || current().owned !== false) payload.set("publish_now", "true");
       if (context?.intent === "update" && !notes) {
         fields.release_notes.focus();
         throw new Error("请填写本次更新说明");
