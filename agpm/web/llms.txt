@@ -1,0 +1,43 @@
+# Agent Hub · 用 agpm 上传本地 Skill
+
+> 先在本机运行 `agpm --version`。优先复用可用的客户端，用 `agpm push` 逐个上传。无需先登录网页，请勿代用户操作浏览器、填写密码或确认设备。
+
+以下 HUB 代表用户指定的市场地址，只取协议、主机和端口。将 HUB 替换为实际地址，所有以 / 开头的路径都从该市场读取。不要使用分享链接、查询参数或其他市场的默认配置。
+
+## 1. 检查本机，缺少或不兼容时才下载
+
+- 若 PATH 中没有 agpm，检查用户已安装的可信版本，包括 ~/.local/share/agent-hub/bin/ 下的版本目录和 ~/.local/share/agent-hub/client/node_modules/.bin/。先核实来源，勿执行未知文件。
+- 用 `agpm push --help` 核对参数。首次指定范围需要 0.2.13 或以上，更新需要 0.4.0 或以上。也可用 `agpm help push --json`。
+- 缺少合适版本时，免登录 GET /api/client。按运行命令的系统选择 platforms 中的 darwin-arm64、linux-amd64（glibc）或 windows-amd64。从同一可信市场 GET /api/client/download/对应平台，先核对文件 SHA-256 与 platforms[平台].descriptor.sha256 一致，再装到用户目录并加入当前终端 PATH。文件名为 agpm（macOS / Linux 需 chmod 700）或 agpm.exe。不要覆盖已有文件。
+- 无匹配独立版时，macOS / Linux 可在 available 为 true 且有 npm.descriptor 时 GET /api/client/download，保存为 npm.descriptor.filename，核对 npm.descriptor.sha256 后按 /guide.html#install 安装。需要 Node.js 18+、Python 3.11+、venv 和 pip。无合适包、摘要不符或安装失败时停止并报告。安装后复查 `agpm --version`。
+
+## 2. 核对目标市场和发布授权
+
+用户终端可能没有 Agent 当前的 PATH。仅在需要用户操作时，给出的命令应使用同一已校验客户端的绝对路径，或附上临时 PATH 设置和 `agpm --version` 复核步骤。不要修改启动文件。
+
+agpm market list
+agpm whoami --market HUB
+
+仅当市场未注册且未通过环境配置时，请用户在本机交互终端运行下行命令，使用空闲别名并与管理员核对签名公钥。受信 Tailscale 内网 HTTP 市场需追加 --tailnet。
+
+agpm market add work HUB
+
+已有发布授权就跳过登录。仅在未登录、会话失效或缺少发布授权时，交给用户本人在终端运行并核对账号、设备码和权限。重新登录会替换本机该市场的当前会话。上传无需申请资源权限管理授权。不要索取凭据。远程终端可追加 --no-browser。
+
+agpm login --market HUB --publish
+
+用户完成后重新运行 `agpm whoami --market HUB` 核对账号和团队。团队角色和设备授权分别检查，首次创建需要发布者或团队管理员角色。
+
+## 3. 每个 Skill 独立打包、推送和报告
+
+只处理用户指定的目录。逐一核对来源团队、名称、版本、可见范围和分发文件。信息不明确时先问用户。每个 Skill 单独准备 plugin.json 和 ZIP。ZIP 根目录直接放 SKILL.md 和必需的相对路径文件，排除密钥、个人配置、符号链接和其他 Skill。清单示例中的 name 必须与 SKILL.md 头部的 name 一致，按实际内容填写 title 和 description。
+
+{"schemaVersion":1,"type":"skill","name":"issue-summary","version":"1.0.0","title":"问题摘要","description":"将工单整理为问题摘要。"}
+
+首次发布需明确 --access。team 限本团队，restricted 限维护和授权范围，platform 对所有登录账号公开（含外部账号）。下例仅适用于用户选择本团队可见的情况，请替换团队、名称和文件路径。
+
+agpm push data/issue-summary --market HUB --access team --manifest plugin.json --bundle issue-summary.zip
+
+更新时递增版本、提供 --release-notes 并沿用原范围。共同维护时加 --base-version 指定开发依据的原版本，无可用版本时填 none。已有分享会被继承。遇到同名冲突或权限错误，先核实再继续，不要自动改名或扩大范围。逐项报告已发布、已提交等待所有者确认、失败或未处理，保留已成功的结果。
+
+更多说明见 /guide.html#skill 和 /guide.html#start。

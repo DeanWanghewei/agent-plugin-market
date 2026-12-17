@@ -496,6 +496,12 @@ textarea{width:100%;min-height:135px;border:1px solid #dfe6e7;border-radius:8px;
 .access-form .wordmark{display:none}
 .access-form h1{font-size:32px;line-height:1.35;margin-bottom:9px}
 .access-form p{font-size:15px}
+#agentHint{margin:20px 0;padding:12px 14px;border:1px solid var(--b);border-radius:9px;background:var(--surface)}
+#agentHint div{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#agentHint a{font-size:13px;text-underline-offset:3px}
+#agentHint p{margin-top:5px;font-size:13px;color:var(--mut);line-height:1.75}
+#agentHint code{white-space:nowrap;color:var(--g)}
+#agentHint ~ #login{margin-top:20px}
 .access-form input{width:100%;height:49px;padding:12px 14px;border-color:#cdd9d8;font-size:15px}
 .access-form input:focus{outline:3px solid #d6f4ea;border-color:#078773}
 #login{margin-top:32px}

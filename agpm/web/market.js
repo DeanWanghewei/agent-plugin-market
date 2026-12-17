@@ -438,6 +438,9 @@ function loginArt() {
   </svg>`;
 }
 
+// Keep the same instructions in the initial HTML and the rendered login form.
+const agentHint = $("agentHint");
+
 async function showLogin() {
   ++routeVersion;
   ++catalogRevision;
@@ -446,6 +449,11 @@ async function showLogin() {
   $("sheet").close();
   $("drawer").replaceChildren();
   $("page").replaceChildren();
+  const showHint = agentHint && location.hash !== "#device";
+  if (showHint) {
+    $("page").append(agentHint);
+    $("uploadClient").onclick = task(() => client(true));
+  }
   $("nav").replaceChildren();
   $("tools").replaceChildren();
   const providers = await api("/auth/providers");
@@ -477,6 +485,7 @@ async function showLogin() {
       ${providers.length ? "" : "<p>管理员尚未配置登录方式。</p>"}
       <a href="/guide.html" class="manual">文档中心 ↗</a></div>
     </section></div>`;
+  if (showHint) $("loginError").before(agentHint);
   if (shareToken) for (const link of document.querySelectorAll("a.oauth")) {
     link.onclick = task(async () => {
       await post("/share/resume", {token:shareToken});
@@ -960,7 +969,7 @@ function market() {
       target.click();
     };
   });
-  $("client").onclick = task(client);
+  $("client").onclick = task(() => client());
   if ($("publish")) $("publish").onclick = task(() => publish());
   return catalog();
 }
@@ -1509,7 +1518,8 @@ function marketRegistration(team) {
   return `agpm market add ${alias} ${location.origin}${team ? " --tenant " + team : ""}${tailnet ? " --tailnet" : ""}`;
 }
 
-async function client() {
+async function client(forUpload = false) {
+  if (forUpload) detectedTarget = await detectClient();
   const info = clientInfo = await api("/client");
   const preferred = clientTarget(info);
   dialog("下载客户端 · v" + escape(info.version), `
@@ -1523,10 +1533,11 @@ async function client() {
     </select>
     <div id="clientOptions"></div>
     <h3>连接本市场</h3>
-    <p>首次注册时请核对管理员提供的公钥，已注册可跳过第一行。登录时在浏览器确认账号和设备即可。</p>
+    <p>首次注册时请核对管理员提供的公钥，已注册可跳过第一行。已有授权可跳过登录。
+      ${forUpload ? "下方登录命令申请发布权限，仅安装时去掉 --publish。请用户本人在终端执行并确认设备和权限。" : "登录时在浏览器确认账号和设备即可。"}</p>
     <div class="code" id="clientConnect"></div>
     <a href="/guide.html#install" target="_blank" rel="noopener">安装与登录说明 ↗</a>`);
-  $("clientConnect").textContent = [marketRegistration(tenant()), `agpm login --market ${location.origin}`,
+  $("clientConnect").textContent = [marketRegistration(tenant()), `agpm login --market ${location.origin}${forUpload ? " --publish" : ""}`,
     `agpm whoami --market ${location.origin}`].join("\n");
   const render = () => {
     const target = $("clientTarget").value;

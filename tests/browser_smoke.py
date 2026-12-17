@@ -11,7 +11,7 @@ WEB = Path(__file__).resolve().parents[1] / "agpm/web"
 
 def fixture(route):
     path = urlsplit(route.request.url).path.lstrip("/")
-    if path in ("", "guide.html", "theme.js", "market.js", "style.css"):
+    if path in ("", "guide.html", "llms.txt", "theme.js", "market.js", "style.css"):
         return route.fulfill(path=WEB / (path or "index.html"))
     if path == "api/me":
         return route.fulfill(json={"username": "admin", "superAdmin": True, "tenants": [
@@ -363,6 +363,7 @@ def check(page):
     page.click("#account summary")
     page.click("#logout")
     expect(page.locator("#login")).to_be_visible()
+    expect(page.locator("#agentHint")).to_be_visible()
     page.goto("https://hub.test/guide.html")
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")
     page.click(".theme-picker summary")
@@ -378,6 +379,43 @@ def check(page):
     page.mouse.click(10, 120)
     expect(page.locator("#sheet")).to_be_hidden()
     assert not errors, errors
+
+
+def check_agent_entry(page):
+    requests = []
+    page.on("request", lambda request: requests.append(urlsplit(request.url).path))
+    page.route("**/*", fixture)
+    page.route("**/api/me", lambda route: route.fulfill(status=401))
+    page.route("**/api/auth/providers", lambda route: route.fulfill(
+        json=[dict(id="example", label="Example", method="oauth")]))
+    page.goto("https://hub.test/")
+    expect(page.locator("a.oauth")).to_be_visible()
+    hint = page.locator("#agentHint")
+    expect(hint).to_be_in_viewport()
+    expect(hint).to_contain_text("agpm --version")
+    expect(hint).to_contain_text("agpm push")
+    expect(hint.locator('a[href="/llms.txt"]')).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth") <= 320
+    assert "/api/client" not in requests
+    hint.get_by_text("下载客户端").click()
+    page.select_option("#clientTarget", "npm")
+    expect(page.locator("#clientCommand")).to_contain_text("https://hub.test/api/client/download")
+    expect(page.locator("#clientConnect")).to_contain_text("agpm login --market https://hub.test --publish")
+    assert not any(path.startswith(("/api/login", "/api/device/", "/api/client/download")) for path in requests)
+    page.click("#close")
+    page.route("**/api/auth/providers", lambda route: route.fulfill(status=503), times=1)
+    page.reload()
+    expect(page.locator("#notice")).to_be_visible()
+    expect(hint).to_be_visible()
+    hint.get_by_text("下载客户端").click()
+    expect(page.locator("#clientTarget")).to_be_visible()
+    page.click("#close")
+    page.goto("https://hub.test/#device")
+    page.reload()
+    expect(page.locator("h1")).to_have_text("登录并授权设备")
+    expect(hint).to_have_count(0)
+    assert requests.count("/api/client") == 2
+    page.close()
 
 
 def check_downloads(page):
@@ -551,6 +589,7 @@ def check_updates(page):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
+        check_agent_entry(browser.new_page(viewport={"width": 320, "height": 680}))
         check_dropdowns(browser.new_page(viewport={"width": 360, "height": 480}, has_touch=True, is_mobile=True))
         check_layout(browser.new_page())
         check_settings(browser.new_page())

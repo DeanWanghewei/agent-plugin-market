@@ -1,9 +1,13 @@
 import base64
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch, Mock
 from contextlib import nullcontext
 
@@ -12,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from agpm import __version__, cli
 from agpm.native import filename, read_client
-from agpm.package import canonical, digest
+from agpm.package import canonical, digest, inspect_bundle
 
 
 HEADERS = {
@@ -62,6 +66,49 @@ class LoginTests(unittest.TestCase):
             build.return_value.open.return_value.__enter__.return_value.read.return_value = b"{}"
             cli.api("/health", authenticated=False)
             self.assertEqual(build.call_args.args[0].proxies, {})
+
+
+class AgentEntry(unittest.TestCase):
+    def test_public_upload_instructions(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "AGPM_DATA": tmp, "AGPM_ORIGIN": "https://hub.test", "AGPM_CLIENT_DIR": tmp,
+                "AGPM_CLIENT_TARBALL": tmp + "/missing", "AGPM_DEV_USERS": "{}"}):
+            spec = importlib.util.find_spec("agpm.server")
+            server = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(server)
+            with TestClient(server.app, base_url=server.ORIGIN) as public:
+                for path in ("/", "/index.html"):
+                    response = public.get(path)
+                    self.assertEqual(response.status_code, 200)
+                    body = response.text.split("<body>", 1)[1]
+                    self.assertIn("agpm --version", body)
+                    self.assertIn('href="/llms.txt"', body)
+                    self.assertIn('href="/api/client"', body)
+                    self.assertIn("agpm push", body)
+                guide = public.get("/llms.txt")
+                self.assertEqual(guide.status_code, 200)
+                self.assertTrue(guide.headers["content-type"].startswith("text/plain"))
+                self.assertEqual(guide.headers["cache-control"], "no-cache")
+                self.assertEqual(public.get("/api/me").status_code, 401)
+                self.assertFalse(public.cookies)
+
+        text = guide.text
+        self.assertLess(text.index("agpm --version"), text.index("/api/client"))
+        self.assertLess(text.index("用户终端"), text.index("agpm market add"))
+        self.assertIn("绝对路径", text)
+        for term in ("/api/client/download/", "SHA-256", "agpm whoami --market", "--publish", "--access"):
+            self.assertIn(term, text)
+        parser = cli.build_parser()
+        commands = [parser.parse_args(shlex.split(line)[1:]) for line in text.splitlines()
+                    if line.startswith("agpm ")]
+        push = next(args for args in commands if args.action == "push")
+        self.assertTrue(push.market and push.access)
+        manifest = json.loads(next(line for line in text.splitlines() if line.startswith("{")))
+        self.assertEqual(push.plugin.split("/")[1], manifest["name"])
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as bundle:
+            bundle.writestr("SKILL.md", f"---\nname: {manifest['name']}\ndescription: 示例\n---\n")
+        inspect_bundle(data.getvalue(), manifest)
 
 
 class NativeClients(unittest.TestCase):

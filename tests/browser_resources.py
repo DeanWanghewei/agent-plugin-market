@@ -93,7 +93,7 @@ def check(page):
     expect(page.locator('[name="kind"]')).to_have_value("team")
     page.fill('[name="slug"]', "team-demo")
     page.fill('[name="title"]', "编辑组")
-    page.fill('[name="description"]', "团队写作")
+    page.fill('#upload [name="description"]', "团队写作")
     page.click("#insertTemplate")
     page.select_option("#pickRef", "summarize@1.0.0")
     expect(page.locator("#selectedRefs")).to_contain_text("summarize@1.0.0")
@@ -109,7 +109,7 @@ def check(page):
     page.click("#readSource")
     page.fill('[name="slug"]', "existing")
     page.fill('[name="title"]', "更新")
-    page.fill('[name="description"]', "团队写作")
+    page.fill('#upload [name="description"]', "团队写作")
     page.click("#insertTemplate")
     page.fill('[name="release_notes"]', "改进示例")
     with page.expect_request("**/releases") as request:

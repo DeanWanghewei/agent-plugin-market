@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>文档中心 · Agent Hub</title>
 <script src="/theme.js"></script>
-<link rel="stylesheet" href="/style.css?v=0.7.0">
+<link rel="stylesheet" href="/style.css?v=0.9.0">
 </head>
 <body class="guide">
 <div class="top"><header class="wide spread"><a class="brand" href="/">Agent Hub</a><div class="row"><details class="menu theme-picker"></details><a href="/">返回市场 →</a></div></header></div>
@@ -52,22 +52,23 @@ agpm access set team/demo --scope team</pre>
 <p>Git 和 ZIP 导入时，在 <code>plugin.json</code> 同级放置正文。类型与文件名分别为 role / ROLE.md、prompt / PROMPT.md、rule / RULE.md、agent / AGENT.md、workflow / WORKFLOW.md、team / TEAM.md。这六类只分发清单和正文。可先下载一个已发布版本的 ZIP 作为示例。</p>
 </section>
 <section id="install"><h2>安装客户端</h2>
-<p>登录后打开「客户端」，选择实际运行命令的系统。独立版支持 macOS Apple Silicon、Windows x64 和 Linux x64，无需预装 Node.js 或 Python。若平台未部署，请联系管理员。</p>
+<p>登录页可直接点「下载客户端」，登录后也可打开「客户端」。选择实际运行命令的系统。独立版支持 macOS Apple Silicon、Windows x64 和 Linux x64，无需预装 Node.js 或 Python。若平台未部署，请联系管理员。</p>
+<p>让 Agent 上传本地 Skill 时，可直接读取<a href="/llms.txt">命令行指南</a>。先运行 <code>agpm --version</code>，缺少合适版本时再从 <a href="/api/client">/api/client</a> 选择安装包，核对 SHA-256。下载无需登录。请本人核对市场公钥并完成必要的设备授权。</p>
 <p>推荐在可信市场复制安装命令，粘贴到终端或 Windows x64 PowerShell。命令会从本市场下载并校验 SHA-256，按版本安装到用户目录，仅设置当前终端的 PATH。新终端请重新执行弹窗中的 PATH 命令。执行 <code>agpm doctor</code>，再按<a href="#markets">多市场管理</a>注册并登录。</p>
 <p>也可直接下载。使用 macOS 的 <code>shasum -a 256</code>、Linux 的 <code>sha256sum</code> 或 Windows 的 <code>Get-FileHash</code> 核对页面摘要。将文件放到 PATH 下的固定目录，命名为 agpm 或 agpm.exe。macOS 和 Linux 还需执行 <code>chmod 700 agpm</code>。系统拦截时请联系管理员。更新后保留旧目录，直到引用旧路径的 MCP 已重配或卸载。</p>
 <h3>可选的 npm 客户端</h3>
-<p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。登录后点击「客户端」选择 npm 并下载同版本安装包，按上文核对页面 SHA-256 后，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
+<p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。在客户端弹窗选择 npm 并下载同版本安装包，按上文核对页面 SHA-256 后，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
 <pre>client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.8.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.8.0.tgz"
+cp ./agent-plugin-market-0.9.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.9.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
 agpm doctor</pre>
 <p>0.2.12 起用 <code>agpm help</code> 查看流程，<code>agpm help install</code> 或 <code>agpm help market add</code> 查看示例。Agent 可用 <code>agpm help --json</code> 读取命令树。旧版使用 <code>agpm --help</code> 和 <code>agpm install --help</code>。</p>
 <p>保留客户端目录和包。新终端需重新执行上面的 export PATH，也可以将该行加入 ~/.zshrc 或 ~/.bashrc。接着按<a href="#markets">多市场管理</a>注册并登录。使用安装提示语时，Agent 可以在用户目录准备客户端，无需你提前全局安装。需 agpm 0.2.5 或更高版本。请在自己的终端完成注册和浏览器授权，再让 Agent 继续。</p></section>
 <section id="markets"><h2>多市场管理</h2>
-<p>每个市场有独立的服务地址，一个市场可包含多个团队。登录页面后点击「客户端」复制本市场的注册命令。也可手动指定两个不同的服务地址。注册时核对管理员提供的公钥，或用 <code>--key</code> 直接传入已知公钥。</p>
+<p>每个市场有独立的服务地址，一个市场可包含多个团队。在客户端弹窗中复制本市场的注册命令。也可手动指定两个不同的服务地址。注册时核对管理员提供的公钥，或用 <code>--key</code> 直接传入已知公钥。</p>
 <pre>agpm market add work https://market.example.org --tenant default
 agpm market add lab https://lab.example.org --tenant data
 agpm market list
@@ -104,6 +105,7 @@ agpm verify default/issue-summary --market work --agent codex --scope project</p
 <p>有 Git 仓库就粘贴链接，手头有资源目录就压缩成 ZIP。市场会读取文件，帮你填好发布表单。</p>
 <section id="start"><h2>第一次发布</h2>
 <h3>用命令行直接发布</h3>
+<p>上传多个本地 Skill 时，按<a href="/llms.txt">命令行指南</a>逐个准备 <code>plugin.json</code> 和 ZIP，确保每个 ZIP 根目录都直接包含 <code>SKILL.md</code>。用 <code>--market</code> 指定用户选择的市场。按每条命令的返回结果区分已发布和等待所有者确认。</p>
 <p>使用 agpm 0.2.13 或更新版本。首次非交互发布须明确选择 <code>--access platform</code>、<code>--access team</code> 或 <code>--access restricted</code>。更新公开资源需加 <code>--access platform</code> 确认。已有有效分享链接、团队授权或待接受邀请时，也须用 <code>--access</code> 确认当前范围，新版会继承分享。将团队名和插件名替换为自己的值，准备清单和 ZIP。已获得发布授权可跳过登录。</p>
 <pre>agpm login --publish
 agpm push default/issue-summary --access team --manifest plugin.json --bundle issue-summary.zip</pre>

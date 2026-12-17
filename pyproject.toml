@@ -22,4 +22,4 @@ packages = ["agpm", "agpm.web"]
 version = {attr = "agpm.__version__"}
 
 [tool.setuptools.package-data]
-agpm = ["web/*.html", "web/*.js", "web/*.css"]
+agpm = ["web/*.html", "web/*.js", "web/*.css", "web/llms.txt"]

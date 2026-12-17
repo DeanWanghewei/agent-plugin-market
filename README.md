@@ -59,9 +59,15 @@ agpm access set team/demo --scope team
 
 智能体、工作流和智能体团队可选填 `references`，最多引用 50 个本团队已发布的资源，每个标识只能选择一个版本。平台在提交和发布时检查引用。ZIP 保存引用清单，引用的内容需单独获取。平台不执行工作流或自动部署智能体。
 
+## 让 Agent 上传本地 Skill
+
+把技能目录和市场首页地址发给 Agent 即可。首页正文和登录页均提示先在本机运行 `agpm --version`。Agent 可直接读取同一市场的 [`/llms.txt`](agpm/web/llms.txt)，缺少合适版本时再通过 `/api/client` 选包、校验 SHA-256 并安装。读取指南和下载客户端无需网页登录。
+
+用 `agpm whoami --market 市场地址` 核对账号和团队。需要注册或发布授权时，由你在本机终端核对公钥、运行 `agpm login --market 市场地址 --publish` 并确认设备。指定团队和可见范围后，Agent 为每个 Skill 分别准备清单和 ZIP，逐个执行 `agpm push` 并报告结果。详见[发布与更新插件](#发布与更新插件)。
+
 ## 直接下载独立客户端
 
-登录市场，打开「客户端」，确认运行 agpm 的平台。支持 macOS Apple Silicon、Windows x64 和 Linux x64（glibc，CI 使用 Ubuntu 22.04）。浏览器可能隐藏架构，远程开发时请选择实际运行命令的系统。独立版包含 Python 和客户端依赖，无需安装 Node.js、npm 或访问公网包仓库。插件本身可能有额外的运行要求。
+在登录页点「下载客户端」，或登录后打开「客户端」，确认运行 agpm 的平台。支持 macOS Apple Silicon、Windows x64 和 Linux x64（glibc，CI 使用 Ubuntu 22.04）。浏览器可能隐藏架构，远程开发时请选择实际运行命令的系统。独立版包含 Python 和客户端依赖，无需安装 Node.js、npm 或访问公网包仓库。插件本身可能有额外的运行要求。
 
 - **复制安装命令**。在 macOS / Linux 终端或 Windows x64 PowerShell 执行。使用系统 curl 下载，校验 SHA-256 后放在用户目录 `~/.local/share/agent-hub/bin/<版本>-<摘要前缀>/`，仅更新当前终端 PATH。新终端请复制页面的 PATH 命令。再次执行会核对已有文件，冲突时停止。
 - **直接下载**。请从可信市场取得文件并核对 SHA-256（macOS 用 `shasum -a 256`，Linux 用 `sha256sum`，PowerShell 用 `Get-FileHash`）。放到固定的 PATH 目录，改名为 `agpm` 或 `agpm.exe`，macOS / Linux 执行 `chmod 700 agpm`。运行 `agpm --version`、`agpm doctor`，按弹窗提示注册市场并登录。系统若拦截未公证或未签名程序，请联系管理员。
@@ -93,8 +99,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.8.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.8.0.tgz"
+cp ./agent-plugin-market-0.9.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.9.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
