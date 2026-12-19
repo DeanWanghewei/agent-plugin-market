@@ -227,6 +227,9 @@ def register(app, database, actor, role, log, rate, field, admins):
             for row in db.execute("SELECT tenant FROM members WHERE user=?", (user,)):
                 access.maintenance_change(db, row["tenant"], user, operator)
             if disabled:
+                for row in db.execute("SELECT tenant,name FROM plugin_user_grants WHERE user=?", (user,)).fetchall():
+                    access.revoke_personal(db, row["tenant"], row["name"], user, operator)
+                    access.bump(db, row["tenant"], row["name"], operator)
                 for row in db.execute(
                     """SELECT DISTINCT tenant,name FROM release_links l JOIN link_claims c ON c.link_id=l.id
                     WHERE c.user=? AND c.revoked_at IS NULL AND l.revoked_at IS NULL AND l.expires_at>?""",

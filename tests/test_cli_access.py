@@ -1,4 +1,5 @@
 """Device consent and owner-only scope changes on a disposable market."""
+import json
 import unittest
 from unittest.mock import patch
 
@@ -101,3 +102,35 @@ class AccessTests(unittest.TestCase):
             self.assertEqual(terminal.get(self.path).json()["scope"], "team")
             run("set", "team/story", "--scope", "platform", "--yes", "--confirm-platform")
             self.assertEqual(terminal.get(self.path).json()["scope"], "platform")
+
+    def test_personal_grants_require_publish_and_revocation_confirmation(self):
+        self.create(user_ids=["other"]).raise_for_status()
+        terminal = self.authorize(self.owner, publish=True)
+        context = terminal.get(self.p + "/publication-context").json()
+        self.assertTrue(context["has_shares"])
+        self.assertNotIn("other", str(context))
+        self.assertNotIn("other", self.dev.get(self.root + "/reviews").text)
+        self.assertNotIn("other", self.other.get("/api/catalog?visible=true").text)
+        self.assertEqual(self.device(self.owner).get(self.path).status_code, 403)
+        self.assertEqual(terminal.put(self.p + "/audience", json=dict(
+            scope="team", user_ids=["dev"], revision=context["revision"])).status_code, 403)
+        meta = dict(name="story", type="role", schemaVersion=1, title="Story", description="Sample", version="1.1.0")
+        files = {"bundle": ("story.zip", self.server.document_bundle(meta, "Update"))}
+        fields = dict(intent="update", manifest=json.dumps(meta), revision=context["revision"], release_notes="Update")
+        url = self.root + "/v2/push"
+        self.assertEqual(terminal.post(url, data=fields, files=files).status_code, 409)
+        fields["confirmed_scope"] = context["scope"]
+        self.assertEqual(terminal.post(url, data=dict(fields, user_ids=["dev"]), files=files).status_code, 422)
+        terminal.post(url, data=fields, files=files).raise_for_status()
+        self.assertEqual(self.other.get(self.p + "/latest").json()["version"], "1.1.0")
+        old = dict(scope="restricted", revision=self.revision(), revoke_all=True)
+        self.assertEqual(terminal.put(self.path, json=old).status_code, 409)
+        self.other.get(self.p + "/latest").raise_for_status()
+
+        def request(path, body=None, method="GET"):
+            return terminal.request(method, "/api" + path, json=body).raise_for_status().json()
+
+        with patch.object(cli, "api", side_effect=request):
+            cli.access_command(cli.build_parser().parse_args(
+                ["access", "set", "team/story", "--scope", "restricted", "--revoke-all", "--yes"]))
+        self.assertEqual(self.other.get(self.p + "/latest").status_code, 404)

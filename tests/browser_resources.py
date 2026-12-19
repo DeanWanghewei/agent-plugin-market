@@ -89,6 +89,23 @@ def check(page):
     expect(page.locator('[name="document"]')).to_have_value(body)
     expect(page.locator('[name="version"]')).to_have_value("1.3.4")
     expect(page.locator('#upload [name="tags"]')).to_have_value("大数据，测试")
+    page.fill('[name="document"]', "我的旧稿")
+    page.click("#close")
+    # Opening the latest version should make old work available for manual merging only.
+    newer = dict(item, manifest=dict(prompt, version="1.0.1"))
+    page.route("**/summarize/1.0.1", lambda route: route.fulfill(json=dict(
+        descriptor=json.dumps(newer), owned=True, current_version="1.0.1")))
+    page.route("**/summarize/publication-context", lambda route: route.fulfill(json=dict(
+        intent="update", scope="team", revision=2, base_version="1.0.1")), times=1)
+    page.goto("https://hub.test/?resource=one%2Fsummarize%401.0.1")
+    page.click("#resourceMenu summary")
+    page.click("#newVersion")
+    expect(page.locator("#restoreDraft")).to_have_text("查看旧稿", timeout=1000)
+    page.click("#restoreDraft")
+    expect(page.locator("#olderDraft textarea")).to_have_value("我的旧稿")
+    expect(page.locator("#olderDraft textarea")).not_to_be_editable()
+    expect(page.locator("#olderDraft")).to_contain_text("1.0.0")
+    expect(page.locator('[name="document"]')).to_have_value(body)
     page.click("#close")
     page.click('[data-kind="team"]')
     page.click("#publish")
@@ -122,6 +139,7 @@ def check(page):
         version.fill(value)
         assert not version.evaluate("e => e.validity.valid")
     page.click("#submitVersion")
+    page.fill('[name="document"]', "早期草稿")
     page.click("#back")
     page.check('#importForm [value="remote"]')
     versions = ["02.0.0", ["3.4.5"], "9007199254740993.0.0", "0.1.1"]
@@ -138,10 +156,20 @@ def check(page):
         page.select_option('[name="folder"]', str(i))
         expect(version).to_have_value(expected)
         expect(page.locator("#versionHint")).to_contain_text("清单" if i == 2 else "建议")
+    page.select_option('[name="folder"]', "0")
+    page.uncheck("#includeSource")
+    page.select_option('[name="folder"]', "1")
+    expect(page.locator("#includeSource")).to_be_checked()
+    page.select_option('[name="folder"]', "0")
+    expect(page.locator("#includeSource")).not_to_be_checked()
     page.click("#back")
     page.check('#importForm [value="editor"]')
     page.click("#readSource")
+    expect(page.locator('[name="document"]')).to_have_value("")
+    expect(page.locator("#restoreDraft")).to_be_visible()
     version.fill("1.0.0")
+    lookups = []
+    page.route("**/team-demo/publication-context", lambda route: lookups.append(route), times=1)
     page.fill('[name="slug"]', "team-demo")
     page.fill('[name="title"]', "编辑组")
     page.fill('#upload [name="description"]', "团队写作")
@@ -150,11 +178,18 @@ def check(page):
     expect(page.locator("#selectedRefs")).to_contain_text("summarize@1.0.0")
     assert page.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth")
     page.fill('[name="release_notes"]', "改进示例")
+    page.click("#submitVersion")
+    assert len(lookups) == 1
+    assert page.locator("#upload").evaluate("form => form.inert")
+    lookups.pop().fulfill(status=409, json={"detail":"请重新确认"})
+    expect(page.locator("#dialogError")).to_have_text("请重新确认")
+    expect(page.locator('[name="document"]')).to_be_editable()
+    page.fill('[name="document"]', "核对后的正文")
     with page.expect_request("**/releases") as request:
         page.click("#submitVersion")
     payload = request.value.post_data_buffer.decode()
-    assert 'name="scope"\r\n\r\nplatform' in payload and 'name="intent"\r\n\r\ncreate' in payload
-    assert '"references":["summarize@1.0.0"]' in payload and 'name="document"' in payload
+    assert 'name="scope"\r\n\r\nteam' in payload and 'name="intent"\r\n\r\ncreate' in payload
+    assert '"references":["summarize@1.0.0"]' in payload and "核对后的正文" in payload
     expect(page.locator("#notice")).to_contain_text("已发布")
     page.click("#publish")
     page.click("#readSource")
@@ -231,6 +266,7 @@ def check(page):
                 assert "默认安装到你当前所在的 Agent" in copied and "--agent dsh" in copied
                 assert "command 和 args" in copied and "实际加载" in copied
         page.click("#close")
+    page.evaluate("sessionStorage.setItem('agpmTenant','one')")
     page.goto("https://hub.test/?resource=two%2Fsummarize%401.0.0")
     expect(page.locator("#documentBody")).to_have_text(body)
     expect(page.locator("#newVersion")).to_be_hidden()
@@ -241,7 +277,8 @@ def check(page):
     page.keyboard.press("Escape")
     expect(page.locator("#saveDocument")).to_be_hidden()
     expect(page.locator("#sheet")).to_be_visible()
-    assert page.evaluate("sessionStorage.getItem('agpmTenant')") == "two"
+    # Opening an address must not change the next publication's team.
+    assert page.evaluate("sessionStorage.getItem('agpmTenant')") == "one"
     width = page.viewport_size["width"]
     assert page.locator("#sheet").bounding_box()["width"] >= min(900, width)
     page.locator("#detailScroll").evaluate("e => e.scrollTop = e.scrollHeight")
@@ -402,7 +439,7 @@ def check_maintainers(page):
     expect(page.locator("#cards .blank")).to_be_visible()
     expect(page.locator("#view button")).to_have_text(["全部资源", "我管理的"])
     page.click('[data-scope="me/resources"]')
-    expect(page.locator("#cards .scope-badge")).to_have_text(["受限", "本团队", "平台公开"])
+    expect(page.locator("#cards .scope-badge")).to_have_text(["受限", "归属团队", "平台公开"])
     page.click('[data-detail="0"]')
     expect(page.get_by_role("button", name="协作者", exact=True)).to_be_in_viewport()
     page.click("#collaborators")
@@ -440,10 +477,10 @@ def check_maintainers(page):
     expect(page.locator("[data-access]")).to_have_count(1)
     expect(page.locator("[data-collaborators]")).to_have_text(["协作者"])
     expect(page.locator("tr [data-access], tr [data-collaborators]")).to_have_count(0)
-    expect(page.locator(".release-list .scope-badge")).to_have_text("本团队")
+    expect(page.locator(".release-list .scope-badge")).to_have_text("归属团队")
     page.click("[data-access]")
     expect(page.locator("#generate")).to_be_visible()
-    expect(page.locator("#newScope")).to_have_count(0)
+    expect(page.locator("#includeSource")).to_be_checked()
     expect(page.locator("#shareVersion")).to_have_count(0)
     expect(page.locator(".share-coverage")).to_contain_text("全部在架版本和后续发布的版本")
     pending = []
@@ -451,19 +488,47 @@ def check_maintainers(page):
     with page.expect_request("**/links"):
         page.click("#generate")
     expect(page.locator("#generate")).to_be_disabled(timeout=900)
-    expect(page.locator('[data-share-tab="team"]')).to_be_disabled()
+    expect(page.locator("#includeSource")).to_be_disabled()
     page.keyboard.press("Escape")
     expect(page.locator("#sheet")).to_be_visible()
     assert pending[0].request.url.endswith("/plugins/demo/links")
     pending.pop().fulfill(json=dict(token="example", expires_at=1900000000))
     expect(page.locator("#secret")).to_have_value("https://hub.test/#share=example")
     page.click("#done")
-    page.click('[data-share-tab="team"]')
     expect(page.locator("#findTargets")).to_be_visible()
-    page.click('[data-share-tab="scope"]')
-    expect(page.locator("#newScope")).to_have_value("team")
-    page.click('[data-share-tab="link"]')
+    page.uncheck("#includeSource")
+    expect(page.locator("#generate")).to_be_disabled()
+    page.check("#includeSource")
     expect(page.locator("#generate")).to_be_visible()
+    page.route("**/demo/share-targets?*", lambda route:route.fulfill(json=[
+        dict(id="beta",label="Beta",uncovered=1,uncovered_refs=["role@1.0.0"],invitable_names=["role"]),
+        dict(id="more",label="More",uncovered=1,uncovered_refs=["role@1.0.0"],invitable_names=["role"])]))
+    page.click("#findTargets")
+    page.check('#candidates [value="beta"]')
+    page.check("[data-ref]")
+    page.click("#findAccount")
+    page.fill("#inviteAccount","peer")
+    page.click("#addAccount")
+    expect(page.locator("[data-ref]")).to_be_checked(timeout=800)
+    page.check('#candidates [value="more"]')
+    expect(page.locator("[data-ref]")).not_to_be_checked()
+    expect(page.locator("#refAccess")).to_contain_text("重新勾选")
+    page.check("[data-ref]")
+    page.route("**/demo/audience", lambda route:route.fulfill(status=422,json={"detail":"账号已停用"}))
+    page.click("#applyScope")
+    with page.expect_request("**/demo/audience") as changed:
+        page.click("#acceptDecision")
+    assert changed.value.post_data_json["reference_names"] == ["role"]
+    expect(page.locator("#dialogError")).to_have_text("账号已停用")
+    expect(page.locator("[data-ref]")).to_be_checked()
+    page.route("**/demo/audience", lambda route: route.fulfill(status=409, json={"detail":"权限已变化"}))
+    page.click("#applyScope")
+    page.click("#acceptDecision")
+    expect(page.locator("#dialogError")).to_have_text("权限已变化")
+    expect(page.locator("[data-ref]")).to_be_checked(timeout=1000)
+    expect(page.locator("#accessPreview")).to_contain_text("peer")
+    page.click("#reloadAccess")
+    expect(page.locator("#accessPreview")).not_to_contain_text("peer")
     page.click("#close")
     page.click("[data-collaborators]")
     for name in ["peer", "dev"]:
@@ -487,7 +552,8 @@ def check_maintainers(page):
     expect(page.locator('#upload [name="tags"]')).to_have_value("")
     expect(page.locator('[name="release_notes"]')).to_have_value("", timeout=1000)
     page.select_option('[name="folder"]', "")
-    expect(page.locator('#upload [name="tags"]')).to_have_value("SQL，测试")
+    expect(page.locator('#upload [name="tags"]')).to_have_value("修改")
+    expect(page.locator('[name="release_notes"]')).to_have_value("内部说明")
     page.fill('#upload [name="tags"]', "")
     page.fill('[name="release_notes"]', "改进示例")
     with page.expect_request("**/releases") as request:
@@ -540,14 +606,175 @@ def check_maintainers(page):
     expect(page.locator("#transfer [name=note]")).to_be_visible()
     expect(page.locator("#maintainers, #review [value=publish]")).to_have_count(0)
     expect(page.locator("#review [value=withdraw]")).to_be_visible()
-    page.fill("#review input", "暂停分发")
     with page.expect_request("**/plugins/demo/visibility") as visibility:
         page.click("#review [value=hide]")
+        page.fill("#decision textarea", "暂停分发")
         page.click("#acceptDecision")
     assert visibility.value.method == "PUT"
     assert visibility.value.post_data_json == dict(hidden=True, note="暂停分发", revision=len(revisions)+1)
     expect(page.locator("#sheet")).not_to_be_visible()
 
+
+
+def check_review(page):
+    sent = []
+    pending = False
+    meta = dict(name="demo", type="skill", title="示例", description="示例", version="1.0.0")
+    descriptor = dict(manifest=meta, tenant="one", files=["SKILL.md"], source={"kind": "zip"}, sha256="b"*64)
+
+    def respond(route):
+        path = urlsplit(route.request.url).path
+        version = "1.1.0" if pending else None
+        if path.endswith("/reviews"):
+            rows = [dict(owner="admin", current_version="1.0.0", revision=5, scope="team",
+                         status="pending" if v == version else "published", submitter="dev",
+                         descriptor=dict(descriptor, manifest=dict(meta, version=v)))
+                    for v in [version, "1.0.0", "0.9.0", "0.10.0"] if v]
+            return route.fulfill(json=rows)
+        if path.endswith("/review"):
+            sent.append(route.request.post_data_json)
+            return route.fulfill(json={})
+        if path.endswith("/releases/demo/1.0.0"):
+            return route.fulfill(json=dict(descriptor=json.dumps(descriptor), owned=True, pending_version=version))
+        if path.endswith("/publication-context"):
+            return route.fulfill(json=dict(intent="update", scope="team", revision=5,
+                                           base_version="1.0.0", pending_version=version))
+        return fixture(route)
+
+    page.route("**/*", respond)
+    page.goto("https://hub.test/")
+    page.click('[data-route="releases"]')
+    page.click('[data-review="0"]')
+    expect(page.locator("#review input")).to_have_count(0)
+    page.click("#review [value=withdraw]")
+    expect(page.locator("#decisionMessage")).to_contain_text("one/demo")
+    expect(page.locator("#decisionMessage")).to_contain_text("v1.0.0")
+    expect(page.locator("#decisionMessage")).to_contain_text("v0.10.0")
+    expect(page.locator("#acceptDecision")).to_be_disabled()
+    page.fill("#decision textarea", "暂停")
+    page.press("#decision textarea", "Enter")
+    expect(page.locator("#decision textarea")).to_have_value("暂停\n")
+    page.click("#cancelDecision")
+    assert not sent
+    page.click("#review [value=revoke]")
+    page.fill("#decision textarea", "发现风险")
+    page.click("#acceptDecision")
+    expect(page.locator("#sheet")).to_be_hidden()
+    assert sent == [dict(decision="revoke", revision=5, sha256="b"*64, note="发现风险")]
+
+    # Another author could have submitted a version since we opened the resource.
+    page.goto("https://hub.test/?resource=one%2Fdemo%401.0.0")
+    page.click("#resourceMenu summary")
+    pending = True
+    page.click("#newVersion")
+    expect(page.locator("#review [value=publish]")).to_be_visible()
+    expect(page.locator("[data-update]")).to_have_count(0)
+    page.click("#close")
+    page.goto("https://hub.test/?resource=one%2Fdemo%401.0.0")
+    page.click("#resourceMenu summary")
+    expect(page.locator("#newVersion")).to_have_count(0)
+    expect(page.locator("#history")).to_contain_text("待确认")
+    page.click("#history")
+    page.click("#review [value=publish]")
+    expect(page.locator("#decisionMessage")).to_contain_text("v1.1.0")
+    page.fill("#decision textarea", "核对完成")
+    page.press("#decision textarea", "Enter")
+    expect(page.locator("#decision")).to_be_visible()
+    assert len(sent) == 1
+    pending = False
+    page.click("#acceptDecision")
+    expect(page.locator("[data-update]")).to_be_visible()
+    assert sent[-1] == dict(decision="publish", revision=5, sha256="b"*64, note="核对完成")
+
+
+def check_publish_teams(page):
+    def respond(route):
+        path = urlsplit(route.request.url).path
+        if path == "/api/me":
+            return route.fulfill(json=dict(username="owner", tenants=[
+                dict(id="one", label="团队一", role="member"),
+                dict(id="two", label="数据", role="publisher"),
+                dict(id="three", label="研发", role="admin")]))
+        if path.endswith("/share-targets"):
+            assert path.startswith("/api/t/three/")
+            return route.fulfill(json=[dict(id="two", label="数据")])
+        if path.endswith("/publication-context"):
+            return route.fulfill(json=dict(intent="create"))
+        return market(route)
+
+    page.route("**/*", respond)
+    page.goto("https://hub.test/")
+    page.click("#publish")
+    expect(page.locator("#publishTenant option")).to_have_count(2)
+    page.select_option("#publishTenant", "three")
+    expect(page.locator("#publishTenant")).to_have_value("three")
+    page.click("#readSource")
+    for name, value in dict(slug="draft", title="周报", description="每周", document="临时正文").items():
+        page.fill(f'#upload [name="{name}"]', value)
+    expect(page.locator("#includeSource")).to_be_checked()
+    page.uncheck("#includeSource")
+    page.press('[name="document"]', "Escape")
+    page.click("#publish")
+    page.click("#readSource")
+    expect(page.locator("#restoreDraft")).to_be_hidden()
+    page.click("#back")
+    page.select_option("#publishTenant", "three")
+    page.click("#readSource")
+    page.fill('[name="slug"]', "second")
+    page.fill('[name="document"]', "第二篇")
+    page.press('[name="document"]', "Escape")
+    page.click("#publish")
+    page.select_option("#publishTenant", "three")
+    page.click("#readSource")
+    expect(page.locator("#savedDrafts option")).to_have_count(2,timeout=1500)
+    page.select_option("#savedDrafts", label="周报 · draft")
+    page.click("#restoreDraft")
+    expect(page.locator('[name="document"]')).to_have_value("临时正文")
+    expect(page.locator("#includeSource")).not_to_be_checked()
+    page.click("#submitVersion")
+    expect(page.locator("#decision")).to_contain_text("所有者和协作者")
+    page.click("#cancelDecision")
+    page.click("#findTargets")
+    page.check("#candidates input")
+    page.click("#findAccount")
+    page.fill("#inviteAccount", "peer")
+    page.click("#addAccount")
+    expect(page.locator("#accessPreview")).to_contain_text("peer")
+    page.select_option("#audience", "platform")
+    page.select_option("#audience", "custom")
+    expect(page.locator("#candidates input")).to_be_checked()
+    expect(page.locator("#includeSource")).not_to_be_checked()
+    assert page.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth")
+    page.route("**/three/v2/releases", lambda route: route.fulfill(status=401,json={}),times=1)
+    page.click("#submitVersion")
+    page.click("#acceptDecision")
+    expect(page.locator(".welcome")).to_be_visible()
+    page.reload()
+    page.click("#publish")
+    page.select_option("#publishTenant", "three")
+    page.click("#readSource")
+    expect(page.locator("#savedDrafts option")).to_have_count(2, timeout=1200)
+    page.select_option("#savedDrafts", label="周报 · draft")
+    page.click("#restoreDraft")
+    expect(page.locator('[name="document"]')).to_have_value("临时正文")
+    expect(page.locator("#accessPreview")).not_to_contain_text("peer")
+    page.click("#findTargets")
+    page.check("#candidates input")
+    page.click("#findAccount")
+    page.fill("#inviteAccount", "peer")
+    page.click("#addAccount")
+    with page.expect_request("**/three/v2/releases") as req:
+        page.click("#submitVersion")
+        page.click("#acceptDecision")
+    payload = req.value.post_data_buffer.decode()
+    for name, val in [("target_ids","two"),("user_ids","peer"),("scope","restricted")]:
+        assert f'name="{name}"\r\n\r\n{val}' in payload
+    expect(page.locator("#notice")).to_contain_text("已发布")
+    assert page.evaluate("Object.keys(sessionStorage).filter(k=>k.startsWith('agpm-editor:')).length") == 1
+    page.route("**/api/me", lambda route: route.fulfill(json=dict(username="other",tenants=[])))
+    page.reload()
+    expect(page.locator("#filter")).to_be_visible()
+    assert not page.evaluate("Object.keys(sessionStorage).some(k=>k.startsWith('agpm-editor:'))")
 
 
 def check_updates(page):
@@ -614,5 +841,7 @@ if __name__ == "__main__":
         check_tag_filter(browser.new_page(viewport={"width":320, "height":800}))
         check_market_failures(browser.new_page(viewport={"width":320, "height":800}))
         check_maintainers(browser.new_page())
+        check_publish_teams(browser.new_page(viewport={"width":320, "height":800}))
+        check_review(browser.new_page())
         check_updates(browser.new_page())
         browser.close()

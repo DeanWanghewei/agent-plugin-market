@@ -21,9 +21,10 @@ import zipfile
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
-from . import __version__, updates, access, teams, sharing
+from . import __version__, updates, access, teams, sharing, activity
 from .client_package import build_client
 from .native import TARGETS, filename, read_client
+from .release_compare import compare
 from .signing import load_signing_key
 from .auth import CredentialsRejected, ProviderUnavailable, providers
 
@@ -104,6 +105,7 @@ with database() as db:
     """)
 
     access.migrate(db)
+    activity.migrate(db)
 
 with database(write=True) as db:
     access.migrate_maintainers(db)
@@ -170,7 +172,8 @@ async def request_policy(request, next_handler):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Content-Security-Policy"] = ("default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
                                                     "form-action 'self'")
-    if request.url.path in ("/", "/index.html", "/market.js", "/style.css", "/theme.js", "/guide.html", "/llms.txt"):
+    if request.url.path in ("/", "/index.html", "/market.js", "/activity.js", "/compare.js", "/audience.js",
+                            "/style.css", "/theme.js", "/guide.html", "/llms.txt"):
         response.headers["Cache-Control"] = "no-cache"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
@@ -823,6 +826,7 @@ def preview(tenant: str, request: Request, repository: str = Form(""), ref: str 
                 choice.update(scope=audience["scope"],revision=audience["revision"])
                 choice["suggestion"] = suggest_version(versions[name])
                 choice["current_version"] = published_version(versions[name])
+                choice["pending_version"] = pending_version(versions[name])
                 choice["owned"] = versions[name][0]["owner"] == user
                 if choice["owned"]:
                     choice["tags"] = sharing.resource_tags(db, tenant, name)
@@ -854,6 +858,11 @@ def published_version(rows):
     return max((row["version"] for row in rows if row["status"] == "published"), key=version_key, default="none")
 
 
+def pending_version(rows):
+    # Legacy resources can have multiple proposals. The review list still shows all of them.
+    return max((row["version"] for row in rows if row["status"] == "pending"), key=version_key, default=None)
+
+
 def check_base(rows, base):
     current = published_version(rows)
     if not base:
@@ -863,7 +872,7 @@ def check_base(rows, base):
 
 
 def submit(tenant, request, manifest, bundle, source, device, preview_token="", folder="", publish_now=False,
-           document=None, base_version=None, publication=None, release_notes="", tags=None):
+           document=None, base_version=None, publication=None, release_notes="", tags=None, target_ids=None, user_ids=None):
     release_notes = release_notes.strip()
     if len(release_notes) > 2000:
         raise HTTPException(422, "更新说明最多 2000 字")
@@ -948,6 +957,10 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
             raise HTTPException(403, "只有资源所有者可以直接发布。协作者请从资源详情的「从此版本更新」提交")
         if tags is not None and not direct:
             raise HTTPException(403, "只有所有者直接发布时可以设置资源标签")
+        if target_ids or user_ids:
+            if device or exists or not direct or not publication:
+                raise HTTPException(422, "仅网页首次发布时可以指定分享对象")
+            rate(request, ("batch", user), 30)
         if not direct and db.execute(
                 "SELECT count(*) FROM releases WHERE tenant=? AND submitter=? AND status='pending'", (tenant, user)
         ).fetchone()[0] >= 50:
@@ -961,8 +974,9 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
         shared = db.execute("SELECT 1 FROM plugin_maintainers WHERE tenant=? AND name=?", (tenant, name)).fetchone()
         if shared or base_version:
             check_base(existing, base_version)
-        if any(row["status"] == "pending" for row in existing):
-            raise HTTPException(409, "已有升级待确认，请等所有者处理后再提交")
+        pending = pending_version(existing)
+        if pending:
+            raise HTTPException(409, f"已有升级待确认（v{pending}），请在版本管理查看，处理后再提交")
         if any(row["signature"] and version_key(row["version"]) >= version_key(version) for row in existing):
             raise HTTPException(409, "新版本必须高于已发布的历史版本")
         if existing and not release_notes:
@@ -981,6 +995,8 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
             raise HTTPException(409, "版本已存在，请使用新的版本号") from None
         if tags is not None:
             sharing.save_tags(db, tenant, name, tags)
+        if target_ids or user_ids:
+            sharing.add_shares(db, tenant, name, version, user, scope, target_ids or [], user_ids or [])
         if preview_token:
             db.execute("DELETE FROM previews WHERE tenant=? AND user=? AND token=?", (tenant, user, preview_token))
         log(db, tenant, user, "push" if device else "submit", name + "@" + version)
@@ -998,10 +1014,11 @@ def publication_context(tenant: str,name: str,request: Request):
         if not db.execute("SELECT 1 FROM plugin_owners WHERE tenant=? AND name=?",(tenant,name)).fetchone():
             return {"intent":"create","tags":[]}
         row = access.policy(db,tenant,name)
+        versions = db.execute("SELECT version,status FROM releases WHERE tenant=? AND name=?", (tenant,name)).fetchall()
         return {"intent":"update","scope":row["scope"],"revision":row["revision"],
                 "tags":sharing.resource_tags(db,tenant,name), "direct":direct,
                 "has_shares":any(sharing.summary(db,tenant,name).values()),
-                "base_version":published_version(db.execute("SELECT version,status FROM releases WHERE tenant=? AND name=?",(tenant,name)))}
+                "base_version":published_version(versions), "pending_version":pending_version(versions)}
 
 
 @app.post("/api/t/{tenant}/v2/releases")
@@ -1010,7 +1027,8 @@ def upload_v2(tenant: str, request: Request, manifest: str = Form(...), bundle: 
               source: str = Form(""), preview_token: str = Form(""), folder: str = Form(""), publish_now: bool = Form(False),
               document: str | None = Form(None), base_version: str | None = Form(None), intent: str = Form(...),
               scope: str = Form(""), revision: int | None = Form(None), confirmed_scope: str = Form(""),
-              release_notes: str = Form(""), tags: list[str] | None = Form(None), clear_tags: bool = Form(False)):
+              release_notes: str = Form(""), tags: list[str] | None = Form(None), clear_tags: bool = Form(False),
+              target_ids: list[str] | None = Form(None), user_ids: list[str] | None = Form(None)):
     device = request.url.path.endswith("/push")
     if device and (not bundle or source or preview_token or document is not None):
         raise HTTPException(422)
@@ -1021,7 +1039,7 @@ def upload_v2(tenant: str, request: Request, manifest: str = Form(...), bundle: 
         # revision and transaction checks as replacing the tags.
         tags = []
     return submit(tenant,request,manifest,bundle,source,device,preview_token,folder,publish_now,document,base_version,
-                  (intent,scope,revision,confirmed_scope), release_notes, tags)
+                  (intent,scope,revision,confirmed_scope), release_notes, tags, target_ids, user_ids)
 
 
 @app.post("/api/t/{tenant}/releases")
@@ -1131,10 +1149,13 @@ def review(tenant: str, name: str, version: str, request: Request, body: dict):
         if field(body, "sha256") != json.loads(item["descriptor"])["sha256"]:
             raise HTTPException(409, "待审摘要已改变")
         signature = item["signature"]
-        if decision == "publish":
+        # A web confirmation also describes the version that will remain after
+        # withdrawal. Reject a stale preview even if the selected archive is unchanged.
+        if decision == "publish" or "revision" in body:
             audience = access.policy(db,tenant,name)
             if "revision" in body or audience["scope"]=="platform" or any(sharing.summary(db,tenant,name).values()):
                 access.check_revision(audience,body.get("revision"))
+        if decision == "publish":
             check_references(db, tenant, json.loads(item["descriptor"])["manifest"],user)
             if item["base_version"]:
                 check_base(db.execute("SELECT version,status FROM releases WHERE tenant=? AND name=?",
@@ -1279,7 +1300,12 @@ def resolve(tenant: str, name: str, version: str, request: Request):
                FROM releases WHERE tenant=? AND name=? AND status='published'""", (history, tenant, name)))
         versions = sorted(notes, key=version_key, reverse=True)
         audience = access.policy(db,tenant,name)
+        review = {}
+        if history and ("owner" in routes or "maintainer" in routes):
+            review["pending_version"] = pending_version(db.execute(
+                "SELECT version,status FROM releases WHERE tenant=? AND name=? AND status='pending'", (tenant, name)))
         return {"descriptor":descriptor,"signature":signature,"owned":"owner" in routes,"paths":routes,
+                **review,
                 "tags":sharing.resource_tags(db, tenant, name),
                 "current_version":versions[0],"versions":versions,**({"versionNotes": notes} if history else {}),
                 "maintainer":"maintainer" in routes,"scope":audience["scope"],
@@ -1296,6 +1322,35 @@ def require_review(db,tenant,name,user):
     if membership!="publisher" or not db.execute("SELECT 1 FROM plugin_owners WHERE tenant=? AND name=? AND owner=?",
                                                   (tenant,name,user)).fetchone():
         raise HTTPException(404)
+
+
+@app.get("/api/t/{tenant}/releases/{name}/{version}/compare")
+def compare_releases(tenant: str, name: str, version: str, base: str, request: Request, review: bool = False):
+    with database(write=True) as db:
+        user = actor(db, request, web=True)
+        rate(request, ("compare", user), 30)
+        if base == version:
+            raise HTTPException(422, "请选择两个不同的版本")
+        if review:
+            require_review(db, tenant, name, user)
+        before = release(db, tenant, name, base, public=True)
+        after = release(db, tenant, name, version, public=not review)
+        if review:
+            versions = db.execute("SELECT version,status FROM releases WHERE tenant=? AND name=?", (tenant, name))
+            if after["status"] != "pending" or published_version(versions) != base:
+                raise HTTPException(409, "在架或待审版本已变化，请刷新列表")
+            access.verified_descriptor(before, signing_key)
+            log(db, tenant, user, "review_compare", json.dumps([name, base, version]))
+        else:
+            for row in (before, after):
+                access.distribution(db, row, user, signing_key, "compare")
+        # Fetch only after authorization, then release the write lock before expanding ZIPs.
+        archives = [(row, db.execute("SELECT artifact FROM releases WHERE tenant=? AND name=? AND version=?",
+                                     (tenant, name, row["version"])).fetchone()[0]) for row in (before, after)]
+    try:
+        return compare(*archives)
+    except (ValueError, KeyError, TypeError, OSError, RuntimeError, zipfile.BadZipFile):
+        raise HTTPException(409, "归档内容与版本不符，无法对比") from None
 
 
 @app.get("/api/t/{tenant}/releases/{name}/{version}/document")
@@ -1482,5 +1537,6 @@ def client_download():
 
 
 teams.register(app,database,actor,role,log,rate,field,ADMINS)
+activity.register(app,database,actor,ADMINS,version_key)
 sharing.register(app,database,actor,role,log,rate,field,token_hash,ORIGIN,version_key)
 app.mount("/", StaticFiles(directory=Path(__file__).resolve().parent / "web", html=True), name="web")

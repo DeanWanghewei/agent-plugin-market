@@ -11,7 +11,7 @@ WEB = Path(__file__).resolve().parents[1] / "agpm/web"
 
 def fixture(route):
     path = urlsplit(route.request.url).path.lstrip("/")
-    if path in ("", "guide.html", "llms.txt", "theme.js", "market.js", "style.css"):
+    if path in ("", "guide.html", "llms.txt", "theme.js", "market.js", "compare.js", "activity.js", "audience.js", "style.css"):
         return route.fulfill(path=WEB / (path or "index.html"))
     if path == "api/me":
         return route.fulfill(json={"username": "admin", "superAdmin": True, "tenants": [
@@ -105,7 +105,7 @@ def check_install(page):
     page.keyboard.press("Escape")
     expect(page.locator("#tenant")).to_have_value("one")
     check_below(page, "#tenant").get_by_text("团队二").click()
-    expect(page.locator("#publish")).to_be_hidden()
+    expect(page.locator("#publish")).to_be_visible()
     expect(page.locator("#view [aria-pressed=true]")).to_have_text("全部资源")
     page.click("#account summary")
     page.select_option("#tenant", "one")
@@ -242,6 +242,142 @@ def check_install(page):
     page.evaluate("delete navigator.clipboard.writeText")
 
 
+def check_maintenance(page, kind):
+    from agpm.cli_help import build_parser
+    parser = build_parser()
+    page.click("#maintenance summary")
+    for action in ("inspect", "update", "rollback", "uninstall"):
+        page.select_option("#maintenanceAction", action)
+        page.click("#copyMaintenance")
+        prompt = page.evaluate("window.copied")
+        assert prompt == page.locator("#maintenancePrompt").text_content()
+        commands = [parser.parse_args(shlex.split(line.replace("AGENT", "codex").replace("SCOPE", "project"))[1:])
+                    for line in prompt.splitlines() if line.startswith("agpm ")]
+        assert all(cmd.market == "https://hub.test" for cmd in commands)
+        assert [cmd.action for cmd in commands[:2]] == ["list", "inspect"]
+        targets = [cmd for cmd in commands if hasattr(cmd, "plugin")]
+        assert all((cmd.tenant, cmd.agent, cmd.scope) == ("one", "codex", "project") for cmd in targets)
+        assert targets[0].plugin == f"one/{kind}"
+        if action == "inspect":
+            assert len(commands) == 2
+        else:
+            assert targets[-1].action == action and not targets[-1].yes
+            assert "等待我明确确认" in prompt
+            assert commands[-1].action == "list"
+            if action == "update":
+                assert targets[-2].dry_run and not targets[-1].dry_run
+                assert targets[-1].plugin == targets[-2].plugin == f"one/{kind}@1.0.0"
+            else:
+                assert targets[-1].plugin == f"one/{kind}"
+
+
+def check_install_versions(page):
+    kinds = ("skill", "mcp")
+    versions = ["2.0.0", "1.0.0"]
+
+    def manifest(kind, version):
+        return dict(type=kind, name=kind, title=kind, description="示例", version=version)
+
+    def release(route):
+        kind, version = urlsplit(route.request.url).path.split("/")[-2:]
+        data = dict(tenant="one", manifest=manifest(kind, version), sha256="a"*64, source={"kind":"zip"})
+        route.fulfill(json=dict(descriptor=json.dumps(data), versions=versions, current_version=versions[0]))
+
+    page.route("**/*", fixture)
+    page.route("**/api/catalog?*", lambda route: route.fulfill(json=[
+        dict(tenant="one", manifest=manifest(kind, versions[0])) for kind in kinds]))
+    page.route("**/plugins/*/latest", lambda route: route.fulfill(json={"version": versions[0]}))
+    page.route("**/releases/*/*", release)
+    page.goto("https://hub.test/")
+    page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text } }")
+    for kind in kinds:
+        card = page.locator("h3 button").get_by_text(kind, exact=True)
+        card.click()
+        expect(page.locator('#scope [value="user"]')).to_be_checked()
+        expect(page.locator("#target")).to_have_value("")
+        expect(page.locator("#manual")).to_have_js_property("open", False)
+        page.check('#scope [value="project"]')
+        page.click("#manual summary")
+        if kind == "skill":
+            page.fill("#skillsDir", "custom/skills")
+        # Keep edits made while the requested version is still loading.
+        pending = []
+        page.route("**/releases/*/1.0.0", lambda route: pending.append(route), times=1)
+        with page.expect_request("**/releases/*/1.0.0"):
+            page.select_option("#versions", "1.0.0")
+        page.fill("#target", "codex")
+        expect(page.locator("#versions")).to_have_value("2.0.0")
+        release(pending.pop())
+        expect(page.locator("#versions")).to_have_value("1.0.0")
+        expect(page.locator('#scope [value="project"]')).to_be_checked()
+        expect(page.locator("#target")).to_be_visible()
+        expect(page.locator("#target")).to_have_value("codex")
+        base = f"agpm install one/{kind}@1.0.0 --tenant one --market https://hub.test"
+        folder = " --skills-dir 'custom/skills'" if kind == "skill" else ""
+        expect(page.locator("#command")).to_have_text(base + " --agent codex --scope project" + folder)
+        expect(page.locator("#installPrompt")).to_contain_text(base + " --scope project --agent AGENT --dry-run")
+        check_maintenance(page, kind)
+        if kind == "skill":
+            page.check('#scope [value="universal"]')
+            page.select_option("#versions", "2.0.0")
+            expect(page.locator("#versions")).to_have_value("2.0.0")
+            expect(page.locator('#scope [value="universal"]')).to_be_checked()
+            expect(page.locator("#command")).to_contain_text("--scope user --agent universal")
+            page.check('#scope [value="project"]')
+            expect(page.locator("#skillsDir")).to_have_value("custom/skills")
+        page.click("#close")
+        card.click()
+        expect(page.locator('#scope [value="user"]')).to_be_checked()
+        expect(page.locator("#target")).to_have_value("")
+        expect(page.locator("#manual")).to_have_js_property("open", False)
+        if kind == "skill":
+            expect(page.locator("#skillsDir")).to_have_value("")
+        page.click("#close")
+    page.close()
+
+
+def check_comparison(page):
+    versions = ["2.0.0", "1.1.0", "1.0.0"]
+    meta = dict(type="role", name="story", title="示例", description="示例", version="2.0.0")
+    data = dict(tenant="one", manifest=meta, sha256="a"*64, source={"kind":"editor"}, files=["ROLE.md"])
+    page.route("**/*", fixture)
+    page.route("**/api/catalog?*", lambda route: route.fulfill(json=[data]))
+    page.route("**/plugins/story/latest", lambda route: route.fulfill(json={"version": versions[0]}))
+    page.route("**/releases/story/2.0.0", lambda route: route.fulfill(json=dict(
+        descriptor=json.dumps(data), versions=versions, current_version=versions[0])))
+    page.route("**/document*", lambda route: route.fulfill(json={"text": "示例正文"}))
+    page.route("**/reviews", lambda route: route.fulfill(json=[dict(
+        descriptor=dict(data, manifest=dict(meta, version="3.0.0")), current_version=versions[0],
+        status="pending", owner="admin", submitter="dev", scope="team")]))
+    info = dict(releaseNotes="说明", permissions={}, references=[], title="示例", description="示例")
+    page.route("**/compare?base=1.0.0", lambda route: route.fulfill(json=dict(
+        before=dict(info, version="1.0.0"), after=dict(info, version="1.1.0"),
+        diff="-旧正文\n+<script>新正文</script>\n")))
+    page.route("**/compare?base=2.0.0&review=true", lambda route: route.fulfill(json=dict(
+        before=dict(info, version="2.0.0"), after=dict(info, version="3.0.0", permissions={"network":True}),
+        diff="+待审内容\n")))
+    page.goto("https://hub.test/")
+    page.click("[data-detail]")
+    page.click('[aria-controls="changelog"]')
+    page.select_option("#compareTarget", "1.1.0")
+    expect(page.locator("#compareVersions")).to_be_disabled()
+    page.select_option("#compareBase", "1.0.0")
+    with page.expect_request("**/one/releases/story/1.1.0/compare?base=1.0.0"):
+        page.click("#compareVersions")
+    expect(page.locator("#compareResult")).to_contain_text("<script>新正文</script>")
+    expect(page.locator("#compareResult script")).to_have_count(0)
+    expect(page.locator("#versions")).to_have_value("2.0.0")
+    assert page.locator("#detailScroll").evaluate("e => e.scrollWidth <= e.clientWidth")
+    page.click("#close")
+    page.click('[data-route="releases"]')
+    page.click(".release-head [data-review]")
+    with page.expect_request("**/one/releases/story/3.0.0/compare?base=2.0.0&review=true"):
+        page.click("#compareVersions")
+    expect(page.locator("#compareResult")).to_contain_text("声明权限已变更")
+    expect(page.locator("#compareResult")).to_contain_text("待审内容")
+    page.close()
+
+
 def check_layout(page, screenshot=None):
     def resources(route):
         meta = dict(type="skill", name="demo", title="文档摘要", description="从团队文档中提取要点。", version="1.2.3")
@@ -344,7 +480,7 @@ def check(page):
     page.click("#account summary")
     page.select_option("#tenant", "two")
     expect(page.locator('nav [aria-current="page"]')).to_have_attribute("data-route", "market")
-    expect(page.locator("#publish")).to_have_count(0)
+    expect(page.locator("#publish")).to_be_visible()
     page.click("#account summary")
     page.click("#device")
     for code in ("123", "1234567G", "012345678"):
@@ -644,10 +780,14 @@ def check_updates(page):
 
 
 if __name__ == "__main__":
+    import sys
+    sys.path.insert(0, str(WEB.parents[1]))
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         check_agent_entry(browser.new_page(viewport={"width": 320, "height": 680}))
         check_dropdowns(browser.new_page(viewport={"width": 360, "height": 480}, has_touch=True, is_mobile=True))
+        check_install_versions(browser.new_page())
+        check_comparison(browser.new_page(viewport={"width":320, "height":700}))
         check_layout(browser.new_page())
         check_form_guidance(browser.new_page(viewport={"width": 320, "height": 580}))
         check_settings(browser.new_page())

@@ -41,6 +41,10 @@ def migrate(db):
     CREATE UNIQUE INDEX IF NOT EXISTS live_grant ON release_team_grants(tenant,name,version,consumer_tenant)
         WHERE status IN ('pending','active');
     CREATE INDEX IF NOT EXISTS grant_inbox ON release_team_grants(consumer_tenant,status);
+    CREATE TABLE IF NOT EXISTS plugin_user_grants (
+        tenant TEXT, name TEXT, user TEXT REFERENCES users(name), created_by TEXT, created_at REAL,
+        PRIMARY KEY(tenant,name,user), FOREIGN KEY(tenant,name) REFERENCES plugin_owners(tenant,name));
+    CREATE INDEX IF NOT EXISTS personal_grants ON plugin_user_grants(user);
     """
     )
 
@@ -160,10 +164,20 @@ def audit_grant(db, row, user, status):
         db.execute("INSERT INTO audit VALUES(?,?,?,?,?)", (t, user, "grant:" + status, target, time.time()))
 
 
+def revoke_personal(db, tenant, name, recipient, operator):
+    if not db.execute("DELETE FROM plugin_user_grants WHERE tenant=? AND name=? AND user=?",
+                      (tenant, name, recipient)).rowcount:
+        raise HTTPException(409, "个人授权已变化，请重新核对")
+    db.execute("INSERT INTO audit VALUES(?,?,?,?,?)",
+               (tenant, operator, "personal:revoke", json.dumps([name, recipient]), time.time()))
+
+
 def terminate(db, tenant, name, user):
     where = "tenant=? AND name=?"
     args = (tenant, name)
     close_grants(db, where, args, user)
+    for row in db.execute("SELECT user FROM plugin_user_grants WHERE " + where, args).fetchall():
+        revoke_personal(db, tenant, name, row["user"], user)
     db.execute("UPDATE release_links SET revoked_at=? WHERE revoked_at IS NULL AND " + where, (time.time(), *args))
 
 
@@ -195,6 +209,8 @@ def paths(db, tenant, name, version, user, *, base=False, reference=False):
         result.append("team")
     if not base and sharing():
         args = (tenant, name, user)
+        if db.execute("SELECT 1 FROM plugin_user_grants WHERE tenant=? AND name=? AND user=?", args).fetchone():
+            result.append("personal")
         result.extend(
             "grant:" + r[0]
             for r in db.execute(
@@ -218,18 +234,27 @@ def internal(routes):
     return bool({"owner", "maintainer", "team"}.intersection(routes))
 
 
+def verified_descriptor(item, key):
+    coords = (item["tenant"], item["name"], item["version"])
+    try:
+        key.public_key().verify(base64.b64decode(item["signature"], validate=True), item["descriptor"].encode())
+        data = json.loads(item["descriptor"])
+        meta = data["manifest"]
+        if (data["tenant"], meta["name"], meta["version"]) != coords or meta != json.loads(item["manifest"]):
+            raise ValueError
+        return data
+    except (InvalidSignature, ValueError, KeyError, TypeError):
+        raise HTTPException(409, "版本签名或坐标无效") from None
+
+
 def distribution(db, item, user, key, action):
     coords = (item["tenant"], item["name"], item["version"])
     routes = paths(db, *coords, user)
     if not routes:
         raise HTTPException(404, "资源不可用")
     descriptor, signature = item["descriptor"], item["signature"]
+    data = verified_descriptor(item, key)
     try:
-        key.public_key().verify(base64.b64decode(signature, validate=True), descriptor.encode())
-        data = json.loads(descriptor)
-        meta = data["manifest"]
-        if (data["tenant"], meta["name"], meta["version"]) != coords or meta != json.loads(item["manifest"]):
-            raise ValueError
         if not internal(routes):
             descriptor = canonical(
                 {k: data[k] for k in ("tenant", "manifest", "sha256", "files")}

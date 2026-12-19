@@ -107,14 +107,14 @@ def build_parser():
     for cmd in (get_scope, set_scope):
         cmd.add_argument("plugin", metavar="tenant/name", help="来源团队和资源名，不含版本号")
     set_scope.add_argument("--scope", required=True, choices=("restricted", "team", "platform"), help="新的基础范围")
-    set_scope.add_argument("--revoke-all", action="store_true", help="同时关闭全部链接，撤销团队授权和待接受邀请")
+    set_scope.add_argument("--revoke-all", action="store_true", help="同时关闭全部链接，撤销个人授权、团队授权和待接受邀请")
     set_scope.add_argument("--yes", action="store_true", help="跳过交互确认，扩大到平台公开仍需 --confirm-platform")
     set_scope.add_argument("--confirm-platform", action="store_true", help="明确允许所有登录账号下载，包括外部账号")
 
     plugin = "资源坐标 [tenant/]name[@version]，省略团队时使用 --tenant 或默认团队"
     upload = scoped("push", "创建资源、发布新版本或提交给所有者确认",
                     "push team/demo --access team --manifest plugin.json --bundle plugin.zip",
-                    "先用 agpm login --publish 授权。非交互首次创建须指定 --access。")
+                    "先用 agpm login --publish 授权。首次创建时，交互默认 team（本团队），非交互须指定 --access。")
     upload.add_argument("plugin", metavar="[tenant/]name[@version]", help=plugin)
     upload.add_argument("--tenant", help="来源团队标识")
     upload.add_argument("--tag", action="append", help="所有者直接发布时设置整项资源的标签，可重复，省略保留原标签")

@@ -7,7 +7,9 @@ const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
 
 let user, selectedTenant, page = "market", routeVersion = 0;
 let catalogRevision = 0, shareToken = "", marketView = "catalog";
-const scopes = {platform:"平台公开", team:"本团队", restricted:"受限"};
+const scopes = {platform:"平台公开", team:"归属团队", restricted:"受限"};
+const publishingTeams = () => user.tenants.filter(t => ["admin", "publisher"].includes(t.role));
+const teamLabel = team => team.label === team.id ? team.id : team.label + " · " + team.id;
 const statusLabels = {hidden:"已隐藏", pending:"待所有者确认", published:"已发布", rejected:"已驳回", withdrawn:"已下架", revoked:"已撤销"};
 const versionBadge = version => `<code class="version-badge">v${escape(version)}</code>`;
 const scopeBadge = scope => `<span class="scope-badge ${escape(scope)}">${scopes[scope] || "未设置"}</span>`;
@@ -15,10 +17,9 @@ function shareSummary(v) {
   if (!v) return "—";
   const accepted = v.grants.filter(g=>g.status==="active").length;
   const pending = v.grants.length - accepted;
-  return [v.links.length && v.links.length+" 条授权链接", accepted && accepted+" 个团队", pending && pending+" 个待接受"].filter(Boolean).join(" · ") || "无额外分享";
+  return [v.links.length && v.links.length+" 条授权链接", accepted && accepted+" 个团队", pending && pending+" 个待接受",
+    v.users?.length && v.users.length+" 个指定账号"].filter(Boolean).join(" · ") || "无额外分享";
 }
-const scopeOptions = value => Object.entries(scopes).map(([key,label]) =>
-  `<option value="${key}" ${key === value ? "selected" : ""}>${label}</option>`).join("");
 function readShare() {
   if (!location.hash.startsWith("#share=")) return false;
   shareToken = location.hash.slice(7);
@@ -62,7 +63,7 @@ function notify(text = "") {
 function task(fn) {
   return async (event) => {
     event?.preventDefault();
-    notify();
+    if (!event?.currentTarget?.closest?.("#notice")) notify();
     try {
       await fn(event);
     } catch (error) {
@@ -467,7 +468,10 @@ function attachCopy(button, content) {
       timer = setTimeout(reset, 2000);
     } catch {
       if (!button.isConnected) return;
-      if (link) return ask("复制地址", "仅已有权限的人可打开。请手动复制下方地址。", {copy:text, action:"完成"});
+      if (link) {
+        const url = text.startsWith("http");
+        return ask(url?"复制地址":"复制内容", url?"仅已有权限的人可打开。请手动复制下方地址。":"请手动复制下方内容。", {copy:text, action:"完成"});
+      }
       if (content.textContent !== text) return;
       const preview = content.closest("details");
       if (preview) preview.open = true;
@@ -642,6 +646,7 @@ async function start() {
     await showLogin();
     return;
   }
+  clearEditorDrafts(user.username);
   // Device consent should not depend on client downloads or catalog availability.
   if (location.hash === "#device") {
     const pending = deviceRequest(sessionStorage.getItem("agpmDevice"));
@@ -664,10 +669,6 @@ async function start() {
   const shared = sessionStorage.getItem("agpmResource")?.match(/^([a-z0-9-]+)\/([a-z0-9-]+)(?:@(\d+\.\d+\.\d+))?$/);
   sessionStorage.removeItem("agpmResource");
   if (requested) history.replaceState(null, "", location.pathname + location.hash);
-  if (shared) {
-    selectedTenant = user.tenants.find(t => t.id === shared[1]) || selectedTenant;
-    if (tenant() === shared[1]) sessionStorage.setItem("agpmTenant", tenant());
-  }
   await show("market");
   if (shareToken || document.cookie.includes("share_pending=1")) {
     const body = shareToken ? {token:shareToken} : {};
@@ -683,10 +684,19 @@ async function start() {
       if ($("cards")) task(catalog)();
       await openRelease(received.tenant,received.name,received.version);
     });
-  } else if (shared) await openRelease(...shared.slice(1));
+  } else if (shared) {
+    try {
+      await openRelease(...shared.slice(1));
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      notify("账号 " + user.username + " 未找到可访问的资源。可能尚未授权、已下架或地址有误。请核对账号，或联系分享人。");
+      $("notice").insertAdjacentHTML("beforeend", '<button class="link" id="requestAccess"><span>复制授权请求</span></button>');
+      attachCopy($("requestAccess"), "请帮我核对资源 " + shared[0] + " 的访问权限。我的市场账号是 " + user.username + "。");
+    }
+  }
 }
 
-async function openRelease(source, name, version) {
+async function openRelease(source, name, version, keepInstall = false) {
   const revision = routeVersion;
   const entry = $("drawer").firstElementChild;
   const wasOpen = $("sheet").open;
@@ -700,7 +710,7 @@ async function openRelease(source, name, version) {
   const data = JSON.parse(result.descriptor);
   if (data.tenant!==source || data.manifest.name!==name || data.manifest.version!==version)
     throw new Error("资源坐标不一致，请重新打开");
-  detail({...data, ...result});
+  detail({...data, ...result}, keepInstall);
 }
 
 async function show(next, adminView, reviewSource = tenant(), directoryState) {
@@ -712,6 +722,7 @@ async function show(next, adminView, reviewSource = tenant(), directoryState) {
     routes.push(["releases", role === "member" || !role ? "我的提交" : "版本管理"]);
   }
   if (["admin", "reviewer"].includes(role)) routes.push(["metrics", "数据看板"]);
+  if (typeof activity !== "undefined") routes.push(["activity", "消息"]);
   routes.push(["settings", "系统设置"]);
   page = routes.some(([route]) => route === next) ? next : "market";
   $("nav").innerHTML = routes.map(([route, label]) =>
@@ -760,6 +771,7 @@ async function show(next, adminView, reviewSource = tenant(), directoryState) {
     }
   });
   $("logout").onclick = task(async () => {
+    clearEditorDrafts();
     await post("/logout", {});
     location.hash = "";
     shareToken = "";
@@ -768,6 +780,8 @@ async function show(next, adminView, reviewSource = tenant(), directoryState) {
     await showLogin();
   });
   $("page").innerHTML = "<p>正在加载…</p>";
+  if (page === "activity") return activity.center(revision);
+  if (typeof activity !== "undefined") activity.refreshBadge();
   if (page === "market") return market();
   if (page === "releases") return releases(revision, reviewSource);
   if (page === "metrics") return metrics(revision);
@@ -821,8 +835,10 @@ async function loadDocument(meta, reviewMode = false) {
     if (refs.some(r => r.status !== "published")) {
       $("copyDocument").classList.add("primary");
       button.classList.remove("primary");
-      button.title = "引用已失效，请联系作者更新";
-      $("refStates").insertAdjacentHTML("afterend", '<p class="alert">引用已失效，请联系作者更新后再接入。</p>');
+      button.title = "引用不可用，请联系分享人";
+      $("refStates").insertAdjacentHTML("afterend", '<p class="alert">部分引用不可用，可能缺少访问权限或版本已失效。请联系分享人核对。</p><button id="copyMissing"><span>复制待核对清单</span></button>');
+      attachCopy($("copyMissing"), "请帮我核对以下引用的权限和版本。\n" +
+        refs.filter(r=>r.status!=="published").map(r=>meta.sourceTenant+"/"+r.ref).join("\n"));
       $("integrationPreview").hidden = true;
     } else {
       $("integrationPrompt").textContent = integrationPrompt(meta, refs, text);
@@ -889,7 +905,7 @@ function editorMarkup() {
   </fieldset>`;
 }
 
-function setupEditor(fields, previous) {
+function setupEditor(fields, previous, source) {
   const refs = new Set(previous && composite(previous.manifest.type) ? previous.manifest.references || [] : []);
   const picker = $("pickRef"), selected = $("selectedRefs"), hint = $("editorHint");
   let loaded = false;
@@ -899,7 +915,7 @@ function setupEditor(fields, previous) {
       const remove = document.createElement("button");
       remove.type = "button";
       remove.textContent = ref + " ×";
-      remove.onclick = () => { refs.delete(ref); render(); };
+      remove.onclick = () => { refs.delete(ref); render(); fields.document.dispatchEvent(new Event("input", {bubbles:true})); };
       selected.append(remove);
     }
   };
@@ -914,6 +930,7 @@ function setupEditor(fields, previous) {
   };
   $("insertTemplate").onclick = () => {
     fields.document.setRangeText(templates[fields.kind.value], fields.document.value.length, fields.document.value.length, "end");
+    fields.document.dispatchEvent(new Event("input", {bubbles:true}));
     fields.document.focus();
   };
   $("readText").onchange = task(async (event) => {
@@ -927,7 +944,10 @@ function setupEditor(fields, previous) {
       throw new Error("无法读取文件，请选择 UTF-8 编码的文本文件。");
     }
     if (!fields.document.isConnected || !$("sheet").open) return;
-    if (!fields.document.value || await ask("替换正文", "当前正文将被文件内容覆盖。", {action:"替换", danger:true})) fields.document.value = text;
+    if (!fields.document.value || await ask("替换正文", "当前正文将被文件内容覆盖。", {action:"替换", danger:true})) {
+      fields.document.value = text;
+      fields.document.dispatchEvent(new Event("input", {bubbles:true}));
+    }
   });
   const change = task(async () => {
     const kind = fields.kind.value;
@@ -936,7 +956,6 @@ function setupEditor(fields, previous) {
     $("compose").hidden = !composite(kind);
     if (!composite(kind) || loaded) return;
     loaded = true;
-    const source = previous?.tenant || tenant();
     const url = user.tenants.some(t => t.id === source)
       ? tenantAPI("/plugins?brief=true&limit=100", source)
       : "/catalog?visible=true&source=" + safe(source) + "&limit=100";
@@ -959,7 +978,7 @@ function setupEditor(fields, previous) {
     }
   });
   fields.kind.onchange = change;
-  return {refs, change};
+  return {refs, change, render};
 }
 
 function market() {
@@ -972,7 +991,7 @@ function market() {
         ${icon(key==="catalog"?"book":"people")}${label}</button>`).join("")}
     </div>
     <div class="row"><button id="client">${icon("download")}客户端</button>
-      ${canOwn() ? `<button id="publish" class="primary">${icon("plus")}发布资源</button>` : ""}</div>
+      ${publishingTeams().length ? `<button id="publish" class="primary">${icon("plus")}发布资源</button>` : ""}</div>
     </div>
     <div class="filters">
       <label class="search">
@@ -991,6 +1010,10 @@ function market() {
         <button data-layout="list" aria-label="列表" title="列表">${icon("list")}</button>
         <button data-layout="grid" aria-label="卡片" title="卡片">${icon("grid")}</button>
       </div></div>
+    </div>
+    <div class="library-filters row">
+      <select id="sourceFilter" aria-label="筛选来源团队"><option value="">全部来源团队</option></select>
+      <select id="personalView" aria-label="筛选个人资源"></select>
     </div>
     <div class="kind-row row spread">
       <div id="filter" role="tablist" aria-label="资源类型">
@@ -1028,6 +1051,9 @@ function market() {
       return catalog();
     });
   }
+  $("sourceFilter").onchange = task(catalog);
+  if (typeof activity !== "undefined") activity.setupFilter();
+  else $("personalView").hidden = true;
   $("query").oninput = task(catalog);
   const tabs = Array.from($("filter").children);
   tabs.forEach((tab, index) => {
@@ -1095,6 +1121,8 @@ function catalogPath(tags) {
     visible:true, q:$("query").value.trim(), kind:$("filter").querySelector('[aria-selected="true"]').dataset.kind,
     order:$("sort").querySelector('[aria-pressed="true"]').dataset.order,
   });
+  if ($("sourceFilter").value) params.set("source", $("sourceFilter").value);
+  if ($("personalView").value) params.set("personal", $("personalView").value);
   for (const tag of tags) params.append("tag", tag);
   return "/" + marketView + "?" + params;
 }
@@ -1126,11 +1154,18 @@ async function catalog() {
     $("retryCatalog").onclick = task(catalog);
     return;
   }
+  const sources = $("sourceFilter");
+  const personal = $("personalView").value;
+  if (!personal && !sources.value && !$("query").value.trim() && !tags.length && !$("filter").querySelector('[aria-selected="true"]').dataset.kind) {
+    const teams = new Map(items.map(item => [item.tenant, item.sourceLabel || item.tenant]));
+    sources.replaceChildren(new Option("全部来源团队", ""));
+    for (const [id,label] of teams) sources.add(new Option(teamLabel({id,label}),id));
+  }
   $("resultCount").textContent = items.length + " 个资源";
   renderTagFilter(items, tags);
   if (!items.length) {
-    $("cards").innerHTML = tags.length || $("query").value.trim() || $("filter").querySelector('[aria-selected="true"]').dataset.kind
-      ? '<div class="panel blank"><h2>没有匹配的资源</h2><p>换一个关键词，清除标签或切换到「全部」。</p></div>'
+    $("cards").innerHTML = tags.length || personal || sources.value || $("query").value.trim() || $("filter").querySelector('[aria-selected="true"]').dataset.kind
+      ? '<div class="panel blank"><h2>没有匹配的资源</h2><p>请调整搜索条件、资源范围或个人筛选。</p></div>'
       : `<div class="panel blank"><h2>${marketView==="catalog"?"暂无可见资源":"暂无你管理的资源"}</h2>
         <p>${marketView==="catalog"?"加入团队或领取授权链接后，资源会显示在这里。":"你拥有或参与维护的资源会显示在这里。"}</p>
         ${canOwn()?'<a href="/guide.html#start">查看首次发布示例 →</a>':""}</div>`;
@@ -1140,7 +1175,7 @@ async function catalog() {
     const {manifest:m, tenant:source, installs30d, comments, scope, status} = item;
     const published = !status || status==="published";
     const access = item.owned ? "所有者" : item.maintainer ? "协作者" :
-      item.paths?.includes("link") ? "已领取" : item.paths?.some(p => p.startsWith("grant:")) ? "团队授权" : "";
+      item.paths?.includes("personal") ? "指定给我" : item.paths?.includes("link") ? "已领取" : item.paths?.some(p => p.startsWith("grant:")) ? "团队授权" : "";
     return `<article>
       <div class="resource-row">
         <div class="cardhead"><h3><button data-detail="${index}">${escape(m.title)}</button></h3>${scopeBadge(scope)}</div>
@@ -1148,11 +1183,12 @@ async function catalog() {
         <div class="resource-facts">
           <span class="tag ${m.type === "mcp" ? "ok" : escape(m.type)}">${kinds[m.type]}</span>
           ${tagLabels(item.tags)}
-          <span>${escape(source)}/${escape(m.name)}</span>
+          <span>${item.sourceLabel && item.sourceLabel!==source ? escape(item.sourceLabel)+" · " : ""}${escape(source)}/${escape(m.name)}</span>
           ${access ? `<span>${access}</span>` : ""}
           ${installs30d == null ? "" : `<span>${icon("download")} ${installs30d} 人安装</span>`}
           ${comments == null ? "" : `<span>${icon("comment")} ${comments} 条评论</span>`}
-          ${item.submittedAt ? `<span>更新于 ${escape(new Date(item.submittedAt*1000).toLocaleDateString())}</span>` : ""}
+          ${item.lastUsedAt ? `<span>最近使用 ${escape(new Date(item.lastUsedAt*1000).toLocaleString())}</span>` :
+            item.submittedAt ? `<span>更新于 ${escape(new Date(item.submittedAt*1000).toLocaleDateString())}</span>` : ""}
         </div>
       </div>
       <div class="resource-side">${published ? versionBadge(m.version) : `<span>${statusLabels[status]} · 版本管理</span>`}
@@ -1188,8 +1224,9 @@ function detailHeading(item) {
       <summary aria-label="更多操作" title="更多操作">${icon("more")}</summary>
       <div class="popup">
         ${doc ? `<button id="saveDocument" disabled>${icon("download")}导出 Markdown</button>` : ""}
-        ${item.maintainer && !item.owned ? `<button id="history">${icon("list")}查看协作版本</button>` : ""}
-        ${canMaintain(item) && historical(item) ? `<a href="${resourceURL(meta.name + "@" + item.current_version,item.tenant)}">前往当前版本 v${escape(item.current_version)} 更新</a>` :
+        ${canMaintain(item) && item.pending_version ? `<button id="history">${icon("list")}查看待确认版本 v${escape(item.pending_version)}</button>` :
+          item.maintainer && !item.owned ? `<button id="history">${icon("list")}查看协作版本</button>` : ""}
+        ${item.pending_version ? "" : canMaintain(item) && historical(item) ? `<a href="${resourceURL(meta.name + "@" + item.current_version,item.tenant)}">前往当前版本 v${escape(item.current_version)} 更新</a>` :
           canMaintain(item) ? `<button id="newVersion">${icon("edit")}从此版本更新</button>` : ""}
       </div>
     </details>` : ""}`;
@@ -1244,14 +1281,24 @@ function installPanel(item) {
       "<p>Codex 和 ZCode 由客户端写入配置。其他 Agent 请按自身的 MCP 接入方式注册命令输出的 stdio 启动参数。</p>"}
       </div>
       <div class="code" id="command"></div>${actionButton("copy", "复制命令")}</details>
+    <details class="fold" id="maintenance"><summary>已安装？检查、更新、回退或卸载</summary>
+      <p>网页无法读取本机记录。把维护提示语交给 Agent，先核对原安装位置。变更前需要你确认。</p>
+      <div class="row"><label>本机操作 <select id="maintenanceAction">
+        <option value="inspect">检查本机安装</option>
+        <option value="update">更新到 v${escape(manifest.version)}</option>
+        <option value="rollback">回退到本机保留的上一版</option>
+        <option value="uninstall">卸载</option>
+      </select></label>${actionButton("copyMaintenance", "复制维护提示语")}</div>
+      <pre class="code" id="maintenancePrompt"></pre>
+    </details>
     <details class="fold"><summary>来源与权限</summary>
       <p class="source">${sourceLabel(source)}</p>
       <p>声明权限　${escape(JSON.stringify(manifest.permissions || {}))}</p>
       <small class="source">SHA-256　${escape(sha256)}</small>
       ${(manifest.inputs || []).map(input => `<p>${escape(input.label || input.id)}${input.required ? " · 必填" : ""}
         ${input.type === "secret" ? " · 在本机输入" : ""}<br>${escape(input.help)}</p>`).join("")}</details>
-    ${canMaintain(item) && !historical(item) ? `<details class="fold"><summary>通过 CLI 提交新版本</summary>
-      <p>使用最新版 agpm，首次运行 <code>agpm login --market ${escape(location.origin)} --publish</code> 授权。基于此版本修改并递增清单版本号，${item.owned ? "推送后直接发布" : "提交给所有者确认"}。新版继承已有链接和团队授权，请核对后再执行。</p>
+    ${canMaintain(item) && !item.pending_version && !historical(item) ? `<details class="fold"><summary>通过 CLI 提交新版本</summary>
+      <p>使用最新版 agpm，首次运行 <code>agpm login --market ${escape(location.origin)} --publish</code> 授权。基于此版本修改并递增清单版本号，${item.owned ? "推送后直接发布" : "提交给所有者确认"}。新版继承已有链接、个人和团队授权，请核对后再执行。</p>
       <div class="code">agpm push ${escape(tenant)}/${escape(manifest.name)} --base-version ${escape(manifest.version)}${item.scope?" --access "+escape(item.scope):""} --market ${escape(location.origin)} --manifest plugin.json --bundle plugin.zip --release-notes "填写本次更新内容"</div></details>` : ""}
   </section>`;
 }
@@ -1304,11 +1351,17 @@ function attachTagEditor(item) {
   });
 }
 
-function detail(item) {
+function detail(item, keepInstall) {
   item.manifest = {...item.manifest,sourceTenant:item.tenant};
   const {manifest:meta} = item;
   const doc = isDocument(meta);
   const owner = item.owned && canMaintain(item);
+  // Snapshot at render time so edits made while the version was loading survive.
+  const install = keepInstall ? {
+    scope: $("scope").querySelector(":checked").value,
+    target: $("target").value, directory: $("skillsDir")?.value,
+    manual: $("manual").open, preview: $("installPreview").open,
+  } : null;
   const pastVersions = item.versions?.slice(1) || [];
   const tabs = owner || item.commentsAllowed || pastVersions.length ? `<div class="resource-nav" id="detailNav" role="group" aria-label="资源导航">
     <button aria-controls="detailMain" aria-pressed="true">${icon("book")}概览</button>
@@ -1323,6 +1376,7 @@ function detail(item) {
       <div class="row spread resource-info"><div class="row">
         <span class="tag ${meta.type==="mcp"?"ok":escape(meta.type)}">${kinds[meta.type]}</span>
         ${escape(pathsLabel(item.paths?.filter(path => !["platform","team"].includes(path))))}</div>
+        <div id="personalActions" class="row" aria-live="polite"></div>
       </div>
       <h1>${escape(meta.title)}</h1>
       <p class="detail-description">${escape(meta.description)}</p>
@@ -1343,6 +1397,7 @@ function detail(item) {
       ${doc ? documentPanel(meta) + `<p class="detail-source">来源 · ${sourceLabel(item.source)}</p>` : installPanel(item)}
     </div>
     ${pastVersions.length ? `<section id="changelog" aria-label="历史版本更新说明" hidden>
+      <section id="versionComparison" aria-label="版本对比"></section>
       ${pastVersions.map(version => `<div class="change-entry">${versionBadge(version)}
         <p>${noteText(item.versionNotes?.[version])}</p></div>`).join("")}
     </section>` : ""}
@@ -1354,8 +1409,10 @@ function detail(item) {
     ${owner ? '<section id="maintainers" hidden></section>' : ""}`,
     {heading:detailHeading(item), tabs, actions:detailActions(meta)});
   if (doc) task(() => loadDocument(meta))();
-  else attachInstall(item);
+  else attachInstall(item, install);
+  if (pastVersions.length) mountComparison(meta, item.current_version || item.versions[0], item.versions);
   if (owner) attachTagEditor(item);
+  if (typeof activity !== "undefined") activity.attach(item);
   attachCopy($("pinVersion"), resourceURL(meta.name + "@" + meta.version, item.tenant));
   attachCopy($("share"), resourceURL(meta.name,item.tenant));
   if ($("resourceMenu")) {
@@ -1395,16 +1452,12 @@ function detail(item) {
     select.value = meta.version;
     select.disabled = true;
     try {
-      await openRelease(item.tenant, meta.name, version);
+      await openRelease(item.tenant, meta.name, version, !doc);
     } finally {
       select.disabled = false;
     }
   });
-  if ($("history")) $("history").onclick = task(() => {
-    $("sheet").close();
-    selectedTenant = user.tenants.find(t => t.id === item.tenant) || selectedTenant;
-    return show("releases", undefined, item.tenant);
-  });
+  if ($("history")) $("history").onclick = task(() => viewReview(item.tenant, meta.name, item.pending_version));
   if ($("newVersion")) $("newVersion").onclick = task(async event => {
     const trigger = event.currentTarget;
     const team = user.tenants.find(t => t.id === item.tenant);
@@ -1573,8 +1626,50 @@ function integrationPrompt(meta, refs, text) {
   ].filter(Boolean).join("\n\n");
 }
 
-function attachInstall(item) {
+function maintenancePrompt(item, action) {
+  const {tenant, manifest:meta} = item;
+  const ref = tenant + "/" + meta.name;
+  const market = "--market " + location.origin;
+  const options = `--tenant ${tenant} ${market} --agent AGENT --scope SCOPE`;
+  const commands = [
+    `请帮我检查本机的 ${kinds[meta.type]}（${ref}）。仅使用已有的 agpm 客户端。先运行`,
+    `agpm list ${market}`,
+    `只看市场 ${location.origin} 下 ${ref} 的记录，核对版本、Agent、范围和安装路径。没有匹配就停止，不要重新安装。多条匹配先让我选。将 AGENT、SCOPE 替换为原安装标识和范围（user 或 project），保留原标识，包括 universal。项目安装必须在原项目根目录操作。无法确认时先问我。`,
+    `agpm inspect ${ref} ${options}`,
+    "只报告匹配目标和脱敏结果。不要在聊天、日志或命令参数中传递密钥。不要启动 MCP 或执行插件脚本。命令失败请停止并说明原因。",
+  ];
+  if (action === "inspect") return [...commands, "仅检查，不要改动文件或配置。"].join("\n");
+  if (action !== "uninstall") commands.push("先核对登录账号。需要登录时等我在本机终端完成。", `agpm whoami ${market}`);
+  const args = ref + (action === "update" ? "@" + meta.version : "") + " " + options;
+  if (action === "update") commands.push(
+    `先预演更新到 v${meta.version}，核对版本和权限。若与已装版本相同则停止，涉及降级须明确告知。需要密钥时交给我在本机交互终端处理。`,
+    `agpm update ${args} --dry-run`);
+  if (action === "rollback") commands.push("只回退到本机保留的上一版，目标由 agpm 确定。无可回退版本时停止。");
+  if (action === "uninstall") commands.push("卸载会删除此目标的本机安装，先说明对共享目录和其他 Agent 的影响。");
+  commands.push(
+    "先展示操作、目标路径和风险。存在本地修改或适配时停止并提醒我备份，不要重置。等待我明确确认后才能执行下一条命令。非交互时仅在确认后可加 --yes。",
+    `agpm ${action} ${args}`,
+    "完成后再核对本机记录，报告结果和仍需处理的事项。",
+    `agpm list ${market}`);
+  if (meta.type === "mcp") commands.push("提示我检查目标 Agent 的 MCP 注册与重载状态。未经另行同意，不要改动外部注册或进行握手。");
+  return commands.join("\n");
+}
+
+function attachInstall(item, previous) {
+  if (previous) {
+    $("scope").querySelector(`input[value="${previous.scope}"]`).checked = true;
+    $("target").value = previous.target;
+    if ($("skillsDir")) $("skillsDir").value = previous.directory;
+    $("manual").open = previous.manual;
+    $("installPreview").open = previous.preview;
+  }
   const resetPrompt = attachCopy($("copyInstallPrompt"), $("installPrompt"));
+  const resetMaintenance = attachCopy($("copyMaintenance"), $("maintenancePrompt"));
+  $("maintenanceAction").onchange = () => {
+    $("maintenancePrompt").textContent = maintenancePrompt(item, $("maintenanceAction").value);
+    resetMaintenance();
+  };
+  $("maintenanceAction").onchange();
   const resetCommand = attachCopy($("copy"), $("command"));
   const base = `${item.tenant}/${item.manifest.name}@${item.manifest.version} --tenant ${item.tenant} --market ${location.origin}`;
   const scope = () => $("scope").querySelector(":checked").value;
@@ -1753,6 +1848,7 @@ function device(pending = null) {
     <a href="/guide.html#device" target="_blank" rel="noopener">查看权限和退出方式 ↗</a>`);
   const form = $("approve");
   $("switchUser").onclick = task(async () => {
+    clearEditorDrafts();
     await post("/logout", {});
     sessionStorage.removeItem("agpmTenant");
     history.replaceState(null, "", location.pathname + "#device");
@@ -1777,7 +1873,7 @@ function device(pending = null) {
     if (!form.isConnected || !$("sheet").open || revision !== inspection) return;
     $("deviceInfo").innerHTML = `<div class="hint">设备 <b>${escape(entry.name)}</b> · ${escape(code)}<br>
       允许读取和安装本人有权限的资源${entry.publish ? "，以及按团队权限创建资源、直接发布本人资源和提交共同维护的版本" : ""}。
-      ${entry.manage_access ? "<strong>允许更改本人资源全部在架及后续版本的范围，包括平台公开、关闭链接和撤销团队授权及邀请。</strong>" : ""}</div>
+      ${entry.manage_access ? "<strong>允许更改本人资源全部在架及后续版本的范围，包括平台公开、关闭链接和撤销团队授权、个人授权及邀请。</strong>" : ""}</div>
       <button id="accept" class="primary">确认授权</button><button id="deny">拒绝</button>`;
     for (const [id, action] of [["accept", "approve"], ["deny", "deny"]]) {
       $(id).onclick = task(async () => {
@@ -1814,11 +1910,21 @@ function newerVersion(candidate, base) {
   return different >= 0 && parts[different] > suggested[different];
 }
 
-async function publish(previous = null, baseVersion = previous?.manifest.version) {
+const draftPrefix = "agpm-editor:";
+function clearEditorDrafts(keepUser) {
+  const keep = draftPrefix + "[" + JSON.stringify(keepUser) + ",";
+  for (const key of Object.keys(sessionStorage)) {
+    if (key.startsWith(draftPrefix) && !key.startsWith(keep)) sessionStorage.removeItem(key);
+  }
+}
+
+async function publish(previous = null, baseVersion = previous?.manifest.version, destination = null) {
   const baseVersionLabel = baseVersion === "none" ? "暂无可用版本" : "v" + baseVersion;
   const revision = routeVersion;
   const prior = previous?.source;
-  const currentTenant = previous?.tenant || tenant();
+  const teams = publishingTeams();
+  const currentTenant = previous?.tenant || destination || (canOwn() ? tenant() : teams[0]?.id);
+  if (!currentTenant) throw new Error("请先选择有发布权限的团队");
   const team = user.tenants.find(t => t.id === currentTenant);
   const publishAPI = suffix => tenantAPI(suffix, currentTenant);
   const entry = $("drawer").firstElementChild, wasOpen = $("sheet").open;
@@ -1826,6 +1932,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     entry === $("drawer").firstElementChild && wasOpen === $("sheet").open;
   let context = previous ? await api(publishAPI("/plugins/"+safe(previous.manifest.name)+"/publication-context")) : null;
   if (!active()) return;
+  if (context?.pending_version) return viewReview(currentTenant, previous.manifest.name, context.pending_version);
   const proposal = previous?.maintainer && !previous.owned;
   const sources = ["admin", "publisher"].includes(team?.role) ? await api(publishAPI("/sources")) : [];
   if (!active()) return;
@@ -1833,7 +1940,10 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   const inline = previous ? isDocument(previous.manifest) : !["skill","mcp"].includes(selectedKind);
   const mode = inline ? "editor" : prior?.kind === "zip" ? "zip" : prior?.kind === "git" && sources.includes(prior.name) ? "mirror" : "remote";
   dialog(previous ? "更新资源" : "发布资源", `<div class="row spread">
-    <span class="muted">${escape(team?.label || currentTenant)}</span><a href="/guide.html#start" target="_blank" rel="noopener">发布与维护指南 ↗</a>
+    ${!previous && teams.length>1 ? `<label class="publish-to">发布到
+      <select id="publishTenant">${teams.map(t=>`<option value="${escape(t.id)}" ${t.id===currentTenant?"selected":""}>${escape(teamLabel(t))}</option>`).join("")}</select></label>`
+      : `<span class="muted">归属团队　${escape(team ? teamLabel(team) : currentTenant)}</span>`}
+    <a href="/guide.html#start" target="_blank" rel="noopener">发布与维护指南 ↗</a>
     </div><form id="importForm" class="section">
     ${previous && !inline ? `<p>更新 ${escape(previous.manifest.name)} · 原版本 ${escape(baseVersionLabel)}</p>` : ""}
     <h3>选择资源来源</h3>
@@ -1855,6 +1965,16 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     <form id="upload" class="section" hidden>
       <div class="row spread"><h3>确认资源信息</h3><button class="link" id="back" type="button">重新选择来源</button></div>
       <p id="revision" class="source"></p>
+      <div id="draftPanel" class="row" hidden>
+        <small id="draftStatus" role="status"></small>
+        <select id="savedDrafts" aria-label="选择草稿" hidden></select>
+        <button id="restoreDraft" type="button">恢复草稿</button>
+        <button id="discardDraft" type="button">删除草稿</button>
+      </div>
+      <section id="olderDraft" hidden>
+        <p></p><pre class="code"></pre>
+        <label class="field">旧稿正文（只读，请将需要的内容合并到下方最新版本）<textarea readonly rows="6"></textarea></label>
+      </section>
       <label id="folderField" class="field">资源目录<select name="folder"></select></label>
       <div class="row">
         ${slugInput("slug", "资源标识", 64, "code-review", true)}
@@ -1862,6 +1982,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
           `pattern="${versionPattern.source}" placeholder="1.0.0"`)}
       </div>
       <small id="versionHint"></small>
+      <p id="pendingUpdate" role="status" hidden></p>
       <label class="field">更新说明（更新已有资源时必填，最多 2000 字）
         <textarea name="release_notes" maxlength="2000" rows="3" placeholder="说明本版新增功能、修复和使用时的注意事项。所有使用者可见。"></textarea>
       </label>
@@ -1871,8 +1992,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       ${editorMarkup()}
       <details id="bundleFiles"><summary id="fileCount"></summary><ul id="fileList"></ul></details>
       <p id="permissions" class="source"></p>
-      <label class="field">${escape(currentTenant)} · 谁可以使用这项资源？
-        <select id="audience">${scopeOptions(context?.scope || "platform")}</select></label>
+      <section id="audienceEditor"></section>
       <p id="audienceHelp"></p>
       <button class="primary full" id="submitVersion">${proposal ? "提交给所有者" : "校验并发布"}</button>
       <p id="submitHint">${proposal ? "由资源所有者确认后发布。" : "请核对文件、权限和使用范围。"}</p>
@@ -1884,27 +2004,150 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     resetTagInput(fields.tags, tags);
     initialTags = fields.tags.value;
   }
-  const audience = $("audience");
-  let choice = "platform";
+  const teamPicker = $("publishTenant");
+  if (teamPicker) teamPicker.onchange = task(async()=>{
+    const next = teamPicker.value;
+    teamPicker.value=currentTenant;
+    teamPicker.disabled=true;
+    $("readSource").disabled=true;
+    try {
+      await publish(null, undefined, next);
+    } finally {
+      if (teamPicker.isConnected) {
+        teamPicker.disabled=false;
+        updateMode();
+      }
+    }
+  });
+  const accessRoot = $("audienceEditor");
+  let audience;
+  function renderPublishAction(data) {
+    $("submitVersion").textContent = data.scope==="platform" ? "发布到全平台" :
+      data.target_ids.length ? `发布并邀请 ${data.target_ids.length} 个团队` :
+      data.user_ids.length ? "发布并授权" : data.scope==="team" ? "发布到归属团队" : "发布为受限资源";
+  }
+  function resetAudience(draft) {
+    if (!previous) audience = audienceEditor(accessRoot,team,publishAPI(""),null,renderPublishAction,draft);
+  }
+  resetAudience();
   const needsSourceVersion = () => editing && !previous && context?.direct === false;
   function showAudience(pending) {
     fields.tags.disabled = fields.tags.closest("label").hidden = pending;
     fields.tags.readOnly = editing && !context;
     fields.tags.placeholder = fields.tags.readOnly ? "请先填写资源标识" : "大数据，测试";
     fields.release_notes.required = context?.intent === "update";
-    audience.disabled = context?.intent === "update";
-    audience.value = context?.scope || choice;
-    const notes = {platform:"所有登录用户，含未入队和可登录的外部账号。请检查完整 ZIP、脚本和引用标识。",
-      team:`仅来源团队 ${currentTenant} 的成员自动获得使用权。你加入的其他团队不会自动获得权限。发布后可在「分享与权限 → 团队授权」邀请其他团队。`,
-      restricted:"仅维护人员和另行获授权的人可用。管理员、审阅者仍可审查归档。"};
-    $("audienceHelp").textContent = (audience.disabled ? "继承资源权限，已授权的团队和链接领取人也可使用新版。" : "") + notes[audience.value];
-    $("submitVersion").textContent = pending ? "提交给所有者" : {platform:"发布到全平台",team:"发布到本团队",restricted:"发布为受限资源"}[audience.value];
-    $("submitVersion").hidden = needsSourceVersion();
+    const inherited = context?.intent === "update";
+    accessRoot.hidden = inherited;
+    $("audienceHelp").textContent = inherited ?
+      `继承资源权限（${scopes[context.scope]}）。已有个人授权、团队授权和有效链接也覆盖新版。` :
+      "引用资源需另行授权。管理员和审阅者仍可审查归档。";
+    if (inherited) $("submitVersion").textContent = pending ? "提交给所有者" : "发布新版";
+    else renderPublishAction(audience.changes());
+    const blocked = editing ? context?.pending_version : preview.choices[fields.folder.selectedIndex].pending_version;
+    $("pendingUpdate").hidden = !blocked;
+    $("pendingUpdate").textContent = blocked ? `v${blocked} 正等待所有者确认。请在版本管理中查看，处理后再提交。` : "";
+    $("submitVersion").hidden = Boolean(blocked) || needsSourceVersion();
+    $("submitHint").hidden = Boolean(blocked);
     if (editing) $("submitHint").textContent = needsSourceVersion() ? "协作者请从资源详情的「从此版本更新」提交。" :
       pending ? "由资源所有者确认后发布。" : "请核对资源范围。";
   }
-  audience.onchange = () => { choice = audience.value; showAudience(false); };
-  const editor = setupEditor(fields, previous);
+  const editor = setupEditor(fields, previous, currentTenant);
+  // Keep editable text in this tab only. Never restore an audience, session
+  // credential, local file, or a revision token from browser storage.
+  const draftGroup = draftPrefix + JSON.stringify([user.username,currentTenant,previous?.manifest.name]) + ":";
+  const olderDraft = $("olderDraft");
+  const savedDrafts = $("savedDrafts");
+  let draftKey, recovered=false;
+  function offerDrafts() {
+    draftKey=null;
+    recovered=false;
+    savedDrafts.replaceChildren();
+    for (const key of Object.keys(sessionStorage).filter(k=>k.startsWith(draftGroup)).sort().reverse()) {
+      const saved = JSON.parse(sessionStorage.getItem(key));
+      const title = [saved.title,saved.slug].filter(Boolean).join(" · ") || "未命名草稿";
+      const old = previous && saved.originVersion!==baseVersion;
+      const option = new Option(old ? title + " · 原版本 " + saved.originVersion : title,key);
+      if (old) option.dataset.older = "true";
+      savedDrafts.add(option);
+    }
+    savedDrafts.onchange();
+    draftPanel.hidden=!savedDrafts.length;
+    if (savedDrafts.length) draftState("此团队有未发布的在线草稿",true);
+  }
+  const draftPanel = $("draftPanel"), restore = $("restoreDraft"), discard = $("discardDraft");
+  savedDrafts.onchange=()=>{
+    olderDraft.hidden=true;
+    restore.textContent=savedDrafts.selectedOptions[0]?.dataset.older ? "查看旧稿" : "恢复草稿";
+  };
+  const draftFields = ["slug","version","title","description","document","release_notes","kind"];
+  const draftData = () => Object.fromEntries(draftFields.map(k=>[k,fields[k].value]));
+  const draftState = (msg,available=false)=>{
+    draftPanel.hidden=false;
+    $("draftStatus").textContent=msg;
+    restore.hidden=!available;
+    savedDrafts.hidden=!available;
+    discard.hidden=!available && !sessionStorage.getItem(draftKey);
+  };
+  function saveDraft() {
+    if (!editing || !form.isConnected || !$("sheet").open || form.hidden) return;
+    try {
+      draftKey ??= draftGroup + Date.now();
+      sessionStorage.setItem(draftKey, JSON.stringify({...draftData(),refs:[...editor.refs],originVersion:baseVersion,
+        tags:fields.tags.readOnly || fields.tags.disabled ? null : fields.tags.value,
+        revision:context?.revision,base:context?.base_version}));
+      draftState("已自动保存到当前标签页");
+    } catch {
+      draftState("浏览器未能保存草稿，关闭前请备份内容");
+    }
+  }
+  for (const type of ["input","change"]) form.addEventListener(type,e=>{
+    if (draftFields.includes(e.target.name) || e.target.name==="tags" || e.target.id==="pickRef") saveDraft();
+  });
+  discard.onclick = task(async()=>{
+    if (!await ask("删除草稿","删除此标签页中的草稿？当前表单内容保留。",{action:"删除",danger:true})) return;
+    sessionStorage.removeItem(draftKey || savedDrafts.value);
+    if (!draftKey) offerDrafts();
+    else draftPanel.hidden=true;
+  });
+  restore.onclick = task(async()=>{
+    const saved = JSON.parse(sessionStorage.getItem(savedDrafts.value));
+    if (!saved || !editing) return;
+    if (previous && saved.originVersion!==baseVersion) {
+      olderDraft.querySelector("p").textContent="原版本 " + saved.originVersion + " 的草稿，未替换当前编辑内容。";
+      olderDraft.querySelector("pre").textContent=[
+        saved.title,saved.description,saved.version,saved.release_notes,saved.tags,saved.refs.join("、")
+      ].filter(Boolean).join("\n");
+      olderDraft.querySelector("textarea").value=saved.document;
+      olderDraft.hidden=false;
+      return;
+    }
+    draftKey=savedDrafts.value;
+    recovered=true;
+    draftState("已恢复草稿，请核对原版本和使用范围。");
+    if (!previous) {
+      lookup=null;
+      context=null;
+      fillTags([]);
+      resetAudience();
+      // Recovered drafts never silently grant default team access.
+      $("includeSource").checked=false;
+      $("includeSource").dispatchEvent(new Event("change",{bubbles:true}));
+    }
+    for (const key of draftFields) {
+      if (previous && ["slug","kind"].includes(key)) continue;
+      fields[key].value=saved[key];
+    }
+    editor.refs.clear();
+    for (const ref of saved.refs) editor.refs.add(ref);
+    editor.render();
+    editor.change();
+    showAudience(proposal || context?.direct===false);
+    if (!previous && fields.slug.validity.valid) await lookupDraft(fields.slug.value.trim());
+    if (!form.isConnected || !$("sheet").open || fields.slug.value!==saved.slug) return;
+    const stale = saved.base!==context?.base_version || saved.revision!==context?.revision;
+    if (!stale && saved.tags!==null && !fields.tags.disabled) fields.tags.value=saved.tags;
+    draftState(stale ? "资源已变化，已保留最新标签。请核对原版本、草稿和权限。" : "草稿已恢复，请重新核对使用范围。");
+  });
   fields.kind.value = previous?.manifest.type || (Object.hasOwn(templates, selectedKind) ? selectedKind : "role");
   fields.kind.disabled = Boolean(previous);
   const toggleEditor = (active) => {
@@ -1915,6 +2158,13 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     if (active) {
       editor.change();
       showAudience(proposal || context?.direct === false);
+    }
+    if (teamPicker) teamPicker.disabled=true;
+    draftPanel.hidden=true;
+    olderDraft.hidden=true;
+    if (active) {
+      if (draftKey) draftState("已自动保存到当前标签页");
+      else offerDrafts();
     }
     sourceForm.hidden = true;
     form.hidden = false;
@@ -1927,6 +2177,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     }
     clearFieldError(fields.version);
     if (!previous) context = null;
+    resetAudience();
     fillTags(proposal ? [] : context?.tags);
     const meta = previous?.manifest;
     if (meta) {
@@ -1991,8 +2242,18 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   sourceForm.onchange = updateMode;
   if (previous && inline) await openEditor();
   const current = () => preview.choices[fields.folder.selectedIndex];
+  const folderDrafts = new Map();
+  let lastFolder;
   const fill = () => {
+    if (lastFolder!==undefined) {
+      folderDrafts.set(lastFolder, {
+        fields:Object.fromEntries(["version","title","description","release_notes","tags"].map(k=>[k,fields[k].value])),
+        audience:audience?.snapshot(),
+      });
+    }
     const item = current(), meta = item.manifest;
+    lastFolder=item.folder;
+    resetAudience(folderDrafts.get(lastFolder)?.audience);
     // Replacing values from a preview does not fire input events.
     clearFieldError(fields.slug);
     clearFieldError(fields.version);
@@ -2023,10 +2284,15 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       "权限声明 " + JSON.stringify(meta.permissions || {}) + " · 变量 " + (meta.inputs || []).map(i => i.label || i.id).join("、") :
       composite(meta.type) && Array.isArray(meta.references) ? "随清单公开的引用标识 · "+meta.references.join("、") : "";
   };
-  fields.folder.onchange = fill;
+  fields.folder.onchange = ()=>{
+    fill();
+    const draft=folderDrafts.get(lastFolder);
+    if (draft) for (const [k,value] of Object.entries(draft.fields)) fields[k].value=value;
+  };
   $("back").onclick = () => {
     lookup = null;
     form.hidden = true;
+    if (teamPicker) teamPicker.disabled=false;
     sourceForm.hidden = false;
     $("dialogError").textContent = "";
   };
@@ -2035,6 +2301,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     if (button.disabled || sourceForm.dataset.busy) return;
     if (sourceForm.elements.mode.value === "editor") return openEditor();
     sourceForm.dataset.busy = "true";
+    if (teamPicker) teamPicker.disabled=true;
     const payload = new FormData(sourceForm);
     button.disabled = true;
     button.textContent = "正在读取文件和版本信息…";
@@ -2048,16 +2315,28 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       fields.folder.innerHTML = preview.choices.map(({folder,manifest}) =>
         `<option value="${escape(folder)}" ${folder === prior?.folder ? "selected" : ""}>${escape(folder || "根目录")} · ${escape(manifest.name)} (${escape(manifest.type)})</option>`).join("");
       $("revision").textContent = preview.origin.commit ? "已固定提交 " + preview.origin.commit.slice(0,12) : "已读取 ZIP";
+      folderDrafts.clear();
+      lastFolder=undefined;
+      // Leave the online draft in storage. A new import must not inherit its
+      // body, references, or storage key when the user switches back.
+      draftKey=null;
+      recovered=false;
+      fields.document.value="";
+      editor.refs.clear();
+      for (const ref of previous?.manifest.references || []) editor.refs.add(ref);
+      editor.render();
       toggleEditor(false);
       fill();
     } finally {
       delete sourceForm.dataset.busy;
+      if (teamPicker && !sourceForm.hidden) teamPicker.disabled=false;
       button.disabled = false;
       button.textContent = "读取资源";
     }
   });
   form.onsubmit = task(async () => {
     const button = $("submitVersion");
+    if (button.hidden || button.disabled) return;
     button.disabled = true;
     const base = editing ? {schemaVersion:1, type:fields.kind.value, name:fields.slug.value.trim()} : current().manifest;
     const manifest = {...base, version:fields.version.value.trim(),
@@ -2080,12 +2359,16 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     payload.set("manifest", JSON.stringify(manifest));
     try {
       if (editing && !previous) {
+        // The payload is already captured. Lock edits during the preflight too,
+        // or a successful response could discard newer, unsent draft text.
+        form.inert=true;
         await lookupDraft(manifest.name);
+        form.inert=false;
         if (!form.isConnected || form.hidden || !$("sheet").open || revision !== routeVersion ||
             !context || fields.slug.value.trim() !== manifest.name || !editing) return;
-        if (needsSourceVersion()) return;
+        if (needsSourceVersion() || context.pending_version) return;
         if (context.intent === "update" && notes) {
-          const shares = context.has_shares ? "现有授权链接和团队分享也将覆盖新版。" : "";
+          const shares = context.has_shares ? "现有授权链接、个人授权和团队分享也将覆盖新版。" : "";
           if (!await ask("确认更新", `已有资源 ${manifest.name}（当前版本 ${context.base_version}），新版继承「${scopes[context.scope]}」权限。${shares}确认更新？`)) return;
         }
       }
@@ -2099,10 +2382,20 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       if (original) payload.set("base_version", original);
       payload.set("intent", context?.intent || "create");
       if (context?.intent === "update") payload.set("revision",context.revision);
-      else payload.set("scope",audience.value);
+      else {
+        const data = audience.read();
+        if (((editing && recovered) || data.scope==="platform" || data.target_ids.length || data.user_ids.length) &&
+            !await ask("确认发布范围", teamLabel(team)+" / "+manifest.name+"\n"+audience.summary()+
+              (manifest.references?.length ? "\n引用资源不会自动授权。":""),{action:"确认发布"})) return;
+        payload.set("scope",data.scope);
+        for (const key of ["user_ids","target_ids"]) for (const value of data[key]) payload.append(key,value);
+      }
+      form.inert=true;
       const result = await api(publishAPI("/v2/releases"), {method:"POST", body:payload});
       if (!form.isConnected || !$("sheet").open || revision !== routeVersion) return;
+      if (editing && draftKey) sessionStorage.removeItem(draftKey);
       $("sheet").close();
+      if (team) selectedTenant=team;
       await show("releases", undefined, currentTenant);
       notify(result.status === "published" ? manifest.title + " v" + manifest.version + " 已发布 · " + scopes[result.scope] : "已提交给资源所有者");
       if (result.status==="published" && page==="releases") {
@@ -2112,6 +2405,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
         if ($("sharePublished")) $("sharePublished").onclick = task(()=>permissions(currentTenant,manifest.name));
       }
     } finally {
+      form.inert=false;
       button.disabled = false;
     }
   });
@@ -2120,6 +2414,16 @@ function canUpdate(item) {
   if (item.hidden_reason || !canMaintain({...item, tenant:item.descriptor.tenant, owned:item.owner === user.username})) return false;
   if (item.current_version === "none") return true;
   return item.status === "published" && item.descriptor.manifest.version === item.current_version;
+}
+
+async function viewReview(source, name, version) {
+  $("sheet").close();
+  selectedTenant = user.tenants.find(t => t.id === source) || selectedTenant;
+  const items = await show("releases", undefined, source);
+  if (!items || !version) return;
+  const match = items.find(row => row.descriptor.manifest.name === name && row.descriptor.manifest.version === version);
+  if (match) review(match, items);
+  else notify("版本状态已变化，请在列表中重新选择。");
 }
 
 async function releases(revision, source = tenant()) {
@@ -2135,7 +2439,8 @@ async function releases(revision, source = tenant()) {
   $("page").innerHTML = `<div class="title"><h1>${!role ? "协作版本 · " + escape(source) : role === "member" ? "我的提交" : "版本管理"}</h1>${role && canOwn()
     ? '<button id="publish" class="primary">发布资源</button>' : ""}</div>
     ${Array.from(groups, ([name, rows]) => {
-      const item = items[rows[0]], update = rows.find(i => canUpdate(items[i]));
+      const item = items[rows[0]], pending = rows.find(i => items[i].status === "pending");
+      const update = pending === undefined ? rows.find(i => canUpdate(items[i])) : undefined;
       const owner = canOwn() && item.owner===user.username;
       return `<section class="panel release-list">
         <div class="row spread release-head">
@@ -2145,6 +2450,7 @@ async function releases(revision, source = tenant()) {
             ${owner ? `<button data-collaborators="${escape(name)}">协作者</button>
               <button data-access="${escape(name)}">分享与权限</button>` : ""}
             ${update === undefined ? "" : `<button data-update="${update}">更新版本</button>`}
+            ${pending === undefined ? "" : `<button data-review="${pending}">查看待确认版本</button>`}
           </div>
         </div>
         <div class="release-table"><table>
@@ -2175,8 +2481,9 @@ async function releases(revision, source = tenant()) {
     button.onclick = task(() => publish({...item.descriptor, owned:item.owner === user.username, maintainer:item.maintainer}, item.current_version));
   }
   for (const button of $("page").querySelectorAll("[data-review]")) {
-    button.onclick = () => review(items[button.dataset.review]);
+    button.onclick = () => review(items[button.dataset.review], items);
   }
+  return items;
 }
 
 async function manageMaintainers(name, source, detailItem) {
@@ -2229,7 +2536,7 @@ async function manageMaintainers(name, source, detailItem) {
   }
 }
 
-function review(item) {
+function review(item, items) {
   const data = item.descriptor, meta = {...data.manifest, sourceTenant:data.tenant};
   const path = "/releases/" + safe(meta.name) + "/" + safe(meta.version);
   const owner = canOwn() && item.owner === user.username;
@@ -2248,16 +2555,20 @@ function review(item) {
     else actions.hide = "隐藏整个资源";
   }
   dialog("管理版本", `<p>${escape(data.tenant)} ${scopeBadge(item.scope)}</p><h3>${escape(meta.title)} · v${escape(meta.version)}</h3>
+    <p>${statusLabels[item.status] || "未知"} · 提交人 ${escape(item.submitter)}</p>
+    ${item.review_note ? `<p>处理说明　${escape(item.review_note)}</p>` : ""}
     ${item.hidden_reason ? `<p class="hint">管理员已隐藏整个资源 · ${escape(item.hidden_reason)}</p>` : ""}
     ${item.base_version ? `<p>提交时的原版本 · ${escape(item.base_version === "none" ? "暂无可用版本" : item.base_version)}</p>` : ""}
     <p>${escape(meta.description)}</p>${releaseNotes(data)}<p class="source">制品摘要 ${escape(data.sha256)}</p>
     <p class="source">来源 · ${sourceLabel(data.source)} ${escape(data.source.folder)}</p>
     ${isDocument(meta) ? documentPanel(meta, true) : `<p>清单声明 ${escape(JSON.stringify(meta.permissions || {}))}</p>`}
     <a href="/api${tenantAPI(path + "/review-artifact", data.tenant)}">下载版本归档</a>
+    ${item.status === "pending" && item.current_version && item.current_version !== "none" ?
+      '<section id="versionComparison" aria-label="待审版本对比"></section>' : ""}
     <details class="section"><summary>查看制品文件清单（${data.files.length}）</summary>
     <ul>${data.files.map((name) => "<li>" + escape(name) + "</li>").join("")}</ul></details>
-    ${Object.keys(actions).length ? `<form id="review"><label class="field">操作原因（必填，最多 500 字）<input name="note" required maxlength="500"></label>
-      <div class="row">${Object.entries(actions).map(([key,label]) => `<button name="decision" value="${key}">${label}</button>`).join("")}</div></form>` : ""}`);
+    ${Object.keys(actions).length ? `<div id="review" class="row">${Object.entries(actions).map(([key,label]) =>
+      `<button type="button" value="${key}">${label}</button>`).join("")}</div>` : ""}`);
   if (owner || admin) {
     $("drawer").insertAdjacentHTML("beforeend", `<form id="transfer" class="section">
       <p>当前所有者 · ${escape(item.owner)}</p>
@@ -2274,21 +2585,46 @@ function review(item) {
     });
   }
   if (isDocument(meta)) task(() => loadDocument(meta, true))();
-  if ($("review")) $("review").onsubmit = task(async (event) => {
-    const form = event.currentTarget;
-    const note = new FormData(form).get("note");
-    const decision = event.submitter.value;
-    if (decision === "publish" && (item.scope === "platform" || item.sharingState?.links.length || item.sharingState?.grants.length)
-        && !await ask("发布新版", "确认向以下受众发布新版？\n" + governanceSummary(item))) return;
-    if (decision === "hide" || decision === "restore") {
-      if (!await ask(actions[decision], meta.name + (decision === "hide" ? " 隐藏后将终止全部分享。" : "") + "\n"+governanceSummary(item), {action:actions[decision], danger:decision === "hide"})) return;
-      await post(tenantAPI("/plugins/" + safe(meta.name) + "/visibility"), {note, revision:item.revision, hidden:decision === "hide"}, "PUT");
-    } else {
-      await post(tenantAPI(path + "/review"), {note, decision, revision:item.revision, sha256:data.sha256});
+  if ($("versionComparison")) mountComparison(meta, item.current_version);
+  for (const button of document.querySelectorAll("#review button")) button.onclick = task(async () => {
+    const decision = button.value;
+    const entire = decision === "hide" || decision === "restore";
+    const resource = data.tenant + "/" + meta.name;
+    const target = entire ? resource + " · 全部版本" : resource + " · v" + meta.version;
+    const impact = {
+      publish: "确认后立即向以下受众发布新版。\n" + governanceSummary(item),
+      reject: "驳回后此版本号将保留，再次提交需要使用新的版本号。",
+      hide: "隐藏后将停止分发全部版本并终止全部分享。\n" + governanceSummary(item),
+      restore: "仅恢复隐藏前在架且未下架或撤销的版本。已终止的分享不会恢复。\n" + governanceSummary(item),
+    };
+    if (decision === "withdraw" || decision === "revoke") {
+      const next = items.filter(row => row.status === "published" && row.descriptor.manifest.name === meta.name)
+        .map(row => row.descriptor.manifest.version).filter(v => v !== meta.version)
+        .reduce((best, v) => !best || newerVersion(v, best) ? v : best, null);
+      const status = item.hidden_reason ? "恢复资源时此版本将保持停用。" :
+        next ? "操作后默认版本为 v" + next + "。" : "操作后将没有在架版本。";
+      impact[decision] = "停止分发此版本，无法重新上架同一版本号。" + status + "已有本机副本会保留，请通知使用者更新或卸载。";
     }
-    if (!form.isConnected || !$("sheet").open) return;
+    const confirmed = await ask(actions[decision], target + "\n" + impact[decision], {
+      action:actions[decision], danger:!["publish", "restore"].includes(decision),
+      reason: async note => {
+        try {
+          if (entire) {
+            await post(tenantAPI("/plugins/" + safe(meta.name) + "/visibility", data.tenant), {note, revision:item.revision, hidden:decision === "hide"}, "PUT");
+          } else {
+            await post(tenantAPI(path + "/review", data.tenant), {note, decision, revision:item.revision, sha256:data.sha256});
+          }
+        } catch (error) {
+          if (error.status === 409 && button.isConnected && page === "releases") {
+            task(() => releases(routeVersion, data.tenant))();
+          }
+          throw error;
+        }
+      }
+    });
+    if (!confirmed || !button.isConnected || !$("sheet").open) return;
     $("sheet").close();
-    await show("releases");
+    await show("releases", undefined, data.tenant);
   });
 }
 
@@ -2404,88 +2740,66 @@ async function systemUpdates(revision) {
 
 const expiry = seconds => new Date(seconds * 1000).toLocaleString();
 const pathsLabel = paths => (paths || []).map(path => ({
-  owner:"所有者", maintainer:"协作者", platform:"平台公开", team:"来源团队", link:"个人领取"
+  owner:"所有者", maintainer:"协作者", platform:"平台公开", team:"归属团队", link:"个人领取", personal:"指定给我"
 }[path] || path.replace("grant:", "共享团队 "))).join("、");
 
 function governanceSummary(item) {
   const shares = item.sharingState;
   return [scopes[item.scope], shareSummary(shares),
     ...(shares?.grants || []).map(g => g.consumer_tenant + (g.status==="pending"?" 待接受":" 已接受")),
+    ...(shares?.users || []).map(u => u+" 个人授权"),
     ...(item.versions || []).filter(v => v.status==="published" && v.references.length)
       .map(v => "v"+v.version+" 引用 "+v.references.join("、"))].join("\n");
 }
 
-async function permissions(source,name,message="",tab="link",snapshot=null) {
+async function permissions(source,name,message="") {
   const path = `/t/${safe(source)}/plugins/${safe(name)}`;
   const wasOpen = $("sheet").open;
   const entry = $("drawer").firstElementChild;
   const route = routeVersion;
-  const state = snapshot || await api(path+"/access");
+  const state = await api(path+"/access");
   if ((wasOpen && !$("sheet").open) || route!==routeVersion || entry!==$("drawer").firstElementChild) return;
   const {revision,versions,scope,hidden,maintainers,sharingState:shares} = state;
   if (!shares) throw new Error("分享接口已变化，请刷新页面");
-  const {links,grants} = shares;
+  const {links} = shares;
+  const team = user.tenants.find(t=>t.id===source) || {id:source,label:source};
   const published = versions.filter(row => row.status==="published");
-  const references = [...new Set(published.flatMap(row => row.references))];
   const enabled = state.sharing && published.length && !hidden && scope!=="platform";
-  const impact = governanceSummary(state);
-  const reasons = !state.sharing ? "平台已暂停分享。" : hidden ? "资源已隐藏，无法分享。" :
-    !published.length ? "暂无在架版本，发布后可分享。" : "平台公开的资源可直接复制普通地址，无需新建授权。";
-  const descriptions = {
-    restricted:"仅所有者和协作者可直接使用",
-    team:`仅来源团队 ${source} 的成员自动获得使用权。你加入的其他团队需通过「团队授权」另行邀请`,
-    platform:"所有登录用户可直接使用"
-  };
-  const scopeForm = `<h3>资源基础权限</h3>
-    <p>更改会影响所有在架版本，后续版本也会继承。管理员和审阅者仍可审查归档。</p>
-    <label class="field">谁可以直接使用<select id="newScope">${scopeOptions(scope)}</select></label>
-    <p id="scopeHint"></p>
-    <label class="line"><input type="checkbox" id="stopAll"> 同时关闭该资源的所有链接，撤销团队授权和待接受邀请</label>
-    <details><summary>查看资源授权和各版本引用</summary><pre class="code">${escape(impact)}</pre></details>
-    <button class="primary" id="applyScope">保存基础权限</button>`;
-  const linkForm = `${published.length ? `<div class="row spread share-block"><div><strong>普通地址</strong><p>打开资源后可切换在架版本。复制地址不会授予权限。</p></div>
-    <button id="ordinary"><span>复制普通地址</span></button></div>` : ""}
-    <div class="share-block"><strong>授权链接</strong>
-    ${links.map(link=>`<div class="row spread"><p>链接 #${link.id} · ${expiry(link.expires_at)} 到期 · ${link.claims} 人领取</p>
-      <button data-revoke-link="${link.id}">关闭链接</button></div>`).join("") || "<p>未开启</p>"}
-    ${enabled ? `<p>获得链接的登录用户可领取整个资源，转发后他人也能领取。</p>
-      <div class="row"><label>有效期 <select id="days"><option value="1">1 天</option><option value="7" selected>7 天</option><option value="30">30 天</option></select></label>
-      <button class="primary" id="generate">${links.length?"重置全部":"创建"}授权链接</button></div>` : `<p>${reasons}</p>`}</div>`;
-  const teamForm = `<div class="share-block"><div class="row spread"><strong>团队授权（${grants.length}）</strong>
-    ${enabled?'<button id="findTargets" class="primary">邀请团队</button>':""}</div>
-    ${enabled ? "<p>无需加入接收团队。可同时邀请最多 50 个团队，各团队管理员在 7 天内接受后，成员即可使用。找不到团队时，请对方管理员在「系统设置 → 基本设置」开启「接收共享邀请」。</p>" : ""}
-    ${grants.map(g=>`<label class="line"><input type="checkbox" data-grant-id="${g.id}">
-      ${escape(g.label)} · ${escape(g.consumer_tenant)} · ${g.status==="active"?"已接受":"待接受 · "+expiry(g.expires_at)+" 到期"}</label>`).join("") || "<p>此资源还没有团队授权或待接受邀请。</p>"}
-    ${grants.length?'<button id="cancelGrants">撤销选中授权或邀请</button>':""}
-    ${enabled?`<section id="targetPicker" hidden><label class="field">选择接收团队<input type="search" id="findTeam" placeholder="搜索名称或团队标识"></label>
-      <div id="candidates"></div><div class="row"><button id="prevTargets">上一页</button><button id="nextTargets">下一页</button>
-      <button id="clearTargets">清空</button></div>
-      <div id="selection"></div><button class="primary" id="invite" disabled>发送邀请</button></section>`:`<p>${reasons}</p>`}</div>`;
-  const tabs = {link:"链接分享",team:"团队授权",scope:"基础权限"};
   dialog("分享与权限", `<div id="sharingPanel">
     <div class="row spread"><strong>${escape(source)}/${escape(name)}</strong>${scopeBadge(scope)}</div>
-    <p>${escape(descriptions[scope])}${scope==="restricted" && maintainers.length ? "（协作者："+escape(maintainers.join("、"))+"）":""}</p>
-    <div class="share-tabs">${Object.entries(tabs).map(([key,label])=>
-      `<button data-share-tab="${key}" aria-pressed="${key===tab}">${label}</button>`).join("")}</div>
+    <p class="share-coverage">授权覆盖全部在架版本和后续发布的版本</p>
     ${message?`<p role="status">${escape(message)}</p>`:""}
-    ${tab==="scope" ? scopeForm : `<p class="share-coverage">授权整个资源，包含全部在架版本和后续发布的版本。</p>
-      <p>额外分享　${shareSummary(shares)}</p>
-      ${tab==="link"?linkForm:teamForm}
-      <p class="share-note">接收人可下载完整归档和脚本。引用资源需单独授权${references.length?"（"+escape(references.join("、"))+"）":""}。MCP 服务仍需自身认证。</p>`}
-    </div>`);
+    <p id="accessConflict" hidden>请核对最新权限。重新加载会清除未保存的选择。
+      <button id="reloadAccess">重新加载权限</button></p>
+    <section id="audienceEditor"></section>
+    <details><summary>查看现有权限、协作者及各版本引用</summary><pre class="code">${escape(governanceSummary(state))}
+协作者　${escape(maintainers.join("、") || "无")}</pre></details>
+    <p class="share-note">管理人员仍可按职责审查。接收人可下载完整归档。引用资源需单独授权，MCP 服务仍需自身认证。</p>
+    <button class="primary" id="applyScope" disabled>保存权限</button>
+    <section class="share-block">
+      <div class="row spread"><strong>链接分享</strong>
+        ${published.length?'<button id="ordinary"><span>复制普通地址</span></button>':""}</div>
+      <p>普通地址仅已有权限的人能打开。授权链接可转发，任何持有链接的登录账号都可领取。</p>
+      ${links.map(l=>`<div class="row spread">链接 #${l.id} · ${l.claims} 人领取
+        <button data-revoke-link="${l.id}">关闭链接</button></div>`).join("")}
+      ${enabled ? `<div class="row"><label>有效期 <select id="days"><option value="1">1 天</option><option value="7" selected>7 天</option><option value="30">30 天</option></select></label>
+        <button id="generate">${links.length?"重置全部":"创建"}授权链接</button></div>` :
+        scope==="platform"?"<p>平台公开时无需授权链接。</p>":""}
+      <small id="linkHint" hidden>请先保存或还原上方权限修改。</small>
+    </section>
+  </div>`);
   const selector = $("sharingPanel");
-  for (const button of selector.querySelectorAll("[data-share-tab]")) {
-    if (button.dataset.shareTab!==tab) button.onclick=task(()=>permissions(source,name,"",button.dataset.shareTab,state));
-  }
+  const save = $("applyScope");
+  const audience = audienceEditor($("audienceEditor"),team,path,state,(data,dirty)=>{
+    save.disabled=!dirty;
+    save.textContent=data.target_ids.length?`保存并邀请 ${data.target_ids.length} 个团队`:"保存权限";
+    for (const button of selector.querySelectorAll("#generate,[data-revoke-link]")) button.disabled=dirty;
+    $("linkHint").hidden=!dirty;
+  });
   if ($("ordinary")) attachCopy($("ordinary"), resourceURL(name,source));
-  if ($("newScope")) {
-    $("newScope").onchange=$("stopAll").onchange=()=>{
-      $("scopeHint").textContent=descriptions[$("newScope").value]+($("stopAll").checked?"。将撤销所有额外分享。":"。保留现有分享。");
-    };
-    $("newScope").onchange();
-  }
   const refresh = (msg, origin=selector) => origin.isConnected && $("sheet").open &&
-    route===routeVersion && permissions(source,name,msg,tab);
+    route===routeVersion && permissions(source,name,msg);
+  $("reloadAccess").onclick=task(()=>refresh("已重新加载权限，请核对后再保存。"));
   async function change(url,data,method) {
     const controls = [...selector.querySelectorAll("button:enabled, select:enabled, input:enabled")];
     const sheet = $("sheet");
@@ -2503,20 +2817,23 @@ async function permissions(source,name,message="",tab="link",snapshot=null) {
       }
       return result;
     } catch (err) {
-      if ((err.status===409 || !err.status) && selector.isConnected && $("sheet").open) await refresh("请核对最新授权状态，未自动重试。");
+      if ((err.status===409 || !err.status) && selector.isConnected && $("sheet").open) {
+        if (url===path+"/audience") $("accessConflict").hidden=false;
+        else await refresh("请核对最新授权状态，未自动重试。");
+      }
       throw err;
     } finally {
       sheet.removeEventListener("cancel",preventClose);
       controls.forEach(control=>control.disabled=false);
     }
   }
-  if ($("applyScope")) $("applyScope").onclick = task(async () => {
-    const next = $("newScope").value, revoke = $("stopAll").checked;
-    if (!await ask("更改访问范围", impact+"\n改为"+scopes[next]+"，影响全部在架历史版及后续版本。"+
-      (next==="platform"?"所有登录账号（含外部）可下载完整 ZIP。":"")+
-      (next!=="restricted"?"本团队可见历史评论。":"")+(revoke?"撤销所有分享，基础范围仍生效。":"保留现有分享。"))) return;
-    await change(path+"/access",{scope:next,revoke_all:revoke},"PUT");
-    await refresh("范围已保存");
+  save.onclick = task(async()=>{
+    const data = audience.read();
+    const danger = data.scope==="platform" || data.link_ids.length || data.grant_ids.length || data.revoke_users.length;
+    if (!await ask("确认使用范围",source+"/"+name+" · 全部在架及后续版本\n"+audience.summary()+
+        (data.scope!=="restricted"?"\n归属团队可见历史评论。":""), {action:save.textContent,danger})) return;
+    const result = await change(path+"/audience",data,"PUT");
+    await refresh("权限已保存"+(result.created.length?" · 已邀请 "+result.created.length+" 个团队，等待对方管理员接受":""));
     if (page==="market" && route===routeVersion) await catalog();
   });
   if ($("generate")) $("generate").onclick = task(async () => {
@@ -2535,49 +2852,6 @@ async function permissions(source,name,message="",tab="link",snapshot=null) {
     if (!await ask("关闭授权链接", "所有依赖该链接的领取权限将终止。", {action:"关闭链接", danger:true})) return;
     await change(path+"/links/"+button.dataset.revokeLink+"/revoke",{});
     await refresh();
-  });
-  if ($("cancelGrants")) $("cancelGrants").onclick = task(async () => {
-    const ids = [...document.querySelectorAll("[data-grant-id]:checked")].map(el=>Number(el.dataset.grantId));
-    if (!ids.length || !await ask("撤销授权", "撤销或取消 "+ids.length+" 项授权？其他路径仍有效。", {action:"撤销", danger:true})) return;
-    await change(path+"/team-grants/batch",{action:"revoke",grant_ids:ids});
-    await refresh();
-  });
-  if (!$("findTargets")) return;
-  const picked = new Map();
-  let offset=0, serial=0;
-  const used = id => grants.some(g=>g.consumer_tenant===id);
-  const targets = (q,start) => api(path+"/share-targets?"+new URLSearchParams({q,offset:start,limit:10}));
-  function selection() {
-    $("selection").innerHTML = [...picked.values()].map(t=>`<button data-drop="${escape(t.id)}">${escape(t.label)} · ${escape(t.id)} · ${t.uncovered} 个引用未覆盖 ×</button>`).join("");
-    for (const el of $("selection").children) el.onclick=task(()=>{picked.delete(el.dataset.drop); return search();});
-    $("invite").disabled = !picked.size || picked.size>50;
-    $("invite").textContent = `向 ${picked.size} 个团队发送资源邀请（最多 50）`;
-  }
-  async function search() {
-    const run = ++serial, rows = await targets($("findTeam").value,offset);
-    if (run!==serial || !selector.isConnected) return;
-    $("candidates").innerHTML = rows.map(t=>`<label class="line"><input type="checkbox" ${used(t.id)?"disabled":""} ${picked.has(t.id)?"checked":""}>
-      ${escape(t.label)} · ${escape(t.id)} ${used(t.id)?"已邀请":""}</label>`).join("") || "暂无候选团队";
-    $("candidates").querySelectorAll("input").forEach((input,i)=>input.onchange=()=>{
-      if (input.checked) picked.set(rows[i].id,rows[i]); else picked.delete(rows[i].id);
-      selection();
-    });
-    $("prevTargets").disabled=!offset;
-    $("nextTargets").disabled=rows.length<10;
-    selection();
-  }
-  $("prevTargets").onclick=task(()=>{offset-=10; return search();});
-  $("nextTargets").onclick=task(()=>{offset+=10; return search();});
-  $("findTeam").oninput=task(()=>{offset=0; return search();});
-  $("clearTargets").onclick=task(()=>{picked.clear(); return search();});
-  $("invite").onclick=task(async()=>{
-    const result=await change(path+"/team-grants/batch",{action:"invite",target_ids:[...picked.keys()]});
-    await refresh(`新增 ${result.created.length}，跳过 ${result.unchanged.length}`);
-  });
-  $("findTargets").onclick=task(async()=>{
-    $("targetPicker").hidden=false;
-    $("findTeam").focus();
-    await search();
   });
 }
 
@@ -2906,7 +3180,7 @@ async function settingsPage(revision, requested, directoryState = {}) {
     actions("status", d => {
       const r = rows[d.status], disabled = !r.disabled_at;
       const action = disabled ? "停用" : "恢复";
-      const impact = disabled ? "将撤销该用户的所有会话和个人领取权限。" :
+      const impact = disabled ? "将撤销该用户的所有会话、个人领取权限和指定个人授权。" :
         "请复核原有团队与角色：" + (memberships(r).join("、") || "无");
       return ask(action + "账号", r.name + "\n" + impact, {
         action, danger:disabled,

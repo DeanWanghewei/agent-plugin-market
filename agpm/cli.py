@@ -1288,7 +1288,8 @@ def push(args):
     fields = {"intent": context["intent"]}
     if context["intent"] == "create":
         if not chosen and sys.stdin.isatty():
-            chosen = input("所有登录账号（含外部）均可使用平台公开资源。范围 platform/team/restricted [platform] ").strip() or "platform"
+            chosen = input(f"首次发布给谁？team 仅来源团队 {tenant}，restricted 仅维护人员和获授权者，"
+                           "platform 所有登录账号（含外部） [team] ").strip() or "team"
         if chosen not in ("platform", "team", "restricted"):
             raise ClientError("首次发布请指定 --access platform、team 或 restricted")
         fields["scope"] = chosen
@@ -1296,7 +1297,7 @@ def push(args):
         if chosen and chosen != context["scope"]:
             raise ClientError("新版继承 " + context["scope"] + "，修改范围请使用 agpm access set 或网页")
         if context.get("has_shares") and not chosen:
-            raise ClientError(f"新版将继承现有分享链接和团队授权，请加 --access {context['scope']} 确认")
+            raise ClientError(f"新版将继承现有分享链接、个人和团队授权，请加 --access {context['scope']} 确认")
         if context["scope"] == "platform" and not chosen:
             raise ClientError("所有登录账号（含外部）均可使用，请加 --access platform 确认")
         if context.get("has_shares"):
@@ -1335,7 +1336,7 @@ def access_command(args):
     print(f"{SERVER} · {args.plugin} · {state['scope']} · 修订号 {state['revision']}"
           + (" · 已隐藏" if state["hidden"] else ""))
     print(f"在架版本 {published} · 有效链接 {len(shares['links'])} · 团队授权及邀请 {len(shares['grants'])}"
-          f" · 协作者 {len(state['maintainers'])}")
+          f" · 个人授权 {len(shares.get('users', []))} · 协作者 {len(state['maintainers'])}")
     if args.operation == "get":
         return
     if args.scope == state["scope"] and not args.revoke_all:
@@ -1343,7 +1344,7 @@ def access_command(args):
         return
     public = args.scope == "platform" and state["scope"] != "platform"
     print(f"改为 {args.scope}，影响全部在架及后续版本。"
-          + ("关闭全部链接并撤销团队授权和邀请。" if args.revoke_all else "保留已有分享。"), flush=True)
+          + ("关闭全部链接并撤销个人授权、团队授权和邀请。" if args.revoke_all else "保留已有分享。"), flush=True)
     if public:
         print("所有登录账号（含外部账号）都可下载完整归档。", flush=True)
         if not args.confirm_platform:
@@ -1354,7 +1355,7 @@ def access_command(args):
         if input("确认修改？[y/N] ").strip().lower() not in ("y", "yes"):
             raise ClientError("已取消")
     result = api(path, dict(scope=args.scope, revision=state["revision"], revoke_all=args.revoke_all,
-                            confirm_platform=public), method="PUT")
+                            confirm_personal=args.revoke_all, confirm_platform=public), method="PUT")
     print(f"已保存 {result['scope']} · 修订号 {result['revision']}")
 
 

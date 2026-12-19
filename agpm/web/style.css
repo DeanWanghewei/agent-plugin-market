@@ -775,6 +775,16 @@ body:has(#sheet[open]){overflow:hidden}
 .release-notes{margin:12px 0 20px;padding:12px 16px;border-radius:10px;background:color-mix(in srgb,var(--mut) 8%,var(--surface))}
 .change-entry+.change-entry{margin-top:20px;padding-top:20px;border-top:1px solid var(--b)}
 .change-entry p{line-height:1.7}
+#versionComparison{margin:0 0 20px;padding:12px 16px;border-radius:10px;background:color-mix(in srgb,var(--mut) 8%,var(--surface));overflow-wrap:anywhere}
+.compare-controls,.compare-controls label{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
+.compare-controls label{flex:1 1 130px}
+.compare-controls select{flex:1;min-width:0}
+#compareVersions{max-width:100%;white-space:normal}
+#compareResult h4{margin:16px 0 6px}
+.compare-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,216px),1fr));gap:12px}
+.compare-text,#maintenancePrompt{white-space:pre-wrap;max-height:48vh;overflow:auto;overflow-wrap:anywhere;tab-size:4}
+.compare-text .added{color:#98f8c6}
+.compare-text .removed{color:#ffb7a7}
 .change-entry p,.release-notes p{white-space:pre-wrap;margin:4px 0 0;overflow-wrap:anywhere}
 .release-table .note-preview{max-width:42ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:420px){
@@ -823,6 +833,7 @@ body:has(#sheet[open]){overflow:hidden}
 #drawer #manual .field{max-width:490px;margin-top:0}
 #manual input{min-width:0;width:100%}
 #manual p{font-size:13px;margin-bottom:14px}
+#maintenance label{min-width:0;max-width:100%}
 #metrics .line span{overflow-wrap:anywhere}
 .install-block legend{float:left;padding:0 18px 0 0;font-weight:550;line-height:44px}
 .segments{display:flex;border:1px solid var(--b);background:var(--surface);border-radius:9px}
@@ -1009,9 +1020,24 @@ body:has(#decision[open]) {overflow:hidden}
 #sharingPanel > .row strong {font-size:18px}
 #sharingPanel p {color:var(--mut);margin:6px 0 14px}
 #sharingPanel [role=status] {color:var(--g);font-weight:600}
-.share-tabs {display:flex;flex-wrap:wrap;gap:0 16px;border-bottom:1px solid var(--b);margin-bottom:20px}
-.share-tabs button {border:none;border-radius:0;background:transparent;color:var(--mut);padding:12px 4px;border-bottom:3px solid transparent}
-.share-tabs button[aria-pressed=true] {border-color:var(--g);color:var(--g)}
+#audienceEditor {margin:18px 0;overflow-wrap:anywhere}
+#drawer #audienceEditor .row {flex-wrap:wrap;gap:8px}
+#drawer #audienceEditor [hidden]{display:none}
+#drawer #audienceEditor .audience-row {display:flex;gap:10px;align-items:center;min-height:44px;padding:7px 0;cursor:pointer}
+#drawer #audienceEditor input[type=checkbox]{width:17px;height:17px;flex:none;margin:0;accent-color:var(--g)}
+#drawer #audienceEditor #audience {max-width:100%;width:auto}
+#accountPicker,#targetPicker,#existingAccess:not(:empty){margin:12px 0}
+#accessPreview {padding:14px;background:color-mix(in srgb,var(--g) 7%,var(--surface));border-radius:10px;margin-block:12px}
+#accessPreview div {display:flex;flex-wrap:wrap;gap:4px 14px}
+#accessPreview div+div {margin-top:6px}
+#accessPreview strong {font-size:13px;color:var(--g);min-width:96px}
+#accessPreview span {flex:1 1 160px}
+#applyScope {margin-bottom:20px}
+#draftPanel,.library-filters {margin:12px 0;flex-wrap:wrap}
+#draftPanel button {padding:4px 8px;font-size:13px}
+.library-filters select {max-width:min(100%,260px);min-width:0}
+.publish-to {display:flex;flex-wrap:wrap;align-items:center;gap:8px;max-width:100%}
+.publish-to select {max-width:min(100%,300px)}
 .share-coverage {background:color-mix(in srgb,var(--g) 6%,transparent);border-radius:10px;padding:14px;display:flex;align-items:center;justify-content:space-between}
 .share-note {font-size:13px;color:var(--mut)}
 #days {width:auto;margin-left:8px}
@@ -1058,3 +1084,13 @@ body:has(#decision[open]) {overflow:hidden}
   background:color-mix(in srgb,var(--g) 10%,var(--surface));color:var(--g)
 }
 #dropdown [aria-disabled=true] {opacity:.55;cursor:default}
+
+#activityTabs, #activityList .row, #review {flex-wrap:wrap}
+#activityTabs {margin-bottom:16px;gap:8px}
+#activityList .row > div {flex:1 1 230px;min-width:0;overflow-wrap:anywhere}
+#activityList p {font-size:14px;color:var(--mut);margin:6px 0}
+#personalActions .link {font-size:14px;min-height:34px}
+#personalActions [aria-pressed=true] {font-weight:650}
+@media(max-width:520px) {
+  #activityTabs button {font-size:13px;padding-inline:2px}
+}

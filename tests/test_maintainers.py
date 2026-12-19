@@ -120,6 +120,40 @@ class Maintainers(unittest.TestCase):
         self.assertEqual(self.owner.get(self.root + "/plugins/demo/access").json()["maintainers"], ["dev"])
         self.assertEqual(self.grant("dev", "remove").json(), [])
 
+    def test_pending_version_visible_only_to_maintainers(self):
+        self.create()
+        self.submit(self.dev, "1.0.1", "1.0.0").raise_for_status()
+        release = self.root + "/releases/demo/1.0.0"
+        context = self.root + "/plugins/demo/publication-context"
+        headers = {"X-AGPM-Changelog": "all"}
+        for client in (self.owner, self.dev):
+            detail = client.get(release, headers=headers).json()
+            self.assertEqual(detail.get("pending_version"), "1.0.1")
+            self.assertEqual(detail["versions"], ["1.0.0"])
+            self.assertEqual(client.get(context).json()["pending_version"], "1.0.1")
+        peer_detail = self.peer.get(release, headers=headers)
+        peer_detail.raise_for_status()
+        self.assertNotIn("pending_version", peer_detail.json())
+        self.assertEqual(self.peer.get(context).status_code, 403)
+        files = {"bundle": ("demo.zip", self.bundle)}
+        self.assertEqual(self.owner.post(self.root + "/preview", files=files).json()["choices"][0]["pending_version"], "1.0.1")
+        self.assertNotIn("pending_version", self.peer.post(self.root + "/preview", files=files).json()["choices"][0])
+        self.review("1.0.1", "reject").raise_for_status()
+        self.assertIsNone(self.owner.get(context).json().get("pending_version"))
+        self.assertIsNone(self.dev.get(release, headers=headers).json().get("pending_version"))
+
+    def test_review_rechecks_the_displayed_fallback_version(self):
+        self.create()
+        row = self.owner.get(self.root + "/reviews").json()[0]
+        self.submit(self.owner, "1.1.0", "1.0.0").raise_for_status()
+        url = self.root + "/releases/demo/1.0.0/review"
+        for action in ("withdraw", "revoke"):
+            response = self.owner.post(url, json=dict(decision=action, note="pause",
+                revision=row["revision"], sha256=row["descriptor"]["sha256"]))
+            self.assertEqual(response.status_code, 409)
+        # Old clients without a displayed fallback keep the previous protocol.
+        self.review("1.0.0", "withdraw").raise_for_status()
+
     def test_external_collaboration_is_resource_scoped(self):
         self.create()
         self.assertEqual(self.grant("other").json(), ["dev", "other"])
@@ -465,6 +499,32 @@ class Maintainers(unittest.TestCase):
         with self.server.database(write=True) as db:
             db.execute("UPDATE sessions SET expires=? WHERE user='owner'", (start - 1,))
         self.assertEqual(self.owner.get("/api/me").status_code, 401)
+
+    def test_cli_first_publish_scope(self):
+        sample = self.owner.get("/api/examples/issue-summary.zip").content
+        meta = self.server.candidates(archive(sample))[0]["manifest"]
+        args = SimpleNamespace(plugin="team/issue-summary", manifest=self.directory / "plugin.json",
+                               bundle=self.directory / "demo.zip", access=None)
+        args.manifest.write_text(json.dumps(meta))
+        args.bundle.write_bytes(sample)
+        created = dict(name=meta["name"], version=meta["version"], status="published")
+        with patch.object(cli.sys.stdin, "isatty", return_value=False), \
+                patch.object(cli, "api", return_value={"intent":"create"}) as api:
+            with self.assertRaisesRegex(cli.ClientError, "--access"):
+                cli.push(args)
+            api.assert_called_once_with("/t/team/plugins/issue-summary/publication-context")
+        for access, answer, expected in ((None, "", "team"), (None, "platform", "platform"),
+                                         ("restricted", "", "restricted"), ("platform", "", "platform")):
+            args.access = access
+            with self.subTest(access=access, answer=answer), patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                    patch("builtins.input", return_value=answer) as prompt, \
+                    patch.object(cli, "api", side_effect=[{"intent":"create"}, dict(created, scope=expected)]) as api:
+                cli.push(args)
+                self.assertIn(b'name="scope"\r\n\r\n' + expected.encode() + b'\r\n', api.call_args.args[1])
+                if access:
+                    prompt.assert_not_called()
+                else:
+                    self.assertIn("[team]", prompt.call_args.args[0])
 
     def test_cli_creates_and_signs_first_release(self):
         sample = self.owner.get("/api/examples/issue-summary.zip").content

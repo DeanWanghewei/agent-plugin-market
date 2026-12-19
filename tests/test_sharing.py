@@ -264,6 +264,194 @@ class Sharing(unittest.TestCase):
         self.assertEqual(search(self.other, tag="sql"), [])
         self.assertEqual(self.owner.put(self.p + "/tags", json=dict(tags=[], revision=self.revision())).status_code, 409)
 
+    def test_publication_targets_and_atomic_invites(self):
+        self.target()
+        self.admin.post("/api/admin/tenants", json=dict(id="gamma", label="Gamma", admin="peer")).raise_for_status()
+        search = self.root + "/share-targets"
+        self.assertEqual(self.dev.get(search).status_code, 404)
+        self.assertEqual(self.other.get(search).status_code, 404)
+        self.assertEqual(self.device(self.owner).get(search).status_code, 403)
+        self.assertEqual([r["id"] for r in self.admin.get(search).json()], ["beta"])
+        self.assertEqual(self.owner.get(search + "?q=ETA&limit=1").json(),
+                         [dict(id="beta", label="Beta", uncovered=0, uncovered_refs=[], invitable_names=[])])
+        inbox = self.other_team + "/share-inbox"
+        for targets in (["beta", "gamma"], ["team"], [f"t{i}" for i in range(51)]):
+            self.assertEqual(self.create(target_ids=targets).status_code, 422)
+        self.assertEqual(self.create("platform", target_ids=["beta"]).status_code, 409)
+        with patch.dict(os.environ, AGPM_SHARING="0"):
+            self.assertEqual(self.create(target_ids=["beta"]).status_code, 409)
+        self.assertEqual(self.other.get(inbox).json(), [])
+        with self.server.database() as db:
+            for table in ("plugin_owners", "plugin_access", "releases", "release_team_grants"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+        self.peer.put("/api/t/gamma/settings", json=dict(revision=1, allow_join_requests=False,
+                                                        accept_invitations=True)).raise_for_status()
+        self.assertEqual(self.owner.get(search + "?offset=1&limit=1").json()[0]["id"], "gamma")
+        self.create("team", target_ids=["beta", "gamma", "beta"]).raise_for_status()
+        self.dev.get(self.v).raise_for_status()
+        self.assertEqual(self.other.get(self.v).status_code, 404)
+        for admin, name in ((self.other, "beta"), (self.peer, "gamma")):
+            invitation, = admin.get(f"/api/t/{name}/share-inbox").json()
+            self.assertEqual(invitation["status"], "pending")
+        response = self.create(intent="update", version="1.1.0", revision=self.revision(), target_ids=["beta"])
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.owner.get(self.p + "/latest").json()["version"], "1.0.0")
+
+    def test_audience_atomic_scope_grants_and_links(self):
+        self.target()
+        self.create("platform").raise_for_status()
+        path = self.p + "/audience"
+        change = dict(scope="restricted", revision=self.revision(), target_ids=["beta"])
+        result = self.owner.put(path, json=change).raise_for_status().json()
+        self.assertEqual(result, dict(scope="restricted", revision=self.revision(), created=["beta"]))
+        self.assertEqual(self.owner.put(path, json=change).status_code, 409)
+        self.assertEqual(self.dev.get(self.v).status_code, 404)
+        self.assertEqual(self.other.get(self.v).status_code, 404)
+        inbox = self.other_team + "/share-inbox"
+        grant, = self.other.get(inbox).json()
+        self.other.post(f"{inbox}/{grant['id']}/decision", json=dict(decision="accept", scope="resource")).raise_for_status()
+        link = self.link()
+        self.other.post("/api/share/claim", json=dict(token=link["token"])).raise_for_status()
+        self.owner.put(path, json=dict(scope="team", revision=self.revision())).raise_for_status()
+        self.assertEqual(set(self.other.get(self.v).json()["paths"]), {"grant:beta", "link"})
+        self.dev.get(self.v).raise_for_status()
+        self.create(name="another").raise_for_status()
+        another = self.owner.post(self.root + "/plugins/another/links", json=dict(revision=1)).json()
+        revoke = dict(scope="restricted", revision=self.revision(), grant_ids=[grant["id"]], link_ids=[link["id"]])
+        for edits, status in ((dict(target_ids=["missing"]), 422), (dict(link_ids=[another["id"]]), 409),
+                              (dict(grant_ids=[grant["id"], 999]), 409), (dict(grant_ids=[True]), 422),
+                              (dict(target_ids="beta"), 422)):
+            self.assertEqual(self.owner.put(path, json={**revoke, **edits}).status_code, status)
+            self.assertEqual(self.revision(), revoke["revision"])
+            self.assertEqual(set(self.other.get(self.v).json()["paths"]), {"grant:beta", "link"})
+            self.dev.get(self.v).raise_for_status()
+        result = self.owner.put(path, json=revoke).raise_for_status().json()
+        self.assertEqual(result["revision"], self.revision())
+        self.assertEqual(self.other.get(self.v).status_code, 404)
+        self.assertEqual(self.dev.get(self.v).status_code, 404)
+        self.other.post("/api/share/claim", json=dict(token=another["token"])).raise_for_status()
+        with self.server.database() as db:
+            audit = [r[0] for r in db.execute("SELECT action FROM audit WHERE tenant='team' AND actor='owner'")]
+            for action in ("grant:revoked", "grant:invite", "revoke_link"):
+                self.assertEqual(audit.count(action), 1)
+
+    def test_audience_is_web_owner_only_and_respects_suspension(self):
+        self.target()
+        self.create().raise_for_status()
+        self.owner.put(self.p + "/maintainers", json=dict(username="dev", action="add")).raise_for_status()
+        path = self.p + "/audience"
+        change = dict(scope="team", revision=self.revision(), target_ids=["beta"])
+        device = self.device(self.owner)
+        with self.server.database(write=True) as db:
+            device.headers["Authorization"] = "Bearer " + self.server.issue(db, "owner", "cli-release-access")
+        for client in (self.admin, self.dev, self.other, device):
+            self.assertEqual(client.put(path, json=change).status_code, 403)
+        fields = dict(intent="create", scope="team", target_ids=["beta"], manifest=json.dumps(
+            dict(name="cli", type="role", schemaVersion=1, title="CLI", description="Sample", version="1.0.0")))
+        blob = self.server.document_bundle(json.loads(fields["manifest"]), "Body")
+        self.assertEqual(device.post(self.root + "/v2/push", data=fields, files={"bundle": ("demo.zip", blob)}).status_code, 422)
+        self.assertEqual(self.owner.put(path, json=dict(change, scope="platform")).status_code, 409)
+        with patch.dict(os.environ, AGPM_SHARING="0"):
+            self.assertEqual(self.owner.put(path, json=dict(change, target_ids=[])).status_code, 409)
+            self.assertEqual(self.owner.put(path, json=dict(change, scope="restricted")).status_code, 409)
+        self.assertEqual(self.revision(), change["revision"])
+        self.admin.put(self.p + "/visibility", json=dict(hidden=True, note="pause")).raise_for_status()
+        change["revision"] = self.revision()
+        self.assertEqual(self.owner.put(path, json=dict(change, target_ids=[])).status_code, 409)
+        self.assertEqual(self.owner.put(path, json=dict(change, scope="restricted")).status_code, 409)
+        self.assertEqual(self.other.get(self.other_team + "/share-inbox").json(), [])
+
+    def test_personal_shares_are_read_only_and_independently_revocable(self):
+        self.target()
+        for users in (["owner"], ["other", "missing"], ["other", "  "]):
+            self.assertEqual(self.create(user_ids=users, target_ids=["beta"]).status_code, 422)
+        self.assertEqual(self.other.get(self.other_team + "/share-inbox").json(), [])
+        self.create(user_ids=["other", "dev", "other"]).raise_for_status()
+        state = self.owner.get(self.p + "/access").json()
+        self.assertEqual(state["sharingState"]["users"], ["dev", "other"])
+        self.assertEqual(self.other.get(self.v).json()["paths"], ["personal"])
+        self.assertEqual(self.other.get("/api/me/resources").json(), [])
+        self.assertEqual(self.other.get(self.p + "/access").status_code, 403)
+        self.assertEqual(self.other.get(self.v + "/review-artifact").status_code, 404)
+        self.assertEqual(self.other.get(self.v + "/document").json()["text"], "Body")
+        self.assertTrue(self.owner.get(self.p + "/publication-context").json()["has_shares"])
+        rev = self.revision()
+        self.create(intent="update", version="1.1.0", revision=rev).raise_for_status()
+        self.assertEqual(self.other.get(self.p + "/latest").json()["version"], "1.1.0")
+        path = self.p + "/audience"
+        edit = dict(scope="restricted", revision=self.revision(), revoke_users=["dev"], user_ids=["peer"])
+        self.assertEqual(self.owner.put(path, json=dict(edit, user_ids=["owner"])).status_code, 422)
+        self.assertEqual(self.owner.put(path, json=dict(edit, revision=rev)).status_code, 409)
+        self.assertEqual(self.owner.put(path, json=dict(edit, revoke_users=["missing"])).status_code, 409)
+        self.dev.get(self.v).raise_for_status()
+        self.owner.put(path, json=edit).raise_for_status()
+        self.assertEqual(self.dev.get(self.v).status_code, 404)
+        self.assertEqual(self.peer.get(self.v).json()["paths"], ["personal"])
+        with patch.dict(os.environ, AGPM_SHARING="0"):
+            self.assertEqual(self.other.get(self.v).status_code, 404)
+            self.assertEqual(self.owner.put(path, json=dict(scope="restricted", revision=self.revision(),
+                                                           user_ids=["dev"])).status_code, 409)
+        rev = self.revision()
+        status = "/api/admin/users/other/status"
+        self.admin.put(status, json=dict(disabled=True, reason="test")).raise_for_status()
+        self.assertGreater(self.revision(), rev)
+        self.assertEqual(self.owner.put(path, json=dict(scope="restricted", revision=self.revision(),
+                                                       user_ids=["other"])).status_code, 422)
+        self.admin.put(status, json=dict(disabled=False, reason="test")).raise_for_status()
+        self.other.post("/api/login", json=dict(username="other", password="local-other")).raise_for_status()
+        self.assertEqual(self.other.get(self.v).status_code, 404)
+        visibility = self.p + "/visibility"
+        for hidden in (True, False):
+            self.admin.put(visibility, json=dict(hidden=hidden, revision=self.revision(), note="test")).raise_for_status()
+        self.assertEqual(self.peer.get(self.v).status_code, 404)
+
+    def test_legacy_scope_changes_preserve_personal_shares(self):
+        self.create(user_ids=["other"]).raise_for_status()
+        path = self.p + "/access"
+        self.owner.put(path, json=dict(scope="team", revision=self.revision())).raise_for_status()
+        self.other.get(self.v).raise_for_status()
+        body = dict(scope="restricted", revision=self.revision(), revoke_all=True)
+        self.assertEqual(self.owner.put(path, json=body).status_code, 409)
+        self.other.get(self.v).raise_for_status()
+        self.owner.put(path, json=dict(body, confirm_personal=True)).raise_for_status()
+        self.assertEqual(self.other.get(self.v).status_code, 404)
+
+    def test_team_label_search_only_returns_visible_resources(self):
+        self.admin.put(self.root + "/settings", json=dict(revision=1, label="数据工程部",
+                      allow_join_requests=False, accept_invitations=False)).raise_for_status()
+        self.create("team").raise_for_status()
+        self.create("restricted", name="hidden").raise_for_status()
+        url = "/api/catalog?visible=true&q=数据工程"
+        row, = self.dev.get(url).json()
+        self.assertEqual((row["sourceLabel"], row["manifest"]["name"]), ("数据工程部", "story"))
+        self.assertEqual(len(self.dev.get(url + "&brief=true").json()), 1)
+        self.assertEqual(self.other.get(url).json(), [])
+
+    def test_reference_invites_require_explicit_owned_direct_references(self):
+        self.target()
+        self.create().raise_for_status()
+        self.create(name="another").raise_for_status()
+        parent = dict(name="parent", type="workflow", version="1.0.0", title="Parent",
+                      description="Sample", schemaVersion=1, references=["story@1.0.0"])
+        self.owner.post(self.root + "/v2/releases", data=dict(manifest=json.dumps(parent), publish_now="true",
+                        document="text", intent="create", scope="restricted")).raise_for_status()
+        path = self.root + "/plugins/parent"
+        self.assertEqual(self.owner.get(path + "/share-targets").json()[0]["invitable_names"], ["story"])
+        edit = dict(scope="team", revision=1, target_ids=["beta"], reference_names=["another"])
+        self.assertEqual(self.owner.put(path + "/audience", json=edit).status_code, 422)
+        inbox = self.other_team + "/share-inbox"
+        self.assertEqual(self.other.get(inbox).json(), [])
+        self.owner.put(path + "/audience", json=dict(edit, reference_names=["story"])).raise_for_status()
+        self.assertEqual({r["name"] for r in self.other.get(inbox).json()}, {"parent", "story"})
+        self.assertGreater(self.revision(), 1)
+        self.assertEqual(self.other.get(self.v).status_code, 404)
+        self.assertEqual(self.owner.get(path + "/share-targets").json()[0]["invitable_names"], [])
+        self.owner.put(self.p + "/owner", json=dict(username="peer", revision=self.revision())).raise_for_status()
+        self.assertEqual(self.owner.get(path + "/share-targets").json()[0]["uncovered_refs"], [])
+        state = self.owner.get(path + "/access").json()
+        edit.update(revision=state["revision"], reference_names=["story"])
+        self.assertEqual(self.owner.put(path + "/audience", json=edit).status_code, 422)
+
     def test_team_scope_and_two_external_invitations(self):
         self.target()
         def team(name, admin):
@@ -484,6 +672,7 @@ class Sharing(unittest.TestCase):
         self.assertEqual(self.owner.get(self.v + "/document?review=true").status_code, 404)
 
     def test_reference_is_not_a_grant(self):
+        self.target()
         self.create().raise_for_status()
         parent = dict(
             name="parent",
@@ -500,6 +689,9 @@ class Sharing(unittest.TestCase):
         url = self.root + "/v2/releases"
         self.assertEqual(self.peer.post(url, data=data).status_code, 409)
         self.owner.post(url, data=data).raise_for_status()
+        targets = self.root + "/plugins/parent/share-targets"
+        self.assertEqual(self.owner.get(targets).json()[0]["uncovered_refs"], ["story@1.0.0"])
+        self.assertEqual(self.peer.get(targets).status_code, 403)
         path = self.root + "/releases/parent/1.0.0"
         self.assertEqual(self.other.get(path).json()["references"][0]["status"], "unavailable")
         self.other.post("/api/share/claim", json=dict(token=self.link()["token"])).raise_for_status()
