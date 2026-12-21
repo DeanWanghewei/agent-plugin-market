@@ -20,8 +20,8 @@ Status: implemented
 
 ## Consequences
 
-用户展开列表后仍能看见原值。网页需要维护键盘导航、失焦关闭、禁用项和滚动定位。不支持 Popover API 的旧浏览器保留系统选择器，位置由系统控制。
+用户展开列表后仍能看见原值。`dropdown.js` 在滚动、视口、尺寸或页面内容变化时合并定位请求，静止时不逐帧读取坐标。列表关闭时断开观察器。网页需要维护键盘导航、失焦关闭、禁用项和滚动定位。不支持 Popover API 的旧浏览器保留系统选择器，位置由系统控制。
 
 ## Verification
 
-运行 `python tests/browser_smoke.py` 检查账号菜单、弹窗和手动安装输入框中的位置、选择和取消。
+运行 `python tests/browser_smoke.py dropdowns` 检查空闲时停止定位和选项变化，运行 `python tests/browser_smoke.py` 检查账号菜单、弹窗和手动安装输入框中的位置、选择和取消。

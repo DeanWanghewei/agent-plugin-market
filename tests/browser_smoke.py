@@ -26,6 +26,24 @@ def check_dropdowns(page):
     }""")
     panel = check_below(page, "#days")
     assert panel.evaluate("el => el.scrollHeight > el.clientHeight")
+    # Once settled, an idle picker must not force layout on every frame.
+    assert days.evaluate("""async el => {
+        const frame = () => new Promise(requestAnimationFrame);
+        await frame();
+        await frame();
+        let reads = 0;
+        const rect = el.getBoundingClientRect.bind(el);
+        el.getBoundingClientRect = () => { reads++; return rect(); };
+        for (let i = 0; i < 6; i++) await frame();
+        delete el.getBoundingClientRect;
+        return reads < 3;
+    }""")
+    days.evaluate("el => el.style.marginTop = '120px'")
+    page.wait_for_function("""() => {
+        const box = document.querySelector('#days').getBoundingClientRect();
+        const top = document.querySelector('#dropdown').getBoundingClientRect().top;
+        return box.bottom <= top && top < box.bottom + box.height;
+    }""")
     page.keyboard.press("End")
     expect(panel.locator(".active")).to_have_text("79")
     expect(panel.locator(".active")).to_be_in_viewport()
@@ -38,6 +56,16 @@ def check_dropdowns(page):
     page.keyboard.press("End")
     page.keyboard.press("Enter")
     expect(days).to_have_value("81")
+
+
+def check_native_dropdowns(page):
+    # A cached shell or failed optional script must still allow manual installation.
+    page.route("**/*", fixture)
+    page.route("**/dropdown.js", lambda route: route.abort())
+    page.goto("https://hub.test/")
+    page.click('[data-kind="skill"]')
+    page.click("[data-detail]")
+    expect(page.locator("#target")).to_have_attribute("list", "agentExamples")
 
 
 def check_install(page):
@@ -724,6 +752,7 @@ if __name__ == "__main__":
     run_cases({
         "agent_entry": (check_agent_entry, dict(viewport={"width": 320, "height": 680})),
         "dropdowns": (check_dropdowns, dict(viewport={"width": 360, "height": 480}, has_touch=True, is_mobile=True)),
+        "native_dropdowns": (check_native_dropdowns, {}),
         "install_versions": (check_install_versions, {}),
         "comparison": (check_comparison, dict(viewport={"width": 320, "height": 700})),
         "layout": (check_layout, {}),

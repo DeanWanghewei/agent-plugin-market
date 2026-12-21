@@ -172,7 +172,7 @@ async def request_policy(request, next_handler):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Content-Security-Policy"] = ("default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
                                                     "form-action 'self'")
-    if request.url.path in ("/", "/index.html", "/market.js", "/activity.js", "/compare.js", "/audience.js",
+    if request.url.path in ("/", "/index.html", "/market.js", "/dropdown.js", "/activity.js", "/compare.js", "/audience.js",
                             "/style.css", "/theme.js", "/guide.html", "/llms.txt"):
         response.headers["Cache-Control"] = "no-cache"
     if request.url.path.startswith("/api/"):

@@ -11,7 +11,7 @@ WEB = Path(__file__).resolve().parents[1] / "agpm/web"
 
 def fixture(route):
     path = urlsplit(route.request.url).path.lstrip("/")
-    if path in ("", "guide.html", "llms.txt", "theme.js", "market.js", "compare.js", "activity.js", "audience.js", "style.css"):
+    if path in ("", "guide.html", "llms.txt", "theme.js", "market.js", "dropdown.js", "compare.js", "activity.js", "audience.js", "style.css"):
         return route.fulfill(path=WEB / (path or "index.html"))
     if path == "api/me":
         return route.fulfill(json={"username": "admin", "superAdmin": True, "tenants": [
