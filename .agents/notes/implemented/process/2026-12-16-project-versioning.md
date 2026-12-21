@@ -21,3 +21,5 @@ Status: implemented
 ## 历史核对
 
 [资源市场](../feature/2026-12-16-resource-market.md)记录了本次功能范围。[升级与恢复](../bug-fix/2026-12-14-market-upgrade.md)涉及构建号和升级兼容性，[需求笔记](2026-12-15-requirement-notes.md)规定记录时机，均未规定项目升版级别。本规则保留这些约定。
+
+[按风险交付](2026-12-21-risk-based-delivery.md)调整开发阶段的记录范围和升版时机。

@@ -16,7 +16,7 @@ from unittest.mock import patch
 from playwright.sync_api import expect, sync_playwright
 import uvicorn
 
-from browser_smoke import check_below
+from browser_common import check_below
 
 
 def check(directory, origin):

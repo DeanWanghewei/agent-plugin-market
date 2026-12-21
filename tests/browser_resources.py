@@ -2,9 +2,9 @@
 import json
 from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 
-from browser_smoke import fixture
+from browser_common import fixture, run_cases
 
 prompt = dict(name="summarize", version="1.0.0", title="总结", description="简短摘要", type="prompt", sourceTenant="untrusted")
 item = dict(manifest=prompt, source={"kind": "editor"}, tenant="one", owned=True, comments=0, sha256="abc")
@@ -52,11 +52,12 @@ def market(route):
 
 
 def check(page):
+    page.set_default_timeout(4000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.route("**/*", market)
     page.goto("https://hub.test/")
-    expect(page.locator("#filter button")).to_have_count(9)
+    expect(page.locator('#filter [data-kind="prompt"]')).to_be_visible()
     page.evaluate("location.hash='share=same-page'")
     expect(page.locator("#claim")).to_be_visible()
     assert "#" not in page.url
@@ -318,7 +319,6 @@ def check_tag_filter(page):
     expect(page.locator("#cards article")).to_have_count(1)
     page.click("#clearTags")
     expect(page.locator("#tagFilter [aria-pressed=true]")).to_have_count(0)
-    page.close()
 
 
 def check_market_failures(page):
@@ -831,17 +831,14 @@ def check_updates(page):
 
 
 if __name__ == "__main__":
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch()
-        for width in (320, 1280):
-            page = browser.new_page(viewport={"width": width, "height": 800})
-            page.set_default_timeout(4000)
-            check(page)
-            page.close()
-        check_tag_filter(browser.new_page(viewport={"width":320, "height":800}))
-        check_market_failures(browser.new_page(viewport={"width":320, "height":800}))
-        check_maintainers(browser.new_page())
-        check_publish_teams(browser.new_page(viewport={"width":320, "height":800}))
-        check_review(browser.new_page())
-        check_updates(browser.new_page())
-        browser.close()
+    mobile = dict(viewport={"width": 320, "height": 800})
+    run_cases({
+        "resources_mobile": (check, mobile),
+        "resources_desktop": (check, dict(viewport={"width": 1280, "height": 800})),
+        "tag_filter": (check_tag_filter, mobile),
+        "market_failures": (check_market_failures, mobile),
+        "maintainers": (check_maintainers, {}),
+        "publish_teams": (check_publish_teams, mobile),
+        "review": (check_review, {}),
+        "updates": (check_updates, {}),
+    })

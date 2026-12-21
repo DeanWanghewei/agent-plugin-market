@@ -1,67 +1,11 @@
 """Run with python tests/browser_smoke.py after installing Playwright and Chromium."""
 import json
 import shlex
-from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 
-WEB = Path(__file__).resolve().parents[1] / "agpm/web"
-
-
-def fixture(route):
-    path = urlsplit(route.request.url).path.lstrip("/")
-    if path in ("", "guide.html", "llms.txt", "theme.js", "market.js", "compare.js", "activity.js", "audience.js", "style.css"):
-        return route.fulfill(path=WEB / (path or "index.html"))
-    if path == "api/me":
-        return route.fulfill(json={"username": "admin", "superAdmin": True, "tenants": [
-            {"id": "one", "label": "团队一", "role": "admin"},
-            {"id": "two", "label": "团队二", "role": "member"},
-        ]})
-    if path == "api/admin/tenants":
-        return route.fulfill(json=[dict(id="one", label="团队一")])
-    if path == "api/t/one/members":
-        return route.fulfill(json=[dict(user="admin", role="admin"), dict(user="dev", role="publisher")])
-    if path == "api/sessions":
-        return route.fulfill(json=[dict(id="test", label="Laptop", expires=1800000000, kind="cli")])
-    if path == "api/device/approve":
-        return route.fulfill(json=dict(name="Laptop", publish=False))
-    if path == "api/client":
-        return route.fulfill(json={"version": "0.2.5", "available": True, "npm": {"descriptor": {"sha256": "d"*64, "version": "0.2.5"}}})
-    if path == "api/t/one/plugins/demo/latest":
-        return route.fulfill(json={"version": "1.2.3"})
-    if path in ("api/catalog","api/t/one/plugins","api/t/two/plugins") or "/releases/demo/" in path:
-        kind = parse_qs(urlsplit(route.request.url).query).get("kind", [""])[0]
-        if "/releases/demo/" in path:
-            kind = "skill" if path.endswith("/1.2.3") else "mcp"
-            manifest = dict(type=kind, name="demo", title="示例", description="说明内容不应进入指令", version=path.split("/")[-1])
-            return route.fulfill(json=dict(descriptor=json.dumps(dict(tenant="one",manifest=manifest,sha256="a"*64,
-                                            source={"kind":"zip"})),commentsAllowed=True))
-        if kind in ("skill", "mcp"):
-            manifest = dict(type=kind, name="demo", title="示例", description="说明内容不应进入指令", version="1.2.3" if kind=="skill" else "1.2.4")
-            return route.fulfill(json=[dict(tenant="one", manifest=manifest, sha256="a"*64,
-                                            source={"kind": "zip"}, installs30d=0, comments=0)])
-    if path.endswith("/comments"):
-        return route.fulfill(json={"items": []})
-    if path.endswith("/metrics"):
-        return route.fulfill(json=dict(users=0, counts=[], popular=[], agents=[], trend=[], failures=[]))
-    if path == "api/auth/providers":
-        return route.fulfill(json=[{"method": "password", "id": "local"}])
-    return route.fulfill(json=[])
-
-
-def check_below(page, selector):
-    control = page.locator(selector)
-    control.click()
-    choices = page.locator("#dropdown")
-    expect(choices).to_be_visible()
-    assert not control.evaluate("el => el.matches(':open')")
-    anchor, panel = control.bounding_box(), choices.bounding_box()
-    assert abs(panel["x"] - anchor["x"]) < 1
-    assert 4 <= panel["y"] - anchor["y"] - anchor["height"] <= 8
-    assert panel["y"] + panel["height"] <= page.viewport_size["height"]
-    assert panel["x"] + panel["width"] <= page.viewport_size["width"]
-    return choices
+from browser_common import WEB, check_below, fixture, run_cases
 
 
 def check_dropdowns(page):
@@ -94,7 +38,6 @@ def check_dropdowns(page):
     page.keyboard.press("End")
     page.keyboard.press("Enter")
     expect(days).to_have_value("81")
-    page.close()
 
 
 def check_install(page):
@@ -333,7 +276,6 @@ def check_install_versions(page):
         if kind == "skill":
             expect(page.locator("#skillsDir")).to_have_value("")
         page.click("#close")
-    page.close()
 
 
 def check_comparison(page):
@@ -375,7 +317,6 @@ def check_comparison(page):
         page.click("#compareVersions")
     expect(page.locator("#compareResult")).to_contain_text("声明权限已变更")
     expect(page.locator("#compareResult")).to_contain_text("待审内容")
-    page.close()
 
 
 def check_layout(page, screenshot=None):
@@ -413,7 +354,6 @@ def check_layout(page, screenshot=None):
             page.keyboard.press("Escape")
             expect(popup).to_be_hidden()
         page.click('[data-layout="list"]')
-    page.close()
 
 
 def check(page):
@@ -559,7 +499,6 @@ def check_agent_entry(page):
     expect(page.locator("h1")).to_have_text("登录并授权设备")
     expect(hint).to_have_count(0)
     assert requests.count("/api/client") == 2
-    page.close()
 
 
 def check_downloads(page):
@@ -782,16 +721,15 @@ def check_updates(page):
 if __name__ == "__main__":
     import sys
     sys.path.insert(0, str(WEB.parents[1]))
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch()
-        check_agent_entry(browser.new_page(viewport={"width": 320, "height": 680}))
-        check_dropdowns(browser.new_page(viewport={"width": 360, "height": 480}, has_touch=True, is_mobile=True))
-        check_install_versions(browser.new_page())
-        check_comparison(browser.new_page(viewport={"width":320, "height":700}))
-        check_layout(browser.new_page())
-        check_form_guidance(browser.new_page(viewport={"width": 320, "height": 580}))
-        check_settings(browser.new_page())
-        check_updates(browser.new_page())
-        check(browser.new_page())
-        check_downloads(browser.new_page())
-        browser.close()
+    run_cases({
+        "agent_entry": (check_agent_entry, dict(viewport={"width": 320, "height": 680})),
+        "dropdowns": (check_dropdowns, dict(viewport={"width": 360, "height": 480}, has_touch=True, is_mobile=True)),
+        "install_versions": (check_install_versions, {}),
+        "comparison": (check_comparison, dict(viewport={"width": 320, "height": 700})),
+        "layout": (check_layout, {}),
+        "form_guidance": (check_form_guidance, dict(viewport={"width": 320, "height": 580})),
+        "settings": (check_settings, {}),
+        "updates": (check_updates, {}),
+        "smoke": (check, {}),
+        "downloads": (check_downloads, {}),
+    })
