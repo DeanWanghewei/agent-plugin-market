@@ -380,7 +380,7 @@ async function showLogin() {
     <section class="intro">
       <div class="wordmark">${hubMark()}</div>
       ${loginArt()}
-      <div class="intro-copy"><h2>团队资源市场</h2><p>分享角色、提示词与工作流，发现团队常用的 Skill 和 MCP。</p></div>
+      <div class="intro-copy"><h2>团队资源市场</h2><p>分享角色、提示词与工作流，发现团队常用的 Skill、MCP 和 DSH 插件。</p></div>
     </section>
     <section class="access">
       <div class="access-form"><div class="wordmark">${hubMark()}</div>
@@ -623,7 +623,7 @@ async function show(next, adminView, reviewSource = tenant(), directoryState) {
   return settingsPage(revision, adminView, directoryState);
 }
 
-const kinds = {skill:"Skill", mcp:"MCP", role:"角色", prompt:"提示词", rule:"规则", agent:"智能体", workflow:"工作流", team:"智能体团队"};
+const kinds = {skill:"Skill", mcp:"MCP", dsh:"DSH 插件", role:"角色", prompt:"提示词", rule:"规则", agent:"智能体", workflow:"工作流", team:"智能体团队"};
 const templates = {
   role: "# 角色定位\n\n## 专业领域\n\n## 思考方式\n\n## 沟通风格\n",
   prompt: "请为{{读者}}总结以下材料，列出关键结论和下一步行动。\n\n{{材料}}",
@@ -1090,21 +1090,45 @@ function installOptions(id, legend, choices) {
   ).join("")}</div></fieldset>`;
 }
 
+function dshSummary(meta) {
+  if (meta.type !== "dsh") return "";
+  const {plugins, node, python, services, files} = meta.dsh;
+  const runtime = [node && "Node.js ≥ " + node, python && "Python ≥ " + python,
+    services?.length && "DSH 服务 " + services.join("、")].filter(Boolean);
+  return `<section class="dsh-summary">
+    <h3>组合清单 · ${plugins.length} 个插件</h3>
+    <p>整包安装、更新和回退。内嵌插件只随包提供文件。</p>
+    <ul>${plugins.map(p => `<li>
+      <span class="tag">${p.embedded ? "内嵌" : "注册"}</span>
+      <strong>${escape(p.name)}</strong> ${versionBadge(p.version)}
+      <small>目录　${escape(p.path)}</small>
+      ${p.requires?.length ? `<small>必需依赖　${escape(p.requires.join("、"))}</small>` : ""}
+      ${p.optional?.length ? `<small>可选依赖　${escape(p.optional.join("、"))}</small>` : ""}
+    </li>`).join("")}</ul>
+    ${runtime.length ? `<p>运行要求　${escape(runtime.join(" · "))}</p>` : ""}
+    ${files?.length ? `<details><summary>必需文件 · ${files.length}</summary>
+      <pre class="code">${escape(files.join("\n"))}</pre></details>` : ""}
+    <p>插件可以在 DSH 宿主进程中执行代码。请核对来源、声明权限和整包文件，只安装可信版本。</p>
+  </section>`;
+}
+
 function installPanel(item) {
   const {manifest, source, sha256, tenant} = item;
+  const dsh = manifest.type === "dsh";
   const scopes = [["user", "个人全局"], ["project", "当前项目"]];
   if (manifest.type === "skill") scopes.push(["universal", "个人通用"]);
-  return `<section class="install-block">
+  return `${dshSummary(manifest)}<section class="install-block">
     <div class="install-config">
       <h3>让 Agent 安装</h3>
       <p>把提示语发给你正在使用的 Agent。它会核对安装方式、准备客户端并检查结果。首次登录需授权。</p>
-      ${installOptions("scope", "安装范围", scopes)}
+      ${dsh ? installOptions("dshProfile", "DSH 配置", [["desktop", "Desktop"], ["web", "Web"]]) :
+        installOptions("scope", "安装范围", scopes)}
       <p id="pathTip"></p>
     </div>
     <details class="fold" id="installPreview"><summary>预览 Agent 安装提示语</summary>
       <pre class="code" id="installPrompt"></pre></details>
     <details class="fold" id="manual"><summary>手动安装</summary>
-      <div id="manualTarget">
+      ${dsh ? "" : `<div id="manualTarget">
       <label class="field">目标 Agent（选填）
         <input id="target" ${window.agpmDropdowns ? 'role="combobox" aria-autocomplete="list" aria-expanded="false" data-suggestions' : 'list'}="agentExamples" placeholder="留空在终端选择" autocomplete="off" spellcheck="false" aria-describedby="agentHintText">
         <datalist id="agentExamples"><option value="codex">Codex</option><option value="zcode">ZCode</option></datalist>
@@ -1114,7 +1138,7 @@ function installPanel(item) {
         <input id="skillsDir" placeholder="默认 .agents/skills，ZCode 默认 .zcode/skills" spellcheck="false">
       </label><p id="dirHint"></p>` :
       "<p>Codex 和 ZCode 由客户端写入配置。其他 Agent 请按自身的 MCP 接入方式注册命令输出的 stdio 启动参数。</p>"}
-      </div>
+      </div>`}
       <div class="code" id="command"></div>${actionButton("copy", "复制命令")}</details>
     <details class="fold" id="maintenance"><summary>已安装？检查、更新、回退或卸载</summary>
       <p>网页无法读取本机记录。把维护提示语交给 Agent，先核对原安装位置。变更前需要你确认。</p>
@@ -1193,8 +1217,8 @@ function detail(item, keepInstall) {
   const owner = item.owned && canMaintain(item);
   // Snapshot at render time so edits made while the version was loading survive.
   const install = keepInstall ? {
-    scope: $("scope").querySelector(":checked").value,
-    target: $("target").value, directory: $("skillsDir")?.value,
+    selection: document.querySelector(".install-config :checked").value,
+    target: $("target")?.value, directory: $("skillsDir")?.value,
     manual: $("manual").open, preview: $("installPreview").open,
   } : null;
   const pastVersions = item.versions?.slice(1) || [];
@@ -1397,7 +1421,7 @@ function nativeInstall(info, target) {
   return {path, command};
 }
 
-function setupPrompt(team) {
+function setupPrompt(team, minimum = "0.2.5") {
   const target = clientTarget(clientInfo);
   const native = target && target !== "npm" ? nativeInstall(clientInfo, target) : null;
   const path = native?.path || (target === "npm" ? clientPath : "");
@@ -1405,7 +1429,7 @@ function setupPrompt(team) {
     target === "npm" ? `检查 Node.js 18+、Python 3.11+、venv 和 pip，内网需可信 PIP_INDEX_URL，离线用 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向本机依赖包目录。\n${clientInstall(clientInfo)}` :
     "请停止并让我在市场「客户端」中选择本机适用的版本，缺包时联系管理员。";
   const check = native ? "先按以下命令校验并复用已有文件，缺失时安装。校验前不要执行文件。" :
-    "先检查 agpm --version，已有 0.2.5 或以上版本就复用。否则按下列说明准备客户端。";
+    `先检查 agpm --version，已有 ${minimum} 或以上版本就复用。否则按下列说明准备客户端。`;
   return `${check}按需申请网络和用户目录写入权限。${prepare}
 任何一步失败请停止并报告。参见 ${location.origin}/guide.html#install 。保留客户端目录供后续维护。每个新终端都要先执行下面的 PATH 命令，发给我的命令也要附带它。未经同意不要修改启动文件。
 ${path}
@@ -1415,6 +1439,28 @@ agpm whoami --market ${location.origin}
 ${path}
 ${marketRegistration(team)}
 agpm login --market ${location.origin}`;
+}
+
+const dshTarget = profile => `--agent dsh --scope user --dsh-profile ${profile}`;
+const dshSetup = profile => profile === "desktop" ?
+  "Desktop 需先启动过一次，安装或变更前请保存工作并完全退出应用。" :
+  "请核对本机 Web 配置，变更前先保存工作并停止对应的 DSH Web 进程。";
+const dshCheck = "请在所选 DSH 配置中检查插件是否启用并实际加载，复核服务依赖和功能。分别报告本机文件、原生注册和加载情况。未经同意不要重启 DSH。";
+
+function dshPrompt(item, args, profile) {
+  return `请帮我将整个插件包安装到个人 DSH 的 ${profile} 配置。请使用 agpm 0.13.0 或以上版本。不要切换配置或安装到项目。
+1. ${setupPrompt(item.tenant, "0.13.0")}
+
+2. ${scanLimits}
+${dshSetup(profile)}不要代我关闭应用。先预演，核对来源、版本、插件列表、权限、依赖和目标配置。发生冲突或环境不符时停止。
+agpm install ${args} --dry-run
+
+3. 插件可在 DSH 宿主进程中执行代码。请展示预演结果和风险，等我明确确认信任并同意注册后再安装。非交互安装仅在确认后可加 --yes。
+agpm install ${args}
+agpm inspect ${args}
+agpm verify ${args}
+
+4. ${dshCheck}`;
 }
 
 function installPrompt(item, args, scope) {
@@ -1446,6 +1492,7 @@ function integrationPrompt(meta, refs, text) {
   const plugins = refs.filter(r => ["skill", "mcp"].includes(r.type));
   const steps = refs.map(({ref, type}) => {
     if (isDocument({type})) return `运行 agpm export ${meta.sourceTenant}/${ref} --market ${location.origin} 获取正文，按项目约定单独保存为 ${ref}/${type.toUpperCase()}.md，先展示差异，遇到嵌套引用时逐项核对，不自动执行。`;
+    if (type === "dsh") return `DSH 插件 ${meta.sourceTenant}/${ref} 仅支持个人配置。请单独打开 ${resourceURL(ref,meta.sourceTenant)} 选择 Desktop 或 Web，并确认信任后按对应提示语安装。不要随项目自动注册。`;
     const args = `${meta.sourceTenant}/${ref} --tenant ${meta.sourceTenant} --market ${location.origin} --scope project --agent AGENT`;
     return `${kinds[type]} · ${ref}\nagpm install ${args} --dry-run\nagpm install ${args}\nagpm inspect ${args}\n${type === "mcp" ? "在此停止，展示检查结果，等我明确同意启动 MCP 后再单独执行下方命令。\n" : ""}agpm verify ${args}${type === "mcp" ? " --yes" : ""}`;
   });
@@ -1461,39 +1508,47 @@ function integrationPrompt(meta, refs, text) {
   ].filter(Boolean).join("\n\n");
 }
 
-function maintenancePrompt(item, action) {
+function maintenancePrompt(item, action, profile) {
   const {tenant, manifest:meta} = item;
   const ref = tenant + "/" + meta.name;
   const market = "--market " + location.origin;
-  const options = `--tenant ${tenant} ${market} --agent AGENT --scope SCOPE`;
+  const options = `--tenant ${tenant} ${market} ${profile ? dshTarget(profile) : "--agent AGENT --scope SCOPE"}`;
   const commands = [
     `请帮我检查本机的 ${kinds[meta.type]}（${ref}）。仅使用已有的 agpm 客户端。先运行`,
     `agpm list ${market}`,
+    profile ? `使用 agpm 0.13.0 或以上版本。仅核对本市场 ${ref} 在个人 DSH ${profile} 配置的整包记录。找不到唯一匹配就停止，勿切换配置。` :
     `只看市场 ${location.origin} 下 ${ref} 的记录，核对版本、Agent、范围和安装路径。没有匹配就停止，不要重新安装。多条匹配先让我选。将 AGENT、SCOPE 替换为原安装标识和范围（user 或 project），保留原标识，包括 universal。项目安装必须在原项目根目录操作。无法确认时先问我。`,
     `agpm inspect ${ref} ${options}`,
     "只报告匹配目标和脱敏结果。不要在聊天、日志或命令参数中传递密钥。不要启动 MCP 或执行插件脚本。命令失败请停止并说明原因。",
   ];
   if (action === "inspect") return [...commands, "仅检查，不要改动文件或配置。"].join("\n");
+  if (profile) commands.push(dshSetup(profile) + "不要代我关闭应用。");
   if (action !== "uninstall") commands.push("先核对登录账号。需要登录时等我在本机终端完成。", `agpm whoami ${market}`);
   const args = ref + (action === "update" ? "@" + meta.version : "") + " " + options;
   if (action === "update") commands.push(
     `先预演更新到 v${meta.version}，核对版本和权限。若与已装版本相同则停止，涉及降级须明确告知。需要密钥时交给我在本机交互终端处理。`,
     `agpm update ${args} --dry-run`);
   if (action === "rollback") commands.push("只回退到本机保留的上一版，目标由 agpm 确定。无可回退版本时停止。");
-  if (action === "uninstall") commands.push("卸载会删除此目标的本机安装，先说明对共享目录和其他 Agent 的影响。");
+  if (action === "uninstall") commands.push(profile ? "卸载会移除该配置中的整包注册和本机安装。请先核对受影响的插件。" :
+    "卸载会删除此目标的本机安装，先说明对共享目录和其他 Agent 的影响。");
+  else if (profile) commands.push("插件可在 DSH 宿主进程中执行代码。核对整包来源、依赖和注册项，等我明确确认信任。");
   commands.push(
     "先展示操作、目标路径和风险。存在本地修改或适配时停止并提醒我备份，不要重置。等待我明确确认后才能执行下一条命令。非交互时仅在确认后可加 --yes。",
     `agpm ${action} ${args}`,
     "完成后再核对本机记录，报告结果和仍需处理的事项。",
     `agpm list ${market}`);
+  if (profile && action !== "uninstall") commands.push(dshCheck);
   if (meta.type === "mcp") commands.push("提示我检查目标 Agent 的 MCP 注册与重载状态。未经另行同意，不要改动外部注册或进行握手。");
   return commands.join("\n");
 }
 
 function attachInstall(item, previous) {
+  const profile = $("dshProfile");
+  const selector = profile || $("scope");
+  const selection = () => selector.querySelector(":checked").value;
   if (previous) {
-    $("scope").querySelector(`input[value="${previous.scope}"]`).checked = true;
-    $("target").value = previous.target;
+    selector.querySelector(`input[value="${previous.selection}"]`).checked = true;
+    if ($("target")) $("target").value = previous.target;
     if ($("skillsDir")) $("skillsDir").value = previous.directory;
     $("manual").open = previous.manual;
     $("installPreview").open = previous.preview;
@@ -1501,16 +1556,28 @@ function attachInstall(item, previous) {
   const resetPrompt = attachCopy($("copyInstallPrompt"), $("installPrompt"));
   const resetMaintenance = attachCopy($("copyMaintenance"), $("maintenancePrompt"));
   $("maintenanceAction").onchange = () => {
-    $("maintenancePrompt").textContent = maintenancePrompt(item, $("maintenanceAction").value);
+    $("maintenancePrompt").textContent = maintenancePrompt(item, $("maintenanceAction").value, profile && selection());
     resetMaintenance();
   };
   $("maintenanceAction").onchange();
   const resetCommand = attachCopy($("copy"), $("command"));
   const base = `${item.tenant}/${item.manifest.name}@${item.manifest.version} --tenant ${item.tenant} --market ${location.origin}`;
-  const scope = () => $("scope").querySelector(":checked").value;
+  if (profile) {
+    profile.onchange = () => {
+      const args = base + " " + dshTarget(selection());
+      $("installPrompt").textContent = dshPrompt(item, args, selection());
+      $("command").textContent = "agpm install " + args;
+      $("pathTip").textContent = "仅支持个人配置，需 agpm 0.13.0 或以上版本。" + dshSetup(selection()) + "注册后在 DSH 内复核实际加载情况。";
+      resetCommand();
+      resetPrompt();
+      $("maintenanceAction").onchange();
+    };
+    profile.onchange();
+    return;
+  }
   const universalArgs = base + " --scope user --agent universal";
   const renderCommand = () => {
-    if (scope() === "universal") {
+    if (selection() === "universal") {
       $("copy").disabled = false;
       $("command").textContent = "agpm install " + universalArgs;
       resetCommand();
@@ -1529,11 +1596,11 @@ function attachInstall(item, previous) {
     if (powershell && directory && /[:‘’‚‛]/.test(directory)) error = "Windows 下的 Skill 父目录不能含冒号或弯单引号，如 .agents/skills。";
     $("copy").disabled = !!error;
     $("command").textContent = error || "agpm install " + base + (target ? " --agent " + target : "") +
-      " --scope " + scope() + (directory ? " --skills-dir '" + directory.replaceAll("'", powershell ? "''" : "'\\''") + "'" : "");
+      " --scope " + selection() + (directory ? " --skills-dir '" + directory.replaceAll("'", powershell ? "''" : "'\\''") + "'" : "");
     resetCommand();
   };
   const renderScope = () => {
-    const selected = scope();
+    const selected = selection();
     const universal = selected === "universal";
     $("manualTarget").hidden = universal;
     const args = universal ? universalArgs : base + " --scope " + selected + " --agent AGENT";
@@ -1772,7 +1839,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   const sources = ["admin", "publisher"].includes(team?.role) ? await api(publishAPI("/sources")) : [];
   if (!active()) return;
   const selectedKind = document.querySelector('#filter [aria-selected="true"]')?.dataset.kind;
-  const inline = previous ? isDocument(previous.manifest) : !["skill","mcp"].includes(selectedKind);
+  const inline = previous ? isDocument(previous.manifest) : !["skill","mcp","dsh"].includes(selectedKind);
   const mode = inline ? "editor" : prior?.kind === "zip" ? "zip" : prior?.kind === "git" && sources.includes(prior.name) ? "mirror" : "remote";
   dialog(previous ? "更新资源" : "发布资源", `<div class="row spread">
     ${!previous && teams.length>1 ? `<label class="publish-to">发布到
@@ -1784,7 +1851,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
     <h3>选择资源来源</h3>
     <div class="choices">${[["editor","在线编辑"],["remote","Git 仓库"],["zip","上传 ZIP"],["mirror","登记源"]].filter(([key]) => key !== "editor" || !previous || inline).map(([key,label]) =>
       `<label><input type="radio" name="mode" value="${key}" ${mode === key ? "checked" : ""}>${label}</label>`).join("")}</div>
-    <fieldset id="editorInfo" hidden><p>直接编写角色、提示词、规则、智能体、工作流或智能体团队。Skill 和 MCP 请使用 Git 或 ZIP 导入。</p></fieldset>
+    <fieldset id="editorInfo" hidden><p>直接编写角色、提示词、规则、智能体、工作流或智能体团队。Skill、MCP 和 DSH 插件请使用 Git 或 ZIP 导入。</p></fieldset>
     <fieldset id="remote">
       ${guidedInput("repository", "公开仓库地址", "用 HTTPS 仓库根地址，如 https://github.com/owner/repo。路径限 2 至 8 段，可用英文字母、数字、下划线、连字符和点。各段不能以点开头，不带查询参数或锚点。",
         String.raw`type="url" pattern="[Hh][Tt][Tt][Pp][Ss]://[^\/?#]+(/[A-Za-z0-9_\-][A-Za-z0-9._\-]*){2,8}/?" placeholder="https://github.com/owner/repo" value="${escape(prior?.kind === "remote" ? prior.name : "")}"`)}
@@ -1792,7 +1859,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
         String.raw`pattern="\s*([a-zA-Z0-9_](?!.*\.\.)[a-zA-Z0-9._\/\-]{0,180}\s*)?" value="${escape(prior?.ref)}"`, false)}
       <p>支持 GitHub、GitLab 和管理员允许的 Git 主机。下一步选择资源目录。</p></fieldset>
     <fieldset id="zip"><label class="field">选择 ZIP 文件<input name="bundle" type="file" accept=".zip,application/zip" required></label>
-      <p>可包含一层或多层文件夹。Skill 需要 SKILL.md，MCP 需要 plugin.json 和可运行文件。其他资源只分发 plugin.json 和对应的 Markdown 正文。最大 32 MiB。</p></fieldset>
+      <p>可包含一层或多层文件夹。Skill 需要 SKILL.md，MCP 需要 plugin.json 和可运行文件。<a href="/guide.html#dsh" target="_blank" rel="noopener">DSH 插件</a>请在项目根目录提供 plugin.json 和完整运行文件。其他资源只分发 plugin.json 和对应的 Markdown 正文。最大 32 MiB。</p></fieldset>
     <fieldset id="mirror">${sources.length ? `<label class="field">登记的 Git 仓库<select name="source">${sources.map((source) =>
       `<option ${source === prior?.name ? "selected" : ""}>${escape(source)}</option>`).join("")}</select></label>` :
       '<p>本团队还没有可用的登记源。私有 GitHub 或 Gitea 仓库请联系管理员登记只读镜像，也可以上传 ZIP。</p>'}</fieldset>
@@ -1826,6 +1893,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       ${tagInput("所有版本共用。更新时自动填入已有标签，全部删除后发布即可清空。")}
       ${editorMarkup()}
       <details id="bundleFiles"><summary id="fileCount"></summary><ul id="fileList"></ul></details>
+      <div id="dshPreview"></div>
       <p id="permissions" class="source"></p>
       <section id="audienceEditor"></section>
       <p id="audienceHelp"></p>
@@ -1988,7 +2056,7 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
   const toggleEditor = (active) => {
     editing = active;
     $("editor").disabled = $("editor").hidden = !active;
-    $("folderField").hidden = $("bundleFiles").hidden = $("permissions").hidden = active;
+    $("dshPreview").hidden = $("folderField").hidden = $("bundleFiles").hidden = $("permissions").hidden = active;
     fields.slug.readOnly = !active || Boolean(previous);
     if (active) {
       editor.change();
@@ -2115,7 +2183,9 @@ async function publish(previous = null, baseVersion = previous?.manifest.version
       meta.version == null ? "首次发布可从 1.0.0 开始。" : "清单版本号格式有误，请按上方规则确认版本号。";
     $("fileCount").textContent = "检查将要分发的 " + item.files.length + " 个文件";
     $("fileList").innerHTML = item.files.map((file) => `<li>${escape(file)}</li>`).join("");
-    $("permissions").textContent = meta.type === "mcp" ?
+    $("dshPreview").innerHTML = dshSummary(meta);
+    $("permissions").textContent = meta.type === "dsh" ? "权限声明 " + JSON.stringify(meta.permissions || {}) :
+      meta.type === "mcp" ?
       "权限声明 " + JSON.stringify(meta.permissions || {}) + " · 变量 " + (meta.inputs || []).map(i => i.label || i.id).join("、") :
       composite(meta.type) && Array.isArray(meta.references) ? "随清单公开的引用标识 · "+meta.references.join("、") : "";
   };
@@ -2396,7 +2466,7 @@ function review(item, items) {
     ${item.base_version ? `<p>提交时的原版本 · ${escape(item.base_version === "none" ? "暂无可用版本" : item.base_version)}</p>` : ""}
     <p>${escape(meta.description)}</p>${releaseNotes(data)}<p class="source">制品摘要 ${escape(data.sha256)}</p>
     <p class="source">来源 · ${sourceLabel(data.source)} ${escape(data.source.folder)}</p>
-    ${isDocument(meta) ? documentPanel(meta, true) : `<p>清单声明 ${escape(JSON.stringify(meta.permissions || {}))}</p>`}
+    ${isDocument(meta) ? documentPanel(meta, true) : `${dshSummary(meta)}<p>清单声明 ${escape(JSON.stringify(meta.permissions || {}))}</p>`}
     <a href="/api${tenantAPI(path + "/review-artifact", data.tenant)}">下载版本归档</a>
     ${item.status === "pending" && item.current_version && item.current_version !== "none" ?
       '<section id="versionComparison" aria-label="待审版本对比"></section>' : ""}

@@ -16,6 +16,8 @@ def snapshot(row, bundle):
     info = dict(version=meta["version"], title=meta["title"], description=meta["description"],
                 releaseNotes=descriptor.get("releaseNotes", ""), permissions=meta.get("permissions", {}),
                 references=meta.get("references", []) if meta["type"] in DOCUMENTS else [])
+    if meta["type"] == "dsh":
+        info["dsh"] = meta["dsh"]
     files = archive(bundle)
     if meta["type"] in DOCUMENTS:
         return info, document_text(files, meta["type"]), None

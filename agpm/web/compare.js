@@ -15,6 +15,10 @@ function comparisonResult({before, after, files, diff, texts}) {
     const values = [before, after].map(info => key === "references" ? info[key].join("\n") || "无" : info[key]);
     if (values[0] !== values[1]) sections.push(pair(label, values));
   }
+  if (before.dsh || after.dsh) {
+    const manifests = [before, after].map(info => JSON.stringify(info.dsh, null, 2));
+    if (manifests[0] !== manifests[1]) sections.push(pair("DSH 组合清单变更", manifests));
+  }
   if (files) {
     const labels = {added:"新增文件", removed:"删除文件", changed:"内容变化", executableAdded:"新增执行权限", executableRemoved:"移除执行权限"};
     const groups = Object.entries(labels).filter(([key]) => files[key].length);

@@ -16,7 +16,7 @@ VERSION_HINT = "版本号须用英文句点分隔三段数字，如 1.0.0。每�
 MAX_ARCHIVE = 32 * 1024 * 1024
 COMPOSITES = ("agent", "workflow", "team")
 DOCUMENTS = {kind: kind.upper() + ".md" for kind in ("role", "prompt", "rule", *COMPOSITES)}
-RESOURCE_TYPES = ("skill", "mcp", *DOCUMENTS)
+RESOURCE_TYPES = ("skill", "mcp", "dsh", *DOCUMENTS)
 
 
 def normalize_tags(values):
@@ -214,6 +214,9 @@ def inspect_bundle(data, manifest):
             if (not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or name.startswith(("LD_", "DYLD_", "PYTHON"))
                     or name in ("PATH", "HOME", "AGPM_TOKEN") or ref["input"] not in fields):
                 raise ValueError("变量名或输入引用无效")
+    elif manifest["type"] == "dsh":
+        from .dsh_manifest import validate_dsh
+        validate_dsh(manifest, files)
     elif manifest["type"] in DOCUMENTS:
         if fields or "mcp" in manifest:
             raise ValueError("文档资源不支持运行时输入或 MCP 配置")

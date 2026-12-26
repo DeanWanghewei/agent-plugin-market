@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>文档中心 · Agent Hub</title>
 <script src="/theme.js"></script>
-<link rel="stylesheet" href="/style.css?v=0.12.0">
+<link rel="stylesheet" href="/style.css?v=0.13.0">
 </head>
 <body class="guide">
 <div class="top"><header class="wide spread"><a class="brand" href="/">Agent Hub</a><div class="row"><details class="menu theme-picker"></details><a href="/">返回市场 →</a></div></header></div>
@@ -20,6 +20,7 @@
 <a href="#git">从 Git 导入</a>
 <a href="#skill">制作 Skill</a>
 <a href="#mcp">准备 MCP</a>
+<a href="#dsh">DSH 插件组合</a>
 <a href="#update">更新已有插件</a>
 <a href="#care">发布、下架与回退</a>
 <a href="#help">常见问题</a></aside>
@@ -68,8 +69,8 @@ agpm access set team/demo --scope team</pre>
 <p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。在客户端弹窗选择 npm 并下载同版本安装包，按上文核对页面 SHA-256 后，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
 <pre>client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.12.1.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.12.1.tgz"
+cp ./agent-plugin-market-0.13.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.13.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
 agpm doctor</pre>
@@ -141,7 +142,7 @@ agpm push default/issue-summary --access team --manifest plugin.json --bundle is
 <p class="hint">插件标识决定安装命令。首次提交人是该团队内此插件的所有者。所有者可在「版本管理 → 查看」转让所有权给本团队管理员或发布者。所有者被移除或降为成员、审阅者后，失去管理权限。团队管理员可填写原因代为转让。</p></section>
 <section id="git"><h2>从 Git 导入</h2>
 <p>在<b>发布资源 → Git 仓库</b>中粘贴仓库首页地址。例如 <code>https://github.com/owner/repo</code> 或以 <code>.git</code> 结尾的 HTTPS 克隆地址。分支留空时读取默认分支，也可指定标签或完整提交号。</p>
-<p>点击<b>读取资源</b>。如果仓库内有多个插件，用<b>资源目录</b>选中要发布的那一个，例如 <code>skills/issue-summary</code>。子目录中的独立插件会自动排除。检查提交号和分发清单，确保目录内只包含该插件需要的文件。预览保留 15 分钟，发布使用预览时的快照。</p>
+<p>点击<b>读取资源</b>。如果仓库内有多个插件，用<b>资源目录</b>选中要发布的那一个，例如 <code>skills/issue-summary</code>。通常会排除子目录中的独立插件。<a href="#dsh">DSH 插件组合</a>按根目录整包导入。检查提交号和分发清单，确保目录内只包含该插件需要的文件。预览保留 15 分钟，发布使用预览时的快照。</p>
 <p>公开 GitHub、GitLab 仓库可直接读取。其他 Git 主机由运维登记。私有 GitHub 或 Gitea 仓库可以在<b>登记源</b>中选择已同步的镜像，也可在本地导出 ZIP。请勿在网址中填写令牌或密码。</p>
 </section>
 <section id="skill"><h2>制作自己的 Skill</h2>
@@ -175,6 +176,36 @@ description: 将工单记录整理为便于跟进的问题摘要。
   }
 }</pre>
 <p>对应目录应有 <code>plugin.json</code> 和 <code>bin/catalog</code>。按需增加 darwin-amd64、linux-amd64 或 linux-arm64 的入口。访问令牌由安装人在自己的终端输入，秘密字段不能写默认值。发布前检查声明的网络和数据权限。</p></section>
+<section id="dsh"><h2>发布和安装 DSH 插件组合</h2>
+<p>从 agpm 0.13.0 起，可把单个 DeepSeek Harness 插件或一组相互依赖的插件作为一个版本发布。将下例改成实际项目的 <code>plugin.json</code>，和所有运行文件放在同一项目根目录，从 Git 或 ZIP 导入。不要上传个人配置、凭据、历史任务或开发数据。</p>
+<pre>{
+  "schemaVersion": 1, "type": "dsh",
+  "name": "ai-workflow", "version": "4.0.0",
+  "title": "AI Workflow", "description": "管理研发任务和看板",
+  "dsh": {
+    "node": 22, "python": "3.10",
+    "services": ["webServer", "connection"],
+    "files": ["board.py", "index.html"],
+    "plugins": [
+      {"name":"@local/dsh-workflow-project", "version":"4.0.0",
+       "path":"plugins/dsh-workflow-project"},
+      {"name":"@local/dsh-code-viewer", "version":"1.0.0",
+       "path":"plugins/dsh-code-viewer", "embedded":true},
+      {"name":"@local/dsh-workflow-board", "version":"4.0.0",
+       "path":"plugins/dsh-workflow-board",
+       "requires":["@local/dsh-workflow-project", "@local/dsh-code-viewer"]}
+    ]
+  }
+}</pre>
+<p>每个 <code>path</code> 指向含有同名、同版本 <code>package.json</code> 的相对目录，根目录填 <code>.</code>。注册的插件需提供 <code>dsh.bundle.patch</code>、补丁和入口文件。<code>requires</code> 列出的插件必须在包内，不能循环依赖。客户端按依赖顺序提交包，实际加载顺序由 DSH 决定。插件应等待依赖服务就绪。<code>optional</code> 列出缺少时仍能使用的插件。<code>embedded</code> 为 true 时只随包带文件，不单独注册。至少有一个插件需要注册。</p>
+<p><code>files</code> 列出要额外检查的必需文件。请保留插件引用的所有共享文件及相对路径，预先打包依赖，安装时不会下载 npm 依赖。<code>node</code> 和 <code>python</code> 表示最低版本，<code>services</code> 需要在 DSH 中核对。</p>
+<p>打开资源详情，选择个人配置 Desktop 或 Web，再复制安装提示语。Desktop 请先启动一次。变更前保存工作，完全退出对应的应用或停止对应的 Web 进程。macOS 上的 Desktop 优先使用应用内置命令，其他情况使用 PATH 中的 <code>dsh</code>。可用 <code>AGPM_DSH_BIN</code> 指定可信可执行文件的绝对路径。</p>
+<p>示例使用 Desktop。Web 请将每条命令的 <code>desktop</code> 改为 <code>web</code>。先预演，核对版本、依赖和原生注册项。</p>
+<pre>agpm install data/ai-workflow@4.0.0 --agent dsh --scope user --dsh-profile desktop --dry-run</pre>
+<p class="hint">DSH 插件能在宿主进程中执行代码。请核对来源和整包内容，确认信任后再安装。整包更新、回退和卸载时沿用原配置。</p>
+<pre>agpm install data/ai-workflow@4.0.0 --agent dsh --scope user --dsh-profile desktop
+agpm verify data/ai-workflow --agent dsh --scope user --dsh-profile desktop</pre>
+<p>验证通过后，在对应的 DSH 配置中检查各插件是否启用并实际加载，确认依赖服务可用，再测试完整功能。</p></section>
 <section id="update"><h2>更新已有插件</h2>
 <h3>管理协作者</h3>
 <p>所有类型的资源都支持协作者。所有者在<b>资源市场 → 我管理的 → 资源名称 → 协作者</b>输入已登录过市场且未停用的账号并添加。暂无在架版本时，可在版本管理的资源标题栏点「协作者」。允许跨团队添加，无需先加入来源团队。来源团队的只读审阅者不能担任协作者。协作者能通过「⋯ → 查看协作版本」查看本资源的历史及待审包，提交升级。由所有者确认发布或驳回。所有者可随时移除协作者，现有 CLI 会话也会失去这项提交权限。</p>
@@ -203,7 +234,7 @@ agpm uninstall default/issue-summary --tenant default --agent codex --scope proj
 <section id="help"><h2>常见问题</h2>
 <p><b>没有发布按钮？</b> 请确认至少在一个团队拥有发布者或团队管理员角色。已有插件可由所有者或协作者从版本管理或我的提交更新。</p>
 <p><b>仓库读取失败？</b> 使用仓库根地址，去掉 /tree/main 等页面路径。核对仓库权限和分支。整个仓库过大时，仅压缩所需资源目录上传。ZIP 最大 32 MiB，展开最大 64 MiB，最多 1500 个条目。</p>
-<p><b>没有识别出插件？</b> 检查大小写和文件名。Skill 顶部必须有两行独立的 <code>---</code> 包围 name 和 description。MCP 需要有效的 plugin.json。</p>
+<p><b>没有识别出插件？</b> 检查大小写和文件名。Skill 顶部必须有两行独立的 <code>---</code> 包围 name 和 description。MCP 需要有效的 plugin.json。DSH 请核对项目根目录的 plugin.json 和包内各插件的 package.json。</p>
 <p><b>预览过期？</b> 点击“重新选择来源”，再读取一次。同一账号在当前团队仅保留最近一次预览。</p>
 </section>
 </div></main></body></html>

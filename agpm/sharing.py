@@ -36,6 +36,8 @@ def matches(meta, tenant, tags, query, kind, required=None, label=""):
     if required and not required.issubset(tag.casefold() for tag in tags):
         return False
     text = (tenant + "/" if tenant else "") + " ".join([meta["name"], meta["title"], meta["description"], *tags, label])
+    if meta["type"] == "dsh":
+        text += " " + " ".join(plugin["name"] for plugin in meta["dsh"]["plugins"])
     return query.strip().casefold() in text.casefold()
 
 

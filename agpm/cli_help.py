@@ -58,7 +58,7 @@ def subcommands(parent, dest):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="agpm", description="管理 Agent Hub 市场、Skill、MCP 和文档资源",
+    parser = argparse.ArgumentParser(prog="agpm", description="管理 Agent Hub 市场、Skill、MCP、DSH 插件和文档资源",
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     document(parser, ["help install", "help market add", "help --json", "whoami",
                       "search 摘要 --type skill --json", "install team/demo --agent codex --dry-run",
@@ -145,10 +145,10 @@ def build_parser():
     search.add_argument("--tag", action="append", help="精确匹配标签，可重复，要求同时具备所有指定标签")
     search.add_argument("--json", action="store_true", help="输出 JSON 数组，包含固定版本的 ref、标签和下一步 action")
     actions = {
-        "install": ("安装 Skill 或 MCP", " --dry-run", "非交互预演和安装都须指定 --agent。核对版本、目标路径和权限，遇到冲突请停止。\n"
+        "install": ("安装 Skill、MCP 或 DSH 插件", " --dry-run", "非交互预演和安装都须指定 --agent。核对版本、目标路径和权限，遇到冲突请停止。\n"
                     "正式安装去掉 --dry-run，非交互安装须获授权后加 --yes。涉及密钥请交给用户在本机终端输入。"),
         "update": ("更新已安装插件", " --dry-run", "核对预演后去掉 --dry-run 更新。"),
-        "verify": ("校验 Skill 文件或启动 MCP 握手", "", "启动 MCP 前须获得用户明确同意。握手成功后仍需在 Agent 中确认已加载。"),
+        "verify": ("校验 Skill 文件、DSH 文件及注册，或启动 MCP 握手", "", "启动 MCP 前须获得用户明确同意。握手成功后仍需在 Agent 中确认已加载。"),
         "uninstall": ("卸载指定插件", "", "先备份本地修改，核对目标路径。"),
         "configure": ("修改 MCP 输入配置", " --set MODE=test", "请按输入声明替换示例键值，密钥仅在本机终端交互输入。"),
         "rollback": ("回退到保留的上一版本", "", "没有历史版本时无法回退。先备份本地适配。"),
@@ -159,6 +159,12 @@ def build_parser():
         if name != "install":
             notes += "\n找不到唯一目标时用 agpm list 核对 --agent 和 --scope，项目安装需回到原项目根目录。"
         sub = scoped(name, summary, f"{name} team/demo --agent codex --scope user{suffix}", notes)
+        if name not in ("adapt", "configure"):
+            sub.add_argument("--dsh-profile", choices=("desktop", "web"),
+                             help="DSH 插件专用，须指定目标配置。仅支持 --agent dsh --scope user")
+            document(sub, [f"{name} team/demo --agent codex --scope user{suffix}",
+                           f"{name} team/ai-workflow --agent dsh --scope user --dsh-profile web{suffix}"],
+                     notes + "\nDSH 插件可运行宿主代码。确认来源可信并退出目标 DSH 后再变更，重启后在宿主中核对加载。")
         sub.add_argument("plugin", help=plugin)
         sub.add_argument("--tenant", help="来源团队标识")
         sub.add_argument("--agent", help="目标 Agent 标识，如 codex、antigravity、dsh" +

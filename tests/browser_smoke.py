@@ -227,7 +227,11 @@ def check_maintenance(page, kind):
         assert all(cmd.market == "https://hub.test" for cmd in commands)
         assert [cmd.action for cmd in commands[:2]] == ["list", "inspect"]
         targets = [cmd for cmd in commands if hasattr(cmd, "plugin")]
-        assert all((cmd.tenant, cmd.agent, cmd.scope) == ("one", "codex", "project") for cmd in targets)
+        if kind == "dsh":
+            assert all((cmd.tenant, cmd.agent, cmd.scope, cmd.dsh_profile) ==
+                       ("one", "dsh", "user", "web") for cmd in targets)
+        else:
+            assert all((cmd.tenant, cmd.agent, cmd.scope) == ("one", "codex", "project") for cmd in targets)
         assert targets[0].plugin == f"one/{kind}"
         if action == "inspect":
             assert len(commands) == 2
@@ -304,6 +308,83 @@ def check_install_versions(page):
         if kind == "skill":
             expect(page.locator("#skillsDir")).to_have_value("")
         page.click("#close")
+
+
+def check_dsh(page):
+    from agpm.cli_help import build_parser
+    parser = build_parser()
+    versions = ["2.0.0", "1.0.0"]
+    service = dict(name="@local/service", path="plugins/service", version="1.0.0")
+    panel = dict(name="@local/panel", path="plugins/panel", version="2.0.0",
+                 requires=["@local/service", "@local/viewer"], optional=["@local/chat"])
+    viewer = dict(name="@local/viewer", path="plugins/viewer", version="1.0.0", embedded=True)
+    dsh = dict(plugins=[service, panel, viewer], node=22, python="3.10", services=["webServer"],
+               files=["index.html"])
+    meta = dict(schemaVersion=1, type="dsh", name="dsh", title="工作流", description="不要传给命令",
+                version=versions[0], dsh=dsh)
+    data = dict(tenant="one", manifest=meta, sha256="a"*64, source={"kind":"zip"})
+    page.route("**/*", fixture)
+    page.route("**/api/client", lambda route: route.fulfill(json=dict(
+        version="0.13.0", available=True, npm=dict(descriptor=dict(sha256="d"*64, version="0.13.0")))))
+    page.route("**/api/catalog?*kind=dsh*", lambda route: route.fulfill(json=[data]))
+    page.route("**/plugins/dsh/latest", lambda route: route.fulfill(json={"version": versions[0]}))
+    page.route("**/releases/dsh/*", lambda route: route.fulfill(json=dict(
+        descriptor=json.dumps(dict(data, manifest=dict(meta, version=route.request.url.split("/")[-1]))),
+        versions=versions, current_version=versions[0])))
+    info = dict(releaseNotes="", permissions={}, references=[], title="工作流", description="示例")
+    page.route("**/dsh/2.0.0/compare?base=1.0.0", lambda route: route.fulfill(json=dict(
+        before=dict(info, version="1.0.0", dsh=dict(dsh, node=20)),
+        after=dict(info, version="2.0.0", dsh=dsh),
+        files=dict(added=[], removed=[], changed=["plugin.json"], executableAdded=[], executableRemoved=[]))))
+    page.route("**/preview", lambda route: route.fulfill(json=dict(
+        token="preview", origin={}, choices=[dict(folder="", manifest=meta, files=["index.html"])])))
+    page.route("**/v2/releases", lambda route: route.fulfill(json=dict(status="published", scope="team")))
+    page.goto("https://hub.test/")
+    page.evaluate("() => { navigator.clipboard.writeText = async text => { window.copied = text } }")
+    page.click('[data-kind="dsh"]')
+    page.click("[data-detail]")
+    expect(page.locator("#target, #scope, #skillsDir")).to_have_count(0)
+    expect(page.locator("#dshProfile [value=desktop]")).to_be_checked()
+    expect(page.locator("#pathTip")).to_contain_text("完全退出")
+    expect(page.locator("#command")).to_contain_text("--agent dsh --scope user --dsh-profile desktop")
+    for label in ("必需依赖", "@local/service", "可选依赖", "@local/chat", "内嵌", "@local/viewer",
+                  "Node.js ≥ 22", "Python ≥ 3.10", "webServer", "index.html"):
+        expect(page.locator(".dsh-summary")).to_contain_text(label)
+    page.click('[aria-controls="changelog"]')
+    page.click("#compareVersions")
+    expect(page.locator("#compareResult")).to_contain_text("DSH 组合清单变更")
+    expect(page.locator("#compareResult")).to_contain_text('"node": 20')
+    page.click('[aria-controls="detailMain"]')
+    page.check("#dshProfile [value=web]")
+    page.click("#manual summary")
+    page.select_option("#versions", "1.0.0")
+    expect(page.locator("#versions")).to_have_value("1.0.0")
+    expect(page.locator("#dshProfile [value=web]")).to_be_checked()
+    page.click("#copy")
+    manual = page.evaluate("window.copied")
+    assert manual.endswith("--agent dsh --scope user --dsh-profile web")
+    page.click("#copyInstallPrompt")
+    prompt = page.evaluate("window.copied")
+    assert manual + " --dry-run" in prompt and manual in prompt.splitlines()
+    assert "0.13.0" in prompt and "确认信任" in prompt and "实际加载" in prompt
+    assert "不要传给命令" not in prompt and "--agent AGENT" not in prompt
+    commands = [parser.parse_args(shlex.split(line)[1:]) for line in prompt.splitlines()
+                if line.startswith(("agpm install ", "agpm verify ", "agpm inspect "))]
+    assert [cmd.action for cmd in commands] == ["install", "install", "inspect", "verify"]
+    assert all((cmd.plugin, cmd.agent, cmd.dsh_profile) == ("one/dsh@1.0.0", "dsh", "web") for cmd in commands)
+    assert page.locator("#detailScroll").evaluate("e => e.scrollWidth <= e.clientWidth")
+    check_maintenance(page, "dsh")
+    page.click("#close")
+    page.click("#publish")
+    expect(page.locator('#importForm [value="remote"]')).to_be_checked()
+    page.check('#importForm [value="zip"]')
+    page.set_input_files("#zip input", {"name":"dsh.zip", "mimeType":"application/zip", "buffer":b"test"})
+    page.click("#readSource")
+    expect(page.locator("#dshPreview")).to_contain_text("@local/panel")
+    with page.expect_request("**/v2/releases") as request:
+        page.click("#submitVersion")
+    assert json.dumps(dsh, separators=(",", ":")) in request.value.post_data_buffer.decode()
+    expect(page.locator("#notice")).to_contain_text("已发布")
 
 
 def check_comparison(page):
@@ -754,6 +835,7 @@ if __name__ == "__main__":
         "dropdowns": (check_dropdowns, dict(viewport={"width": 360, "height": 480}, has_touch=True, is_mobile=True)),
         "native_dropdowns": (check_native_dropdowns, {}),
         "install_versions": (check_install_versions, {}),
+        "dsh": (check_dsh, dict(viewport={"width": 320, "height": 780})),
         "comparison": (check_comparison, dict(viewport={"width": 320, "height": 700})),
         "layout": (check_layout, {}),
         "form_guidance": (check_form_guidance, dict(viewport={"width": 320, "height": 580})),

@@ -28,7 +28,7 @@ from .release_compare import compare
 from .signing import load_signing_key
 from .auth import CredentialsRejected, ProviderUnavailable, providers
 
-from .imports import candidates, remote_snapshot, select_folder
+from .imports import candidates, remote_snapshot, select_folder, sync_dsh_manifest
 from .package import COMPOSITES, DOCUMENTS, document_bundle, document_text
 from .package import archive, MAX_ARCHIVE, canonical, digest, inspect_bundle, valid_agent, validate_name
 
@@ -916,6 +916,8 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
         if metadata["type"] in DOCUMENTS and document is None:
             content = document_bundle(metadata, document_text(files, metadata["type"]))
             files = archive(content)
+        elif metadata["type"] == "dsh":
+            content, files = sync_dsh_manifest(content, metadata, files)
         descriptor = {"manifest": metadata, "tenant": tenant, "sha256": digest(content), "source": origin,
                       "files": sorted(files)}
         if release_notes:
@@ -1412,6 +1414,8 @@ def events(tenant: str, request: Request, body: dict):
         rate(request, ("events", user), 120)
         item = release(db, tenant, name, version, public=True)
         _,_,routes = access.distribution(db,item,user,signing_key,"event:"+stage)
+        if agent != "dsh" and json.loads(item["manifest"])["type"] == "dsh":
+            raise HTTPException(422, "DSH 插件只能上报 dsh 安装目标")
         if not access.internal(routes) or not db.execute(
                 "SELECT 1 FROM members WHERE tenant=? AND user=?", (tenant, user)).fetchone():
             return {"ok":True}

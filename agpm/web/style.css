@@ -829,7 +829,12 @@ body:has(#sheet[open]){overflow:hidden}
 .detail-source{margin-top:24px;font-size:13px}
 .install-block{margin-top:22px}
 .install-config>p{margin-top:5px;line-height:1.7}
-#drawer #scope{margin-top:18px;max-width:360px}
+#drawer :is(#scope,#dshProfile){margin-top:18px;max-width:360px}
+.dsh-summary{margin:18px 0;overflow-wrap:anywhere}
+.dsh-summary ul{margin:12px 0;padding:0;list-style:none;border-block:1px solid var(--b)}
+.dsh-summary li{padding:10px 0;line-height:1.7}
+.dsh-summary li+li{border-top:1px solid var(--b)}
+.dsh-summary small{display:block;color:var(--mut)}
 #drawer #manual .field{max-width:490px;margin-top:0}
 #manual input{min-width:0;width:100%}
 #manual p{font-size:13px;margin-bottom:14px}

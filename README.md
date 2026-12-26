@@ -1,6 +1,6 @@
 # Agent Hub
 
-团队内部的 Agent 资源市场，支持 Skill、MCP、角色、提示词、规则、智能体、工作流和智能体团队。当前版本可单机运行，包含 Web 市场、公司 SSO 适配、团队及成员管理、ZIP 与登记 Git 源提交、多人共同维护资源、CLI 推送、所有者自主发布、签名分发、热门排序、评论和安装看板，以及面向不同 Agent 的 `agpm` 客户端。
+团队内部的 Agent 资源市场，支持 Skill、MCP、DeepSeek Harness（DSH）插件、角色、提示词、规则、智能体、工作流和智能体团队。当前版本可单机运行，包含 Web 市场、公司 SSO 适配、团队及成员管理、ZIP 与登记 Git 源提交、多人共同维护资源、CLI 推送、所有者自主发布、签名分发、热门排序、评论和安装看板，以及面向不同 Agent 的 `agpm` 客户端。
 
 ## 团队与访问范围
 
@@ -45,9 +45,9 @@ agpm access set team/demo --scope team
 - 在线编辑的草稿仅保存在当前浏览器标签页，按账号、归属团队和更新来源区分。会话过期后同账号可恢复。主动退出、换账号或关闭标签页前请另存重要内容。恢复新资源草稿时请重新选择使用范围。原版本已变化时可在新版更新窗口查看旧稿，手动合并。ZIP 和 Git 来源需要重新读取。
 - 「个人筛选」可查我的收藏、最近使用、更新订阅、分享给我的和我领取的。最近使用包括打开详情，以及服务端收到的安装、更新、回退和验证成功记录。
 - 在详情点「订阅更新」，有新版时到「消息中心 → 系统通知」查看。打开最新版后提醒消失。消息中心也汇总版本确认、团队申请、邀请和个人分享，进入时或手动刷新时更新。
-- 「历史版本」可对比两版说明、正文或归档文件变化、引用和声明权限。切换「使用版本」保留所选 Agent、安装范围及手动填写的目录。已安装的 Skill 和 MCP 可复制维护提示语，在原安装环境检查、更新、回退或卸载。网页无法读取本机安装记录。
+- 「历史版本」可对比两版说明、正文或归档文件变化、引用和声明权限。切换「使用版本」保留所选 Agent、安装范围及手动填写的目录。已安装的 Skill、MCP 和 DSH 插件可复制维护提示语，在原安装环境检查、更新、回退或卸载。网页无法读取本机安装记录。
 
-在「资源市场 → 发布资源 → 在线编辑」选择类型，填写标识、版本、标题和说明。可以直接粘贴正文、插入示例或从本地文本文件填入。「复制地址」生成整项资源的普通地址，接收人需要已有使用权。从市场列表或普通地址打开详情时，「概览」默认展示最新在架版本的更新说明。有多个在架版本时，可在「历史版本」按从新到旧的顺序查看旧版说明。切换「使用版本」会同时更新概览中的说明、正文、安装命令和 ZIP 下载。「复制固定版本链接」可让有权限的人打开指定版本，下架后不会自动改用新版。正文可直接复制、导出 Markdown 或下载带清单的 ZIP。使用 `agpm export data/demo-role@1.0.0` 可将校验过签名和摘要的正文输出到标准输出。只有 Skill 和 MCP 使用 `agpm install` 安装。
+在「资源市场 → 发布资源 → 在线编辑」选择类型，填写标识、版本、标题和说明。可以直接粘贴正文、插入示例或从本地文本文件填入。「复制地址」生成整项资源的普通地址，接收人需要已有使用权。从市场列表或普通地址打开详情时，「概览」默认展示最新在架版本的更新说明。有多个在架版本时，可在「历史版本」按从新到旧的顺序查看旧版说明。切换「使用版本」会同时更新概览中的说明、正文、安装命令和 ZIP 下载。「复制固定版本链接」可让有权限的人打开指定版本，下架后不会自动改用新版。正文可直接复制、导出 Markdown 或下载带清单的 ZIP。使用 `agpm export data/demo-role@1.0.0` 可将校验过签名和摘要的正文输出到标准输出。Skill、MCP 和 DSH 插件使用 `agpm install` 安装。
 
 | 资源 | 清单 type | 正文文件 | 在市场中使用 |
 | --- | --- | --- | --- |
@@ -114,8 +114,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.12.1.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.12.1.tgz"
+cp ./agent-plugin-market-0.13.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.13.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
@@ -218,6 +218,24 @@ python -m zipfile -c /tmp/agpm-glossary.zip /tmp/agpm-glossary/SKILL.md
 
 无需手动全局安装。Agent 可在用户目录准备客户端，MCP 启动时会继续使用它。安装提示语需要 agpm 0.2.5 或更高版本。规则、智能体、工作流和智能体团队详情支持「复制 Agent 接入提示语」，包含正文及直接引用的指定版本。已下架或撤销的引用会阻止生成接入提示语。
 
+### 托管 DeepSeek Harness 插件
+
+从 0.13.0 起，可从 Git 或 ZIP 导入根目录含 `plugin.json` 的 DSH 项目。[清单示例](agpm/web/guide.html#dsh)和 [AI Workflow 打包工具](examples/ai-workflow/README.md)演示了如何将项目服务、看板、内嵌查看器和共享代码放在同一版本里。工作流文档仍用于分享操作步骤与引用。
+
+- 在 `type: "dsh"` 的清单内，`dsh.plugins` 每项用 `path` 指定包目录（根目录用 `.`），`name` 和 `version` 对应包内 package.json。按需填写 `requires` 依赖的包名和 `optional` 可选包名。必需依赖必须随包提供且无环。可选声明仅用于提示。`embedded: true` 的组件随包提供文件，跳过原生注册。每个注册包需提供 DSH 入口和 `dsh.bundle.patch`。
+- `dsh.files` 列出额外的必需文件。导入保留目录结构，包括嵌套资源，排除隐藏路径、依赖目录和常见缓存等。它会分发清单之外的文件，发布前请逐项核对，勿上传任务、配置或凭据。请预先打包运行依赖。市场静态检查清单、入口和文件，不执行插件或解析 patch 的运行效果。
+- 在详情选择 Desktop 或 Web。仅支持个人范围，每个配置分别维护。使用 DSH_HOME 或默认主目录下的 .dsh。macOS Desktop 优先使用应用内置命令，其他情况从 PATH 查找 dsh，也可用 AGPM_DSH_BIN 指定可信命令的绝对路径。Desktop 请先初始化一次。
+
+```sh
+agpm install data/ai-workflow@4.0.0 --agent dsh --scope user --dsh-profile web --dry-run
+agpm install data/ai-workflow@4.0.0 --agent dsh --scope user --dsh-profile web
+agpm verify data/ai-workflow --agent dsh --scope user --dsh-profile web
+```
+
+预演会在内存中校验归档并检查声明的 Node.js 和 Python 版本、同名冲突及已有安装。DSH 插件可以宿主身份运行代码，请先核对来源并保存工作，退出对应应用或 Web 进程再确认变更。客户端按依赖顺序向 DSH 提交注册请求，链接到同一份受管目录。宿主决定加载顺序，插件需能等待依赖服务就绪。验证和统计只确认受管文件与原生注册。请重启 DSH 检查宿主服务、插件启用和实际功能。
+
+将安装命令中的 `install` 换成 `inspect`、`update`、`rollback` 或 `uninstall`，去掉版本号并保留原配置。更新支持 `--dry-run`，回退会重新校验上一版的使用权和摘要。遇到本机修改或已有同名插件时停止，不会接管原安装。操作中断后核对原配置并重试原命令，客户端会尝试恢复已登记版本。首次安装中断后已无法取包，或卸载中断且列表没有记录时，可用原团队、标识和配置执行不带版本号的 `uninstall` 清理本次安装。卸载仅移除受管注册和文件。
+
 ### 给新 Agent 安装
 
 `--agent` 接受自定义标识，例如 `antigravity`、`dsh` 或 `my-agent`。用小写字母或数字，单词之间可加连字符，最长 64 个字符。标识用于本机维护和安装统计。`agpm doctor` 仅探测内置适配的 Codex 和 ZCode。新 Agent 无需在市场登记，先核对其支持的资源类型和范围。
@@ -290,7 +308,7 @@ agpm push data/glossary@1.1.0 --base-version 1.0.0 --release-notes "补充常用
 
 ## 图形化发布与维护
 
-登录页和市场首页都可打开[发布与维护指南](agpm/web/guide.html)。在市场点击「发布资源」，选择 Git 仓库、上传 ZIP 或登记源，读取后选资源目录。Skill 从 SKILL.md 自动填写，MCP 从 plugin.json 读取。首次创建和所有者更新均直接发布，协作者提交由所有者确认。更新时从版本管理复用来源，调整版本号后重新提交。
+登录页和市场首页都可打开[发布与维护指南](agpm/web/guide.html)。在市场点击「发布资源」，选择 Git 仓库、上传 ZIP 或登记源，读取后选资源目录。Skill 从 SKILL.md 自动填写，MCP 和 DSH 插件从 plugin.json 读取。首次创建和所有者更新均直接发布，协作者提交由所有者确认。更新时从版本管理复用来源，调整版本号后重新提交。
 
 ## 配置 Git 导入源
 

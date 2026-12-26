@@ -29,7 +29,7 @@ import zipfile
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from . import __version__
+from . import __version__, dsh
 from .cli_help import build_parser, show_help
 from .network import tailnet_origin
 from .package import (DOCUMENTS, MAX_ARCHIVE, SLUG, SLUG_RULE, TEAM_HINT, VERSION_HINT, ManifestFormatError,
@@ -127,9 +127,10 @@ def save_json(path, value):
 
 
 @contextmanager
-def lock():
-    STATE.mkdir(parents=True, mode=0o700, exist_ok=True)
-    with (STATE / ".lock").open("a") as handle:
+def lock(path=None):
+    path = path or STATE / ".lock"
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with path.open("a") as handle:
         if os.name == "nt":
             import msvcrt
             handle.seek(0)
@@ -744,7 +745,7 @@ def update(args):
     lookup.plugin = f"{args.tenant}/{name}"
     items = existing(read_json(index_file(), {}), lookup)
     if len(items) != 1:
-        raise ClientError("未找到唯一的已安装目标，请核对项目目录、--agent 和 --scope")
+        raise ClientError("未找到唯一的已安装目标，请核对项目目录、--agent 和 --scope。DSH 插件请沿用原 --dsh-profile")
     handle, old = items[0]
     args.agent, args.scope = old["agent"], old["scope"]
     args.skills_dir = old.get("skills_dir")
@@ -806,8 +807,12 @@ def install(args, updating=None):
     name, version = coordinates(args.plugin, args.tenant)
     descriptor = resolve(args.tenant, name, version)
     meta = descriptor["manifest"]
+    if meta["type"] == "dsh":
+        return dsh.install(args, descriptor, updating)
+    if getattr(args, "dsh_profile", None):
+        raise ClientError("--dsh-profile 仅用于 DSH 插件")
     if meta["type"] not in ("skill", "mcp"):
-        raise ClientError("此资源请在市场详情中复制或导出，安装仅支持 Skill 和 MCP")
+        raise ClientError("此资源请在市场详情中复制或导出，安装仅支持 Skill、MCP 和 DSH 插件")
     version = meta["version"]
     targets = select_targets(args)
     skills_dir = getattr(args, "skills_dir", None)
@@ -1055,6 +1060,7 @@ def existing(index, args):
     name, version = coordinates(args.plugin, args.tenant)
     return [(handle, entry) for handle, entry in index.items()
             if (not version or entry["version"] == version)
+            and dsh.matches(entry, getattr(args, "dsh_profile", None))
             and matches_target(entry, args.tenant, name, args.agent, args.scope)]
 
 
@@ -1117,9 +1123,13 @@ def maintain(args):
     with lock():
         index = read_json(index_file(), {})
         items = existing(index, args)
+        if not items and args.action == "uninstall" and args.dsh_profile:
+            return dsh.uninstall_pending(args, index)
         if len(items) != 1:
-            raise ClientError("请在原项目目录中指定唯一的 Agent 和作用范围")
+            raise ClientError("请指定唯一的 Agent 和作用范围。DSH 插件请沿用原 --dsh-profile 和 DSH_HOME")
         handle, entry = items[0]
+        if entry["kind"] == "dsh":
+            return dsh.maintain(args, index, handle, entry)
         tenant, name, version, agent = (entry[k] for k in ("tenant", "name", "version", "agent"))
         path = Path(entry["path"])
         if args.action == "inspect":
@@ -1404,7 +1414,8 @@ def main():
             for entry in read_json(index_file(), {}).values():
                 if not args.all and entry["origin"] != SERVER:
                     continue
-                print(f"{entry['origin']} · {entry['tenant']}/{entry['name']}@{entry['version']} · {entry['agent']} · {entry['scope']} · {entry['path']}")
+                profile = f" · {entry['profile']}" if entry["kind"] == "dsh" else ""
+                print(f"{entry['origin']} · {entry['tenant']}/{entry['name']}@{entry['version']} · {entry['agent']} · {entry['scope']}{profile} · {entry['path']}")
         elif args.action == "export":
             export_document(args)
         elif args.action == "search":
@@ -1427,4 +1438,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Keep a single copy of the client state shared with the DSH adapter.
+    from .cli import main as run_cli
+    sys.exit(run_cli())

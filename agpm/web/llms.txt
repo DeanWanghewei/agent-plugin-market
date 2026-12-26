@@ -36,6 +36,10 @@ action 为 install 时，用实际目标 Agent 和安装范围预演。获得用
 agpm install data/sql-check@1.2.0 --market HUB --agent codex --scope user --dry-run
 agpm export data/test-plan@1.0.0 --market HUB
 
+DSH 插件（type 为 dsh）需 agpm 0.13.0 或以上版本，仅支持个人配置。先核对用户指定的 desktop 或 web，命令中的配置必须一致。Desktop 需先启动过一次。变更前提示用户保存工作并完全退出对应的应用或停止对应的 Web 进程。插件能在 DSH 宿主进程中执行代码，请先预演，展示来源、整包依赖、目标和风险，等用户确认信任并同意注册后再安装。维护时沿用原配置。在 DSH 内另行核对服务和实际加载。见 /guide.html#dsh。
+
+agpm install data/ai-workflow@4.0.0 --market HUB --agent dsh --scope user --dsh-profile desktop --dry-run
+
 ## 4. 上传本地 Skill
 
 已有发布授权就跳过登录。仅在未登录、会话失效或缺少发布授权时，交给用户本人在终端运行并核对账号、设备码和权限。重新登录会替换本机该市场的当前会话。上传无需申请资源权限管理授权。不要索取凭据。远程终端可追加 --no-browser。

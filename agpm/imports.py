@@ -2,7 +2,7 @@
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tempfile
@@ -11,6 +11,7 @@ import zipfile
 
 from .package import (archive, canonical, DOCUMENTS, document_text, MAX_ARCHIVE, RESOURCE_TYPES,
                       validate_inputs, validate_name, skill_header, executables)
+from .dsh_manifest import distributable, validate_dsh
 
 
 def remote_snapshot(url, ref):
@@ -47,8 +48,25 @@ def remote_snapshot(url, ref):
     return data, {"kind": "remote", "name": remote, "commit": commit, "ref": ref.strip()}
 
 
+def _manifest(data):
+    if data and len(data) <= 65536:
+        try:
+            meta = json.loads(data)
+            canonical(meta)
+            if isinstance(meta, dict) and meta.get("type") in RESOURCE_TYPES:
+                return meta
+        except (ValueError, RecursionError):
+            pass
+    return {}
+
+
 def folder_files(files, folder):
     prefix = folder + "/" if folder else ""
+    # A DSH package owns its nested plugins and shared files. Always choose
+    # the layout from the original archive, including when submitting a preview.
+    if _manifest(files.get(prefix + "plugin.json")).get("type") == "dsh":
+        return {key[len(prefix):]: value for key, value in files.items()
+                if key.startswith(prefix) and distributable(key[len(prefix):])}
     nested = {key.rpartition("/")[0] + "/" for key in files
               if key.startswith(prefix) and "/" in key[len(prefix):]
               and key.rsplit("/", 1)[-1] in ("SKILL.md", "plugin.json")}
@@ -61,18 +79,13 @@ def candidates(files):
                       if key.rsplit("/", 1)[-1] in ("SKILL.md", "plugin.json")})
     if not folders:
         raise ValueError("未发现 SKILL.md 或 plugin.json，请检查仓库分支或 ZIP 文件")
-    choices = []
+    choices, dsh_roots = [], []
     for folder in folders:
         prefix = folder + "/" if folder else ""
-        manifest = files.get(prefix + "plugin.json")
-        meta = None
-        if manifest and len(manifest) <= 65536:
-            try:
-                meta = json.loads(manifest)
-                canonical(meta)
-            except (ValueError, RecursionError):
-                meta = None
-        if not isinstance(meta, dict) or meta.get("type") not in RESOURCE_TYPES:
+        if prefix.startswith(tuple(dsh_roots)):
+            continue
+        meta = _manifest(files.get(prefix + "plugin.json"))
+        if not meta:
             skill = files.get(prefix + "SKILL.md")
             if not skill:
                 continue
@@ -85,6 +98,10 @@ def candidates(files):
         if meta["type"] == "skill" and skill_header(files.get(prefix + "SKILL.md", b""))["name"] != meta["name"]:
             raise ValueError("SKILL.md 的 name 必须与清单名称一致")
         selected = folder_files(files, folder)
+        if meta["type"] == "dsh":
+            validate_dsh(meta, selected)
+            # Nested manifests belong to this DSH resource, not separate import candidates.
+            dsh_roots.append(prefix)
         if meta["type"] in DOCUMENTS:
             document_text(selected, meta["type"])
             paths = ["plugin.json", DOCUMENTS[meta["type"]]]
@@ -101,10 +118,27 @@ def select_folder(data, folder):
     prefix = folder + "/" if folder else ""
     if prefix + "SKILL.md" not in files and prefix + "plugin.json" not in files:
         raise ValueError("插件目录无效")
+    if any(_manifest(files.get(str(parent / "plugin.json"))).get("type") == "dsh"
+           for parent in PurePosixPath(folder).parents):
+        raise ValueError("请选择 DSH 组合包的根目录")
+    return _pack(folder_files(files, folder), executables(data, prefix), prefix)
+
+
+def sync_dsh_manifest(data, manifest, files):
+    """Keep the downloaded ZIP reusable even after edits in the publication form."""
+    current = canonical(manifest)
+    if len(current) > 65536:
+        raise ValueError("DSH 清单超过 64 KiB")
+    if canonical(_manifest(files.get("plugin.json"))) == current:
+        return data, files
+    content = _pack({**files, "plugin.json": current}, executables(data))
+    return content, archive(content)
+
+
+def _pack(files, modes, prefix=""):
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as bundle:
-        modes = executables(data, prefix)
-        for path, content in folder_files(files, folder).items():
+        for path, content in files.items():
             info = zipfile.ZipInfo(path)
             info.external_attr = (0o700 if prefix + path in modes else 0o600) << 16
             bundle.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED)
