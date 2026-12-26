@@ -41,6 +41,39 @@ class GitHubAuth(unittest.IsolatedAsyncioTestCase):
                     providers(origin)
         self.assertNotIn(SETTINGS["AGPM_GITHUB_CLIENT_SECRET"], repr(self.github))
 
+    async def test_linuxdo_backchannel_is_fixed_and_does_not_move_browser_or_github(self):
+        with patch.dict(os.environ, dict(SETTINGS, AGPM_LINUXDO_BACKCHANNEL="alternate"), clear=True):
+            oauth = providers(ORIGIN)[1]
+            self.assertEqual(oauth["github"], self.github)
+            linuxdo = oauth["linuxdo"]
+            self.assertEqual(linuxdo.authorize_url, "https://connect.linux.do/oauth2/authorize")
+            for value in ("", "https://example.test", "other"):
+                with patch.dict(os.environ, AGPM_LINUXDO_BACKCHANNEL=value), self.assertRaises(RuntimeError):
+                    providers(ORIGIN)
+
+        calls = []
+
+        def respond(request):
+            calls.append((request.method, str(request.url)))
+            if request.method == "POST":
+                return httpx.Response(200, json={"access_token": "fixture"})
+            return httpx.Response(200, json={"id": 17, "active": True})
+
+        with transport(respond):
+            identity = await linuxdo.authenticate("code", ORIGIN + "/api/auth/linuxdo/callback")
+        self.assertEqual(identity.handle, "linuxdo:17")
+        self.assertEqual(calls, [("POST", "https://connect.linuxdo.org/oauth2/token"),
+                                 ("GET", "https://connect.linuxdo.org/api/user")])
+        calls.clear()
+
+        def redirect(request):
+            calls.append((request.method, str(request.url)))
+            return httpx.Response(307, headers={"Location": "https://example.test/"})
+
+        with transport(redirect), self.assertRaises(ProviderUnavailable):
+            await linuxdo.authenticate("code", ORIGIN + "/api/auth/linuxdo/callback")
+        self.assertEqual(calls, [("POST", "https://connect.linuxdo.org/oauth2/token")])
+
     def test_pkce_and_minimal_access(self):
         # RFC 7636 Appendix B.
         verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"

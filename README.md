@@ -114,8 +114,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.14.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.14.0.tgz"
+cp ./agent-plugin-market-0.15.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.15.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
@@ -300,6 +300,7 @@ agpm push data/glossary@1.1.0 --base-version 1.0.0 --release-notes "补充常用
 
 - 公司 SSO 通过 `AGPM_SSO_HOST` 启用。填 SSO 主机名或主机加端口，市场以 HTTPS 请求 `/api/login`。
 - Linux DO Connect 通过 `AGPM_LINUXDO_CLIENT_ID` 和 `AGPM_LINUXDO_CLIENT_SECRET` 启用。在 [Linux DO Connect](https://wiki.linux.do/Community/LinuxDoConnect) 注册回调 `https://<市场域名>/api/auth/linuxdo/callback`，并设置同一 HTTPS `AGPM_ORIGIN`。可与公司 SSO 并用。管理员以 Linux DO 的稳定账号标识 `linuxdo:<id>` 添加成员，市场顶部会显示该标识。
+- Linux DO 的 `AGPM_LINUXDO_BACKCHANNEL` 默认使用 `primary`。服务器无法访问主域名时，可设为 `alternate`，让令牌交换和用户资料请求走[官方备用接口](https://linux.do/t/topic/1144530) `connect.linuxdo.org`。浏览器仍访问 `connect.linux.do`，回调地址不变。配置不接受自定义域名，切换后需重启对应服务。
 - GitHub 使用独立的 [OAuth App](https://github.com/settings/applications/new)，回调为 `https://<市场域名>/api/auth/github/callback`。同时配置 `AGPM_GITHUB_CLIENT_ID` 和 `AGPM_GITHUB_CLIENT_SECRET`。登录使用 PKCE S256，只需公开个人资料。若已有应用授予过其他权限，请新建仅用于登录的应用。使用稳定的 `github:<数字 ID>` 管理成员。
 - 两家 OAuth 可同时启用。将 `AGPM_ORIGIN` 设为实际 HTTPS 站点根地址，通过仅服务账号可读的环境文件加载凭据。反代保留 Origin，关闭回调查询参数日志。新账号须由管理员授权才能访问团队资源。
 - 多个入口共用同一库时，公网进程另设 `AGPM_AUTH_REALM=public`，不要加载内网试用账号。不同值隔离网页会话、设备授权、OAuth 登录请求和分享链接。账号、角色、已领取的资源授权和签名身份仍然共享。内网可不设此项以保留已有会话。更换值后需重新登录、重新生成链接，恢复旧值可能让未过期的旧凭证重新生效。所有入口要使用兼容的应用版本，升级和备份时统一停写。

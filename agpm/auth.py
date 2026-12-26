@@ -183,9 +183,13 @@ def providers(origin):
         passwords["local"] = LocalAccounts(dev)
     client_id, secret = oauth_credentials("LINUXDO", origin)
     if client_id:
-        base = "https://connect.linux.do"
+        # Only Linux DO's fixed server endpoints may receive credentials.
+        base = {"primary": "https://connect.linux.do", "alternate": "https://connect.linuxdo.org"}.get(
+            os.getenv("AGPM_LINUXDO_BACKCHANNEL", "primary"))
+        if not base:
+            raise RuntimeError("AGPM_LINUXDO_BACKCHANNEL must be primary or alternate")
         oauth["linuxdo"] = LinuxDO("linuxdo", "Linux DO", client_id, secret,
-                                   base + "/oauth2/authorize", base + "/oauth2/token",
+                                   "https://connect.linux.do/oauth2/authorize", base + "/oauth2/token",
                                    base + "/api/user", "user")
     client_id, secret = oauth_credentials("GITHUB", origin)
     if client_id:
