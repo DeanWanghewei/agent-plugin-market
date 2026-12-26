@@ -1,10 +1,12 @@
 """Authentication providers return verified identities. Market permissions live in the server."""
-from dataclasses import dataclass
+import base64
+from dataclasses import dataclass, field
+import hashlib
 import hmac
 import json
 import os
 import re
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -70,30 +72,43 @@ class OAuthProvider:
     id: str
     label: str
     client_id: str
-    client_secret: str
+    client_secret: str = field(repr=False)
     authorize_url: str
     token_url: str
     user_url: str
     scope: str
 
-    def authorization_url(self, redirect, state):
+    def authorization_url(self, redirect, state, **extra):
         return self.authorize_url + "?" + urlencode({
             "client_id": self.client_id, "redirect_uri": redirect, "state": state,
-            "response_type": "code", "scope": self.scope,
+            "response_type": "code", "scope": self.scope, **extra,
         })
 
     async def authenticate(self, code, redirect):
+        return await self._exchange({"code": code, "grant_type": "authorization_code", "redirect_uri": redirect},
+                                    auth=(self.client_id, self.client_secret))
+
+    async def _exchange(self, data, auth=None):
         async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
             try:
-                token = await client.post(self.token_url, data={
-                    "code": code, "grant_type": "authorization_code", "redirect_uri": redirect,
-                }, auth=(self.client_id, self.client_secret), headers={"Accept": "application/json"})
+                token = await client.post(self.token_url, data=data, auth=auth, headers={"Accept": "application/json"})
                 if token.status_code in (400, 401, 403):
                     raise CredentialsRejected
-                access_token = token.raise_for_status().json()["access_token"]
+                payload = token.raise_for_status().json()
+                # GitHub can return OAuth errors in an HTTP 200 response.
+                if "error" in payload:
+                    if payload["error"] in ("bad_verification_code", "invalid_grant", "access_denied"):
+                        raise CredentialsRejected
+                    raise ProviderUnavailable
+                if not self.scope and payload.get("scope", "") != "":
+                    # A previously authorized OAuth app may still have broader grants.
+                    raise CredentialsRejected
+                access_token = payload["access_token"]
                 if not isinstance(access_token, str) or not re.fullmatch(r"[\x21-\x7e]+", access_token):
                     raise ValueError
                 response = await client.get(self.user_url, headers={"Authorization": "Bearer " + access_token})
+                if response.status_code == 401:
+                    raise CredentialsRejected
                 profile = response.raise_for_status().json()
                 return self.identity_from_profile(profile)
             except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
@@ -114,8 +129,42 @@ class LinuxDO(OAuthProvider):
         return Identity(self.id, str(raw_id), f"{self.id}:{raw_id}", label)
 
 
+class GitHub(OAuthProvider):
+    def authorization_url(self, redirect, state, verifier):
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=")
+        return super().authorization_url(redirect, state, code_challenge=challenge.decode("ascii"),
+                                         code_challenge_method="S256")
+
+    async def authenticate(self, code, redirect, verifier):
+        if not isinstance(verifier, str) or not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier):
+            raise CredentialsRejected
+        return await self._exchange({"client_id": self.client_id, "client_secret": self.client_secret,
+                                     "code": code, "redirect_uri": redirect, "code_verifier": verifier})
+
+    def identity_from_profile(self, profile):
+        raw_id = profile["id"]
+        if type(raw_id) is not int or not 0 < raw_id < 10**30:
+            raise ValueError
+        label = str(profile.get("name") or profile.get("login") or raw_id)[:200]
+        return Identity(self.id, str(raw_id), f"{self.id}:{raw_id}", label)
+
+
 def valid_legacy_name(name):
     return isinstance(name, str) and bool(re.fullmatch(r"[^:\x00-\x1f]{1,100}", name)) and name == name.strip()
+
+
+def oauth_credentials(name, origin):
+    client_id = os.getenv(f"AGPM_{name}_CLIENT_ID", "")
+    secret = os.getenv(f"AGPM_{name}_CLIENT_SECRET", "")
+    if client_id or secret:
+        try:
+            url = urlsplit(origin)
+            if (not client_id.strip() or not secret.strip() or url.scheme != "https" or not url.hostname
+                    or url.username is not None or url.port == 0 or origin != "https://" + url.netloc):
+                raise ValueError
+        except ValueError:
+            raise RuntimeError(f"{name} requires client credentials and an HTTPS AGPM_ORIGIN") from None
+    return client_id, secret
 
 
 def providers(origin):
@@ -132,13 +181,15 @@ def providers(origin):
         if not isinstance(dev, dict) or any(not valid_legacy_name(k) or not isinstance(v, str) or not v for k, v in dev.items()):
             raise RuntimeError("Invalid development accounts")
         passwords["local"] = LocalAccounts(dev)
-    client_id = os.getenv("AGPM_LINUXDO_CLIENT_ID", "")
-    secret = os.getenv("AGPM_LINUXDO_CLIENT_SECRET", "")
-    if client_id or secret:
-        if not client_id or not secret or not origin.startswith("https://"):
-            raise RuntimeError("Linux DO requires client credentials and an HTTPS AGPM_ORIGIN")
+    client_id, secret = oauth_credentials("LINUXDO", origin)
+    if client_id:
         base = "https://connect.linux.do"
         oauth["linuxdo"] = LinuxDO("linuxdo", "Linux DO", client_id, secret,
-                                         base + "/oauth2/authorize", base + "/oauth2/token",
-                                         base + "/api/user", "user")
+                                   base + "/oauth2/authorize", base + "/oauth2/token",
+                                   base + "/api/user", "user")
+    client_id, secret = oauth_credentials("GITHUB", origin)
+    if client_id:
+        oauth["github"] = GitHub("github", "GitHub", client_id, secret,
+                                 "https://github.com/login/oauth/authorize", "https://github.com/login/oauth/access_token",
+                                 "https://api.github.com/user", "")
     return passwords, oauth

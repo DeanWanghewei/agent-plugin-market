@@ -577,9 +577,13 @@ def check_agent_entry(page):
     page.route("**/*", fixture)
     page.route("**/api/me", lambda route: route.fulfill(status=401))
     page.route("**/api/auth/providers", lambda route: route.fulfill(
-        json=[dict(id="example", label="Example", method="oauth")]))
+        json=[dict(id="linuxdo", label="Linux DO", method="oauth"), dict(id="github", label="GitHub", method="oauth")]))
     page.goto("https://hub.test/")
-    expect(page.locator("a.oauth")).to_be_visible()
+    for provider, name in (("linuxdo", "Linux DO"), ("github", "GitHub")):
+        login = page.get_by_role("link", name=f"使用 {name} 登录")
+        expect(login).to_be_visible()
+        expect(login).to_have_attribute("href", f"/api/auth/{provider}/start?device=false")
+    expect(page.locator("#login")).to_have_count(0)
     hint = page.locator("#agentHint")
     expect(hint).to_be_in_viewport()
     expect(hint).to_contain_text("agpm --version")

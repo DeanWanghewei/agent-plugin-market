@@ -36,6 +36,10 @@ ROOT = Path(os.getenv("AGPM_DATA", ".var")).resolve()
 ROOT.mkdir(mode=0o700, exist_ok=True, parents=True)
 DB = ROOT / "market.sqlite3"
 ORIGIN = os.getenv("AGPM_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
+AUTH_REALM = os.getenv("AGPM_AUTH_REALM")
+if AUTH_REALM is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", AUTH_REALM):
+    raise RuntimeError("Invalid AGPM_AUTH_REALM")
+AUTH_PREFIX = AUTH_REALM + ":" if AUTH_REALM else ""
 PASSWORDS, OAUTH = providers(ORIGIN)
 ADMINS = {name.strip() for name in os.getenv("AGPM_SUPER_ADMINS", "").split(",") if name.strip()}
 SOURCES = json.loads(os.getenv("AGPM_SOURCES", "{}"))
@@ -202,7 +206,8 @@ def record_request(bucket, limit):
 
 
 def token_hash(token):
-    return digest(token.encode())
+    # Namespace the stored key. Legacy servers only look up bare digests.
+    return AUTH_PREFIX + digest(token.encode())
 
 
 def issue(db, user, kind, label=""):
@@ -316,6 +321,10 @@ def callback_url(provider):
     return f"{ORIGIN}/api/auth/{provider}/callback"
 
 
+def oauth_state_hash(state, verifier):
+    return token_hash(state + ":" + verifier if verifier else state)
+
+
 @app.get("/api/auth/{provider}/start")
 def oauth_start(provider: str, request: Request, device: bool = False):
     rate(request, "oauth_start", 20)
@@ -323,12 +332,20 @@ def oauth_start(provider: str, request: Request, device: bool = False):
     if not adapter:
         raise HTTPException(404)
     state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(32) if provider == "github" else ""
+    redirect = callback_url(provider)
+    url = (adapter.authorization_url(redirect, state, verifier) if verifier
+           else adapter.authorization_url(redirect, state))
     with database(write=True) as db:
         db.execute("DELETE FROM oauth_states WHERE expires<=?", (time.time(),))
-        db.execute("INSERT INTO oauth_states VALUES (?,?,?,?)", (token_hash(state), provider, device, time.time() + 300))
-    response = RedirectResponse(adapter.authorization_url(callback_url(provider), state), status_code=302)
+        db.execute("INSERT INTO oauth_states VALUES (?,?,?,?)",
+                   (oauth_state_hash(state, verifier), provider, device, time.time() + 300))
+    response = RedirectResponse(url, status_code=302)
     response.set_cookie("agpm_oauth_state", state, max_age=300, secure=True, httponly=True,
                         samesite="lax", path="/api/auth/")
+    if verifier:
+        response.set_cookie("agpm_github_verifier", verifier, max_age=300, secure=True, httponly=True,
+                            samesite="lax", path="/api/auth/github/")
     return response
 
 
@@ -339,17 +356,21 @@ async def oauth_callback(provider: str, request: Request, state: str = "", code:
     if not adapter:
         raise HTTPException(404)
     cookie = request.cookies.get("agpm_oauth_state", "")
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{43}", state) or not hmac.compare_digest(state, cookie):
+    verifier = request.cookies.get("agpm_github_verifier", "") if provider == "github" else ""
+    if (not re.fullmatch(r"[a-zA-Z0-9_-]{43}", state) or not hmac.compare_digest(state.encode(), cookie.encode())
+            or (provider == "github" and not re.fullmatch(r"[a-zA-Z0-9_-]{43}", verifier))):
         raise HTTPException(400, "登录请求已失效，请重新发起登录")
     with database(write=True) as db:
         row = db.execute("DELETE FROM oauth_states WHERE hash=? AND provider=? AND expires>? RETURNING device",
-                         (token_hash(state), provider, time.time())).fetchone()
+                         (oauth_state_hash(state, verifier), provider, time.time())).fetchone()
     if row is None:
         raise HTTPException(400, "登录请求已失效，请重新发起登录")
     if not code or len(code) > 1024:
         raise HTTPException(400, "未完成账号授权")
     try:
-        identity = await adapter.authenticate(code, callback_url(provider))
+        redirect = callback_url(provider)
+        identity = (await adapter.authenticate(code, redirect, verifier) if verifier
+                    else await adapter.authenticate(code, redirect))
     except CredentialsRejected:
         raise HTTPException(401, "账号授权失败") from None
     except ProviderUnavailable:
@@ -357,6 +378,9 @@ async def oauth_callback(provider: str, request: Request, state: str = "", code:
     response = RedirectResponse("/#device" if row["device"] else "/", status_code=303)
     response.headers["Referrer-Policy"] = "no-referrer"
     response.delete_cookie("agpm_oauth_state", path="/api/auth/", secure=True, httponly=True, samesite="lax")
+    if verifier:
+        response.delete_cookie("agpm_github_verifier", path="/api/auth/github/", secure=True, httponly=True,
+                               samesite="lax")
     web_session(identity, response)
     return response
 
@@ -380,16 +404,18 @@ def sessions(request: Request):
     with database() as db:
         user = actor(db, request, web=True)
         return [dict(row) for row in db.execute(
-            "SELECT hash AS id,label,expires,kind FROM sessions WHERE user=? AND kind!='web' AND expires>?",
-            (user, time.time()))]
+            """SELECT substr(hash, instr(hash, ':') + 1) AS id,label,expires,kind FROM sessions
+               WHERE user=? AND kind!='web' AND expires>? AND substr(hash, 1, instr(hash, ':'))=?""",
+            (user, time.time(), AUTH_PREFIX))]
 
 
 @app.delete("/api/sessions/{session_id}")
 def revoke_session(request: Request, session_id: str):
     with database(write=True) as db:
         user = actor(db, request, web=True)
-        if not db.execute("DELETE FROM sessions WHERE user=? AND kind!='web' AND hash=?",
-                          (user, session_id)).rowcount:
+        if not re.fullmatch(r"[a-f0-9]{64}", session_id) or not db.execute(
+                "DELETE FROM sessions WHERE user=? AND kind!='web' AND hash=?",
+                (user, AUTH_PREFIX + session_id)).rowcount:
             raise HTTPException(404)
     return {"ok": True}
 

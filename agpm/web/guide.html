@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>文档中心 · Agent Hub</title>
 <script src="/theme.js"></script>
-<link rel="stylesheet" href="/style.css?v=0.13.0">
+<link rel="stylesheet" href="/style.css?v=0.14.0">
 </head>
 <body class="guide">
 <div class="top"><header class="wide spread"><a class="brand" href="/">Agent Hub</a><div class="row"><details class="menu theme-picker"></details><a href="/">返回市场 →</a></div></header></div>
@@ -69,8 +69,8 @@ agpm access set team/demo --scope team</pre>
 <p>macOS 或 Linux 需要 Node.js 18+、Python 3.11+、venv 和 pip。在客户端弹窗选择 npm 并下载同版本安装包，按上文核对页面 SHA-256 后，在下载目录执行以下命令。首次运行会安装 Python 依赖。可用 AGPM_PYTHON 指定解释器，内网可设置可信的 PIP_INDEX_URL，离线需设置 PIP_NO_INDEX=1 和 PIP_FIND_LINKS 指向备齐依赖的目录。</p>
 <pre>client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.13.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.13.0.tgz"
+cp ./agent-plugin-market-0.14.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.14.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 agpm --version
 agpm doctor</pre>
@@ -89,6 +89,7 @@ agpm list --all</pre>
 <p>第一项自动成为默认市场。单次命令用 <code>--market</code> 指定别名或已注册地址，优先于 AGPM_MARKET、AGPM_ORIGIN 和默认选择。旧版设置过 AGPM_ORIGIN 的用户可先执行 <code>unset AGPM_ORIGIN</code>。Tailscale 的 HTTP 地址需显式加 <code>--tailnet</code>。</p>
 <p>移除前先卸载这个市场的插件，再依次运行 <code>agpm logout --market lab</code> 和 <code>agpm market remove lab</code>。同名插件如果写入同一 Agent 目录会提示冲突，可换项目范围或先卸载旧来源。</p></section>
 <section id="device"><h2>设备授权与登录</h2>
+<p>如果站点启用了 Linux DO 或 GitHub，选择对应按钮并在授权页确认。两种登录分别对应 <code>linuxdo:数字ID</code> 和 <code>github:数字ID</code>。即使昵称相同，账号和团队权限也各自独立。首次登录后，把页面显示的账号标识交给团队管理员添加。授权 CLI 时请在命令指定的市场完成登录。</p>
 <p>运行 <code>agpm login --market work</code>，客户端会打开默认浏览器。已登录时核对终端设备码、账号、设备和权限，点击<b>确认授权</b>，浏览器会自动回到本机完成登录。未登录时先登录账号。请只确认你自己发起的请求。</p>
 <p>网页和 CLI 各自保持登录，连续 30 天未使用才过期，使用时自动续期。可随时在个人菜单的「已授权设备」撤销 CLI 会话。各市场单独登录和退出。</p>
 <p>浏览器回调超时后请按终端提示使用新设备码。远程终端可直接运行 <code>agpm login --market work --no-browser</code>，在头像菜单选择「授权 CLI」，输入终端显示的 8 位设备码。仅本次授权请求限 5 分钟完成。</p>

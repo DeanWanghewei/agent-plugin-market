@@ -114,8 +114,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.13.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.13.0.tgz"
+cp ./agent-plugin-market-0.14.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.14.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
@@ -300,6 +300,9 @@ agpm push data/glossary@1.1.0 --base-version 1.0.0 --release-notes "补充常用
 
 - 公司 SSO 通过 `AGPM_SSO_HOST` 启用。填 SSO 主机名或主机加端口，市场以 HTTPS 请求 `/api/login`。
 - Linux DO Connect 通过 `AGPM_LINUXDO_CLIENT_ID` 和 `AGPM_LINUXDO_CLIENT_SECRET` 启用。在 [Linux DO Connect](https://wiki.linux.do/Community/LinuxDoConnect) 注册回调 `https://<市场域名>/api/auth/linuxdo/callback`，并设置同一 HTTPS `AGPM_ORIGIN`。可与公司 SSO 并用。管理员以 Linux DO 的稳定账号标识 `linuxdo:<id>` 添加成员，市场顶部会显示该标识。
+- GitHub 使用独立的 [OAuth App](https://github.com/settings/applications/new)，回调为 `https://<市场域名>/api/auth/github/callback`。同时配置 `AGPM_GITHUB_CLIENT_ID` 和 `AGPM_GITHUB_CLIENT_SECRET`。登录使用 PKCE S256，只需公开个人资料。若已有应用授予过其他权限，请新建仅用于登录的应用。使用稳定的 `github:<数字 ID>` 管理成员。
+- 两家 OAuth 可同时启用。将 `AGPM_ORIGIN` 设为实际 HTTPS 站点根地址，通过仅服务账号可读的环境文件加载凭据。反代保留 Origin，关闭回调查询参数日志。新账号须由管理员授权才能访问团队资源。
+- 多个入口共用同一库时，公网进程另设 `AGPM_AUTH_REALM=public`，不要加载内网试用账号。不同值隔离网页会话、设备授权、OAuth 登录请求和分享链接。账号、角色、已领取的资源授权和签名身份仍然共享。内网可不设此项以保留已有会话。更换值后需重新登录、重新生成链接，恢复旧值可能让未过期的旧凭证重新生效。所有入口要使用兼容的应用版本，升级和备份时统一停写。
 - 各登录适配器返回 `Identity(provider, subject, handle, label)`。`provider + subject` 在 `identities` 表中映射到本地用户，显示名仅用于展示。适配器实现账号密码校验，或 OAuth 跳转和回调校验，再注册到 [agpm/auth.py](agpm/auth.py)。会话、市场权限和 CLI 设备授权由市场统一管理，同名账号不会自动合并。
 - 部署时关闭本机试用账号，通过 HTTPS 反向代理访问。配置 `AGPM_SUPER_ADMINS` 为逗号分隔的本地账号标识。先让首位管理员登录，再创建团队。用 `uvicorn agpm.server:app --no-access-log` 启动，反向代理同样关闭 OAuth 回调的查询参数日志。
 - 单机部署用一个应用进程和持久化 `AGPM_DATA`。数据库含私有制品和账号会话。签名私钥默认保存在 `AGPM_DATA/signing.key`，以运行用户身份单独保管和备份。正式部署可通过 `AGPM_SIGNING_KEY_FILE` 指向当前用户独占的 32 字节 Ed25519 原始私钥文件，权限 0600 或 0400。首次升级自动迁移旧库密钥，公钥不变。历史备份和日志文件仍可能包含旧密钥，仍须保护。恢复数据库时一并恢复匹配的密钥。
