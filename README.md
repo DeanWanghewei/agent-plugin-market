@@ -1,6 +1,16 @@
 # Agent Hub
 
-团队内部的 Agent 资源市场，支持 Skill、MCP、DeepSeek Harness（DSH）插件、角色、提示词、规则、智能体、工作流和智能体团队。当前版本可单机运行，包含 Web 市场、公司 SSO 适配、团队及成员管理、ZIP 与登记 Git 源提交、多人共同维护资源、CLI 推送、所有者自主发布、签名分发、热门排序、评论和安装看板，以及面向不同 Agent 的 `agpm` 客户端。
+**[打开资源市场 · hub.wangzipei.cn](https://hub.wangzipei.cn/)**　[B 站演示（约 70 秒）](https://www.bilibili.com/video/BV1wU2LzUEqp/)　[使用指南（免登录）](https://hub.wangzipei.cn/guide.html)　[单机部署](deploy/README.md)
+
+Agent Hub 帮团队集中管理 Skill、MCP 服务和 DeepSeek Harness（DSH）插件。选一个资源，比较两个版本改了哪些文件，指定安装到当前项目，再把同一份资源分享给其他团队。
+
+登录市场后，在「全部资源」里按名称或标签搜索。你能看到平台公开资源和已获授权的内容。第一次使用可参照[客户端安装步骤](https://hub.wangzipei.cn/guide.html#install)。
+
+[![Agent Hub 资源市场，展示发布简报、知识库检索和开源快报三项示例资源](https://raw.githubusercontent.com/DeanWanghewei/agent-plugin-market/main/docs/market-preview.png)](https://hub.wangzipei.cn/)
+
+*上图使用示例数据。点击图片进入在线市场。*
+
+市场还支持角色、提示词、规则、智能体、工作流和智能体团队。可通过 ZIP、登记的 Git 源或 `agpm` 客户端提交资源，多人共同维护，由所有者发布。单机部署支持公司 SSO、团队与成员管理、签名分发、热门排序、评论和安装看板。
 
 ## 团队与访问范围
 
@@ -114,8 +124,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.15.0.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.15.0.tgz"
+cp ./agent-plugin-market-0.15.1.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.15.1.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
