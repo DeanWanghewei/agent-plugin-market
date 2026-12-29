@@ -91,11 +91,20 @@ def build_parser():
     def scoped(name, description, example, notes=""):
         return command(name, description, example, notes, parents=[selector])
 
-    signin = scoped("login", "在本机终端授权登录", "login --market work",
-                    "浏览器无法打开时用 --no-browser 手动授权。登录后用 agpm whoami 核对账号。")
+    signin = command("login", "在本机终端授权登录", "login --market work",
+                     "浏览器无法打开时用 --no-browser 手动授权。登录后用 agpm whoami 核对账号。",
+                     parents=[selector], allow_abbrev=False)
     signin.add_argument("--publish", action="store_true", help="申请发布权限，供创建、更新或提交共同维护版本使用")
     signin.add_argument("--manage-access", action="store_true", help="申请管理本人资源范围和撤销分享，可同时指定 --publish")
+    signin.add_argument("--delete", action="store_true", help="申请永久删除本人资源或版本，可与发布和范围管理权限组合")
     signin.add_argument("--no-browser", action="store_true", help="使用设备码手动授权")
+
+    delete = command("delete", "从市场永久删除本人资源或指定版本", "delete team/demo@1.0.0",
+                     "先运行 agpm login --delete。删除整个资源用 agpm delete team/demo --all。已安装的本地副本保留。",
+                     parents=[selector], allow_abbrev=False)
+    delete.add_argument("plugin", metavar="tenant/name[@version]", help="明确指定来源团队、资源标识和要删除的版本")
+    delete.add_argument("--all", action="store_true", help="删除整个资源、全部版本和分享，不能同时指定版本号")
+    delete.add_argument("--yes", action="store_true", help="确认永久删除并跳过交互提示，非交互时必填")
 
     access = subcommands(scoped("access", "管理本人资源的基础权限", "access get team/demo",
                                 "先运行 agpm login --manage-access。范围覆盖所有在架和后续版本。"), "operation")

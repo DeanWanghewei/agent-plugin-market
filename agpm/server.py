@@ -21,7 +21,7 @@ import zipfile
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
-from . import __version__, updates, access, teams, sharing, activity
+from . import __version__, updates, access, teams, sharing, activity, deletion
 from .client_package import build_client
 from .native import TARGETS, filename, read_client
 from .release_compare import compare
@@ -110,6 +110,7 @@ with database() as db:
 
     access.migrate(db)
     activity.migrate(db)
+    deletion.migrate(db)
 
 with database(write=True) as db:
     access.migrate_maintainers(db)
@@ -117,6 +118,8 @@ with database(write=True) as db:
         db.execute("ALTER TABLE devices ADD COLUMN can_push INTEGER NOT NULL DEFAULT 0")
     for table, column, definition in (("releases", "base_version", "TEXT"),
                                       ("sessions", "label", "TEXT DEFAULT ''"),
+                                      ("sessions", "can_delete", "INTEGER NOT NULL DEFAULT 0"),
+                                      ("devices", "can_delete", "INTEGER NOT NULL DEFAULT 0"),
                                       ("devices", "manage_access", "INTEGER NOT NULL DEFAULT 0"),
                                       ("devices", "proof", "TEXT"),
                                       ("devices", "denied", "INTEGER DEFAULT 0")):
@@ -136,7 +139,7 @@ class BodyLimit:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["method"] not in ("POST", "PUT"):
+        if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "DELETE"):
             return await self.app(scope, receive, send)
         upload = re.fullmatch(r"/api/t/[^/]+/(preview|(?:v2/)?(?:push|releases))", scope["path"])
         maximum = MAX_ARCHIVE + 262144 if upload else 65536
@@ -210,20 +213,20 @@ def token_hash(token):
     return AUTH_PREFIX + digest(token.encode())
 
 
-def issue(db, user, kind, label=""):
+def issue(db, user, kind, label="", *, can_delete=False):
     if not access.enabled(db,user):
         raise HTTPException(403,"账号已停用")
     db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
     token = secrets.token_urlsafe(32)
-    db.execute("INSERT INTO sessions(hash,user,kind,expires,label) VALUES (?,?,?,?,?)",
-               (token_hash(token), user, kind, time.time() + SESSION_TTL, label))
+    db.execute("INSERT INTO sessions(hash,user,kind,expires,label,can_delete) VALUES (?,?,?,?,?,?)",
+               (token_hash(token), user, kind, time.time() + SESSION_TTL, label, can_delete))
     return token
 
 
 DIRECT_PUBLISH = ("cli-release", "cli-release-access")
 
 
-def actor(db, request, web=False, push=False, manage_access=False):
+def actor(db, request, web=False, push=False, manage_access=False, delete=False):
     auth = request.headers.get("authorization", "")
     token = auth[7:] if auth.startswith("Bearer ") else request.cookies.get("agpm_session", "")
     row = db.execute("SELECT * FROM sessions WHERE hash=? AND expires>?", (token_hash(token), time.time())).fetchone()
@@ -231,6 +234,8 @@ def actor(db, request, web=False, push=False, manage_access=False):
         raise HTTPException(401, "请登录")
     if web and row["kind"] != "web":
         raise HTTPException(403, "请使用浏览器")
+    if delete and row["kind"] != "web" and (not row["can_delete"] or not auth.startswith("Bearer ")):
+        raise HTTPException(403, "请运行 agpm login --delete 并授权设备")
     if manage_access and row["kind"] != "web" and (
             row["kind"] not in ("cli-access", "cli-release-access") or not auth.startswith("Bearer ")):
         raise HTTPException(403, "请运行 agpm login --manage-access 并授权设备")
@@ -404,7 +409,7 @@ def sessions(request: Request):
     with database() as db:
         user = actor(db, request, web=True)
         return [dict(row) for row in db.execute(
-            """SELECT substr(hash, instr(hash, ':') + 1) AS id,label,expires,kind FROM sessions
+            """SELECT substr(hash, instr(hash, ':') + 1) AS id,label,expires,kind,can_delete FROM sessions
                WHERE user=? AND kind!='web' AND expires>? AND substr(hash, 1, instr(hash, ':'))=?""",
             (user, time.time(), AUTH_PREFIX))]
 
@@ -647,13 +652,14 @@ def grant_admin(tenant: str, request: Request, body: dict):
 def device_start(request: Request, body: dict):
     rate(request, "device", 15)
     manage = body.get("manage_access") is True
+    delete = body.get("can_delete") is True
     name, token, code = field(body, "name", 100), secrets.token_urlsafe(32), secrets.token_hex(4).upper()
     with database(write=True) as db:
         db.execute("DELETE FROM devices WHERE expires <= ?", (time.time(),))
-        db.execute("INSERT INTO devices(token,code,name,expires,can_push,manage_access) VALUES (?,?,?,?,?,?)",
-                   (token_hash(token), token_hash(code), name, time.time() + 300, int(body.get("publish") is True), manage))
+        db.execute("INSERT INTO devices(token,code,name,expires,can_push,manage_access,can_delete) VALUES (?,?,?,?,?,?,?)",
+                   (token_hash(token), token_hash(code), name, time.time() + 300, body.get("publish") is True, manage, delete))
     return {"device_code": token, "user_code": code, "interval": 3, "verification_uri": ORIGIN + "/#device",
-            "loopback": True, "manage_access": manage}
+            "loopback": True, "manage_access": manage, "can_delete": delete}
 
 
 @app.post("/api/device/approve")
@@ -670,24 +676,28 @@ def device_approve(request: Request, body: dict):
         user = actor(db, request, web=True)
         if "account" in body and body["account"] != user:
             raise HTTPException(409, "浏览器登录账号已改变，请刷新后重新授权")
-        row = db.execute("SELECT name,can_push,manage_access FROM devices WHERE code=? AND expires>? AND user IS NULL AND denied=0", (code, time.time())).fetchone()
+        row = db.execute("""SELECT name,can_push,manage_access,can_delete FROM devices
+                            WHERE code=? AND expires>? AND user IS NULL AND denied=0""", (code, time.time())).fetchone()
         if not row:
             raise HTTPException(404, "设备码已失效")
         if action == "deny":
             db.execute("UPDATE devices SET denied=1 WHERE code=?", (code,))
-        result = {"name": row["name"], "publish": bool(row["can_push"]), "manage_access": bool(row["manage_access"])}
+        result = {"name": row["name"], "publish": bool(row["can_push"]), "manage_access": bool(row["manage_access"]),
+                  "can_delete": bool(row["can_delete"])}
         if action == "approve":
             # Only an explicit confirmation in the new UI grants direct publication.
             scope = 2 if row["can_push"] and body.get("direct") is True else row["can_push"]
             if row["manage_access"] and (body.get("manage_access") is not True or scope == 1):
                 raise HTTPException(409, "请刷新页面并明确确认资源权限管理授权")
+            if row["can_delete"] and body.get("can_delete") is not True:
+                raise HTTPException(409, "请刷新页面并明确确认永久删除权限")
             proof = None
             if body.get("loopback") is True:
                 result["proof"] = secrets.token_urlsafe(32)
                 proof = token_hash(result["proof"])
             # A legacy approver can set user without confirming the new permission.
-            db.execute("UPDATE devices SET user=?,can_push=?,proof=?,manage_access=? WHERE code=?",
-                       (user, scope, proof, 2 if row["manage_access"] else 0, code))
+            db.execute("UPDATE devices SET user=?,can_push=?,proof=?,manage_access=?,can_delete=? WHERE code=?",
+                       (user, scope, proof, 2 * row["manage_access"], 2 * row["can_delete"], code))
         return result
 
 
@@ -712,12 +722,13 @@ def device_token(body: dict):
             return {"status": "pending"}
         db.execute("DELETE FROM devices WHERE token=?", (token,))
         kind = ("cli", "cli-publish", "cli-release")[row["can_push"]]
-        if row["manage_access"] not in (0, 2):
+        if row["manage_access"] not in (0, 2) or row["can_delete"] not in (0, 2):
             return {"status": "denied"}
         if row["manage_access"] == 2:
             kind = "cli-release-access" if row["can_push"] == 2 else "cli-access"
-        return {"status": "approved", "token": issue(db, row["user"], kind, row["name"]),
-                "manage_access": row["manage_access"] == 2}
+        delete = row["can_delete"] == 2
+        return {"status": "approved", "token": issue(db, row["user"], kind, row["name"], can_delete=delete),
+                "manage_access": row["manage_access"] == 2, "can_delete": delete}
 
 
 @app.get("/api/examples/issue-summary.zip")
@@ -772,10 +783,17 @@ def version_key(value):
     return tuple(map(int, value.split(".")))
 
 
-def suggest_version(rows):
-    reserved = {row["version"] for row in rows}
-    major, minor, patch = max((version_key(row["version"]) for row in rows if row["status"] != "rejected"),
-                              default=(1, 0, -1))
+def check_new_version(version, existing, deleted):
+    highest = max((row["version"] for row in (*existing, *deleted) if row["signed"]), key=version_key, default=None)
+    if highest and version_key(highest) >= version_key(version):
+        raise HTTPException(409, f"新版本必须高于已发布的历史版本 {highest}")
+
+
+def suggest_version(rows, deleted):
+    reserved = {row["version"] for row in (*rows, *deleted)}
+    candidates = [row["version"] for row in rows if row["status"] != "rejected"]
+    candidates.extend(row["version"] for row in deleted if row["signed"])
+    major, minor, patch = max(map(version_key, candidates), default=(1, 0, -1))
     patch += 1
     while f"{major}.{minor}.{patch}" in reserved:
         patch += 1
@@ -791,6 +809,10 @@ def authorize_submission(db, request, tenant, name, device):
             raise HTTPException(403, "创建资源请重新运行 agpm login --publish 确认发布权限")
         if membership not in ("admin", "publisher"):
             raise HTTPException(403, "只有发布者或团队管理员可以创建插件")
+        reserved = db.execute("""SELECT owner FROM deleted_releases WHERE tenant=? AND name=?
+                                 ORDER BY revision DESC LIMIT 1""", (tenant, name)).fetchone()
+        if reserved and reserved["owner"] != user:
+            raise HTTPException(409, "该标识已由原所有者保留，请更换资源标识")
     elif owner["owner"] == user:
         owner_role(db, tenant, user)
     elif not maintains(db, tenant, name, user):
@@ -850,7 +872,7 @@ def preview(tenant: str, request: Request, repository: str = Form(""), ref: str 
             if versions[name]:
                 audience = access.policy(db,tenant,name)
                 choice.update(scope=audience["scope"],revision=audience["revision"])
-                choice["suggestion"] = suggest_version(versions[name])
+                choice["suggestion"] = suggest_version(versions[name], deletion.history(db, tenant, name))
                 choice["current_version"] = published_version(versions[name])
                 choice["pending_version"] = pending_version(versions[name])
                 choice["owned"] = versions[name][0]["owner"] == user
@@ -994,10 +1016,14 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
         ).fetchone()[0] >= 50:
             raise HTTPException(429, "你的待确认版本已达 50 个，请联系资源所有者处理")
         status = "published" if direct else "pending"
+        # Use the canonical descriptor. Legacy raw manifests may repeat a JSON key.
         existing = db.execute(
-            "SELECT manifest,version,signature,status,base_version FROM releases WHERE tenant=? AND name=?", (tenant, name)
+            """SELECT json_extract(descriptor,'$.manifest.type') AS kind,version,signature<>'' AS signed,status
+               FROM releases WHERE tenant=? AND name=?""", (tenant, name)
         ).fetchall()
-        if existing and json.loads(existing[0]["manifest"])["type"] != metadata["type"]:
+        past = deletion.history(db, tenant, name)
+        history = existing or past
+        if history and history[0]["kind"] != metadata["type"]:
             raise HTTPException(409, "同一插件的类型不能改变")
         shared = db.execute("SELECT 1 FROM plugin_maintainers WHERE tenant=? AND name=?", (tenant, name)).fetchone()
         if shared or base_version:
@@ -1005,8 +1031,9 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
         pending = pending_version(existing)
         if pending:
             raise HTTPException(409, f"已有升级待确认（v{pending}），请在版本管理查看，处理后再提交")
-        if any(row["signature"] and version_key(row["version"]) >= version_key(version) for row in existing):
-            raise HTTPException(409, "新版本必须高于已发布的历史版本")
+        if past and not exists and not publication:
+            raise HTTPException(409, "资源已删除，请刷新或升级客户端后重新创建")
+        check_new_version(version, existing, past)
         if existing and not release_notes:
             raise HTTPException(422, "请填写本次更新说明。命令行请升级 agpm 并使用 --release-notes")
         signature = base64.b64encode(signing_key.sign(payload)).decode() if direct else ""
@@ -1015,7 +1042,8 @@ def submit(tenant, request, manifest, bundle, source, device, preview_token="", 
             if exists:
                 access.bump(db,tenant,name,user)
             else:
-                db.execute("INSERT INTO plugin_access VALUES(?,?,?,1,?,?)",(tenant,name,scope,user,time.time()))
+                initial = past[0]["revision"] + 1 if past else 1
+                db.execute("INSERT INTO plugin_access VALUES(?,?,?,?,?,?)",(tenant,name,scope,initial,user,time.time()))
             db.execute("INSERT INTO releases VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                        (tenant, name, version, manifest, payload.decode(), signature, content, user, status,
                         "所有者发布" if direct else "", time.time(), base_version))
@@ -1185,13 +1213,11 @@ def review(tenant: str, name: str, version: str, request: Request, body: dict):
                 access.check_revision(audience,body.get("revision"))
         if decision == "publish":
             check_references(db, tenant, json.loads(item["descriptor"])["manifest"],user)
+            versions = db.execute("""SELECT version,status,signature<>'' AS signed FROM releases
+                                     WHERE tenant=? AND name=?""", (tenant, name)).fetchall()
             if item["base_version"]:
-                check_base(db.execute("SELECT version,status FROM releases WHERE tenant=? AND name=?",
-                                      (tenant, name)), item["base_version"])
-            versions = db.execute("SELECT version FROM releases WHERE tenant=? AND name=? AND signature<>''",
-                                  (tenant, name))
-            if any(version_key(row["version"]) >= version_key(version) for row in versions):
-                raise HTTPException(409, "已有更高版本发布，请先驳回当前版本")
+                check_base(versions, item["base_version"])
+            check_new_version(version, versions, deletion.history(db, tenant, name))
             signature = base64.b64encode(signing_key.sign(item["descriptor"].encode())).decode()
         db.execute("UPDATE releases SET status=?, signature=?, review_note=? WHERE tenant=? AND name=? AND version=?",
                    (status, signature, note, tenant, name, version))
@@ -1403,7 +1429,7 @@ def read_document(tenant: str, name: str, version: str, request: Request, review
                 "SELECT 1 FROM plugin_owners WHERE tenant=? AND name=? AND owner=?", (tenant, name, user)).fetchone()):
             versions = db.execute("SELECT version,status FROM releases WHERE tenant=? AND name=?",
                                   (tenant, name)).fetchall()
-            result["suggestion"] = suggest_version(versions)
+            result["suggestion"] = suggest_version(versions, deletion.history(db, tenant, name))
         return result
 
 
@@ -1569,4 +1595,5 @@ def client_download():
 teams.register(app,database,actor,role,log,rate,field,ADMINS)
 activity.register(app,database,actor,ADMINS,version_key)
 sharing.register(app,database,actor,role,log,rate,field,token_hash,ORIGIN,version_key)
+deletion.register(app, database, actor, owner_role, hidden, log, version_key)
 app.mount("/", StaticFiles(directory=Path(__file__).resolve().parent / "web", html=True), name="web")

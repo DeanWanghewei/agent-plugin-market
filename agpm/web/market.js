@@ -596,6 +596,7 @@ async function show(next, adminView, reviewSource = tenant(), directoryState) {
       `<div class="line"><strong>${escape(item.label || "CLI")}</strong>
       · ${item.kind === "cli-release-access" ? "可创建和发布、管理本人资源范围" :
           item.kind === "cli-access" ? "可管理本人资源范围" : item.kind === "cli-release" ? "可创建和发布" : item.kind === "cli-publish" ? "可提交版本" : "可安装"}
+      ${item.can_delete ? " · 可永久删除本人资源或版本" : ""}
       · ${escape(new Date(item.expires * 1000).toLocaleString())} 到期，使用后自动续期
       <button data-revoke="${escape(item.id)}">撤销授权</button></div>`).join("") || "<p>没有有效的设备授权</p>");
     for (const button of $("drawer").querySelectorAll("[data-revoke]")) {
@@ -1775,14 +1776,16 @@ function device(pending = null) {
     if (!form.isConnected || !$("sheet").open || revision !== inspection) return;
     $("deviceInfo").innerHTML = `<div class="hint">设备 <b>${escape(entry.name)}</b> · ${escape(code)}<br>
       允许读取和安装本人有权限的资源${entry.publish ? "，以及按团队权限创建资源、直接发布本人资源和提交共同维护的版本" : ""}。
-      ${entry.manage_access ? "<strong>允许更改本人资源全部在架及后续版本的范围，包括平台公开、关闭链接和撤销团队授权、个人授权及邀请。</strong>" : ""}</div>
+      ${entry.manage_access ? "<strong>允许更改本人资源全部在架及后续版本的范围，包括平台公开、关闭链接和撤销团队授权、个人授权及邀请。</strong>" : ""}
+      ${entry.can_delete ? "<strong>允许永久删除本人拥有的整个资源或指定版本，删除后无法恢复。</strong>" : ""}</div>
       <button id="accept" class="primary">确认授权</button><button id="deny">拒绝</button>`;
     for (const [id, action] of [["accept", "approve"], ["deny", "deny"]]) {
       $(id).onclick = task(async () => {
         if (!form.isConnected || revision !== inspection) return;
         $("accept").disabled = $("deny").disabled = form.elements.code.disabled = true;
         const result = await post("/device/approve", {
-          code, action, account:user.username, direct:entry.publish, manage_access:entry.manage_access, loopback:!!pending
+          code, action, account:user.username, direct:entry.publish, manage_access:entry.manage_access,
+          can_delete:entry.can_delete, loopback:!!pending
         }).catch(error => {
           if (form.isConnected) $("accept").disabled = $("deny").disabled = form.elements.code.disabled = false;
           throw error;
@@ -2346,7 +2349,7 @@ async function releases(revision, source = tenant()) {
     ${Array.from(groups, ([name, rows]) => {
       const item = items[rows[0]], pending = rows.find(i => items[i].status === "pending");
       const update = pending === undefined ? rows.find(i => canUpdate(items[i])) : undefined;
-      const owner = canOwn() && item.owner===user.username;
+      const owner = ["admin", "publisher"].includes(role) && item.owner===user.username;
       return `<section class="panel release-list">
         <div class="row spread release-head">
           <div><strong>${escape(source)} / ${escape(name)}</strong> ${scopeBadge(item.scope)}
@@ -2356,6 +2359,7 @@ async function releases(revision, source = tenant()) {
               <button data-access="${escape(name)}">分享与权限</button>` : ""}
             ${update === undefined ? "" : `<button data-update="${update}">更新版本</button>`}
             ${pending === undefined ? "" : `<button data-review="${pending}">查看待确认版本</button>`}
+            ${owner && !item.hidden_reason ? `<button data-delete-plugin="${rows[0]}">删除整个资源</button>` : ""}
           </div>
         </div>
         <div class="release-table"><table>
@@ -2388,7 +2392,42 @@ async function releases(revision, source = tenant()) {
   for (const button of $("page").querySelectorAll("[data-review]")) {
     button.onclick = () => review(items[button.dataset.review], items);
   }
+  for (const button of $("page").querySelectorAll("[data-delete-plugin]")) {
+    const item = items[button.dataset.deletePlugin];
+    button.onclick = task(() => deleteResource(item, items, true));
+  }
   return items;
+}
+
+function remainingVersion(items, meta) {
+  return items.filter(row => row.status === "published" && row.descriptor.manifest.name === meta.name)
+    .map(row => row.descriptor.manifest.version).filter(v => v !== meta.version)
+    .reduce((best, v) => !best || newerVersion(v, best) ? v : best, null);
+}
+
+async function deleteResource(item, items, entire) {
+  const {tenant:source, manifest:meta} = item.descriptor;
+  const target = source + "/" + meta.name + (entire ? "" : "@" + meta.version);
+  const path = entire ? "/plugins/" + safe(meta.name) : "/releases/" + safe(meta.name) + "/" + safe(meta.version);
+  const next = remainingVersion(items, meta);
+  const count = items.filter(row => row.name === meta.name).length;
+  const impact = entire
+    ? `将删除全部 ${count} 个版本、评论和协作者，终止全部分享。\n` + governanceSummary(item)
+    : "仅删除此版本，保留资源分享。" + (next ? "默认版本将为 v" + next + "。" : "将没有在架版本。");
+  const revision = routeVersion;
+  if (!await ask(entire ? "删除整个资源" : "删除此版本",
+      target + "\n" + impact + "\n归档无法恢复，版本号不可复用。已安装副本保留。",
+      {action:"永久删除", danger:true})) return;
+  try {
+    await post(tenantAPI(path, source), {owner:item.owner, revision:item.revision, confirm:target}, "DELETE");
+  } catch (error) {
+    if (error.status === 409 && entire && revision === routeVersion) await releases(revision, source);
+    throw error;
+  }
+  if (revision !== routeVersion) return;
+  if (!entire) $("sheet").close();
+  await show("releases", undefined, source);
+  notify("已永久删除 " + target);
 }
 
 async function manageMaintainers(name, source, detailItem) {
@@ -2444,7 +2483,7 @@ async function manageMaintainers(name, source, detailItem) {
 function review(item, items) {
   const data = item.descriptor, meta = {...data.manifest, sourceTenant:data.tenant};
   const path = "/releases/" + safe(meta.name) + "/" + safe(meta.version);
-  const owner = canOwn() && item.owner === user.username;
+  const owner = item.owner === user.username && user.tenants.some(t => t.id === data.tenant && ["admin", "publisher"].includes(t.role));
   const admin = user.tenants.some(t => t.id === data.tenant && t.role === "admin");
   const actions = {};
   if ((owner || admin) && item.status === "pending") {
@@ -2490,6 +2529,10 @@ function review(item, items) {
     });
   }
   if (isDocument(meta)) task(() => loadDocument(meta, true))();
+  if (owner && !item.hidden_reason && items.some(row => row.name === meta.name && row.version !== meta.version)) {
+    $("drawer").insertAdjacentHTML("beforeend", '<div class="section"><button id="deleteVersion">删除此版本</button></div>');
+    $("deleteVersion").onclick = task(() => deleteResource(item, items, false));
+  }
   if ($("versionComparison")) mountComparison(meta, item.current_version);
   for (const button of document.querySelectorAll("#review button")) button.onclick = task(async () => {
     const decision = button.value;
@@ -2503,9 +2546,7 @@ function review(item, items) {
       restore: "仅恢复隐藏前在架且未下架或撤销的版本。已终止的分享不会恢复。\n" + governanceSummary(item),
     };
     if (decision === "withdraw" || decision === "revoke") {
-      const next = items.filter(row => row.status === "published" && row.descriptor.manifest.name === meta.name)
-        .map(row => row.descriptor.manifest.version).filter(v => v !== meta.version)
-        .reduce((best, v) => !best || newerVersion(v, best) ? v : best, null);
+      const next = remainingVersion(items, meta);
       const status = item.hidden_reason ? "恢复资源时此版本将保持停用。" :
         next ? "操作后默认版本为 v" + next + "。" : "操作后将没有在架版本。";
       impact[decision] = "停止分发此版本，无法重新上架同一版本号。" + status + "已有本机副本会保留，请通知使用者更新或卸载。";

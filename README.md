@@ -124,8 +124,8 @@ python scripts/build_client.py
 ```sh
 client="$HOME/.local/share/agent-hub/client"
 mkdir -p "$client"
-cp ./agent-plugin-market-0.15.1.tgz "$client/"
-npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.15.1.tgz"
+cp ./agent-plugin-market-0.16.0.tgz "$client/"
+npm install --prefix "$client" --save --ignore-scripts --no-audit --no-fund "$client/agent-plugin-market-0.16.0.tgz"
 export PATH="$HOME/.local/share/agent-hub/client/node_modules/.bin:$PATH"
 export AGPM_ORIGIN=https://market.example.org
 export AGPM_SIGNING_KEY='<管理员提供的 Ed25519 公钥>'
@@ -305,6 +305,23 @@ agpm push data/glossary@1.1.0 --base-version 1.0.0 --release-notes "补充常用
 添加首位协作者前，所有者需处理未记录原版本的历史提交。每个资源一次只接受一个待确认升级，每名提交人在同一团队最多积压 50 个待确认版本。共同维护时双方必须提供实际开发所基于的版本。无可用版本时填 `--base-version none`。提交和确认发布时核对当前最高可用版本，冲突返回 409。原版本已变化时，所有者驳回提交，协作者合并后换新版本号重试。
 
 所有者和管理员可下架或撤销单个版本。管理员还可隐藏整个资源，阻止全部版本展示、下载和新发布。恢复可见时只恢复隐藏前在架的版本。来源团队成员可在详情「评论」中评论平台公开或本团队资源，作者或团队管理员可删除。「最受欢迎」按有权查看的来源团队近 30 天安装人数去重排名，同分按资源标识排序，无法查看安装统计的资源排在后面。
+
+### 永久删除插件或版本
+
+只有仍具备来源团队发布者或管理员角色的现任所有者可删除。资源被管理员隐藏时需先恢复。在「版本管理」中，点某一行的「查看 → 删除此版本」可单独删除，资源标题栏的「删除整个资源」会删除所有版本，包括待确认提交。最后一个版本只能通过整项删除移除。
+
+服务端和 CLI 从 0.16.0 起支持删除。先核对市场和账号，在浏览器中单独授权删除，再按需选择一条删除命令。
+
+```sh
+agpm login --delete
+agpm whoami
+agpm delete team/demo@1.2.0   # 仅删除指定版本
+agpm delete team/demo --all   # 删除整个资源
+```
+
+非交互执行须加 `--yes`。登录会替换当前市场会话，需要同时发布或管理范围时可组合 `--publish` 和 `--manage-access`。权限或版本变化后，请重新核对目标。
+
+删除会永久移除市场归档，已安装的本机副本不变。固定版本链接和引用失效，普通地址指向剩余最高在架版。删除单版保留分享。整项删除同时清除评论、标签、收藏、订阅和协作者，并终止全部分享。审计和历史统计保留。只有删除时的所有者可在原团队重建同名资源，类型必须保持一致，需重新设置权限。版本号不可复用，且须高于历次已发布版本。
 
 ## 认证提供方与部署
 

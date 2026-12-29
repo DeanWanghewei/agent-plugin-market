@@ -34,7 +34,7 @@ def check(directory, origin):
         unnecessary = []
         page.on("request", lambda r: unnecessary.append(r.url) if r.url.endswith("/api/client") else None)
         for publish in (False, True):
-            session = pool.submit(cli.login, publish, manage_access=publish)
+            session = pool.submit(cli.login, publish, manage_access=publish, can_delete=publish)
             try:
                 page.goto(browser_urls.get(timeout=5))
                 if publish:
@@ -48,6 +48,7 @@ def check(directory, origin):
                 expect(page.locator("#approve")).to_be_hidden()
                 assert ("直接发布" in page.locator("#deviceInfo").inner_text()) == publish
                 assert ("关闭链接和撤销团队授权" in page.locator("#deviceInfo").inner_text()) == publish
+                assert ("永久删除" in page.locator("#deviceInfo").inner_text()) == publish
                 page.click("#accept")
                 expect(page.locator("body")).to_contain_text("已收到授权")
                 session.result(timeout=5)
@@ -331,7 +332,7 @@ def check(directory, origin):
         doc, = search("--tag", "文档", "--type", "role")
         assert doc["action"] == "export" and doc["ref"] == "team/story@1.0.0", doc
         assert subprocess.check_output([*command, doc["action"], doc["ref"]], env=env) == b"Original"
-        expect(guest.locator("#review, #transfer")).to_have_count(0)
+        expect(guest.locator("#review, #transfer, #deleteVersion, [data-delete-plugin]")).to_have_count(0)
         guest.click("#close")
         owner.click("#close")
         owner.click('[data-route="activity"]')
@@ -460,6 +461,24 @@ def check(directory, origin):
         owner.fill("#create [name=admin]", "owner")
         owner.click("#create button")
         expect(owner.locator('[data-manage-team="data-analys"]')).to_be_visible()
+        owner.click('[data-route="releases"]')
+        skill = owner.locator(".release-list").filter(has_text="team / issue-summary")
+        skill.locator("tr").filter(has_text="v1.1.0").locator("[data-review]").click()
+        owner.click("#deleteVersion")
+        expect(owner.locator("#decisionMessage")).to_contain_text("team/issue-summary@1.1.0")
+        expect(owner.locator("#decisionMessage")).to_contain_text("默认版本将为 v1.0.0")
+        owner.click("#cancelDecision")
+        expect(skill.locator("tbody tr")).to_have_count(2)
+        owner.click("#deleteVersion")
+        owner.click("#acceptDecision")
+        expect(skill.locator("tbody tr")).to_have_count(1)
+        skill.locator("[data-delete-plugin]").click()
+        expect(owner.locator("#decisionMessage")).to_contain_text("终止全部分享")
+        owner.click("#acceptDecision")
+        expect(skill).to_have_count(0)
+        with patch.object(sys, "argv", ["agpm", "delete", "team/handbook", "--all", "--yes"]):
+            assert cli.main() == 0
+        assert owner.request.get(origin + "/api/t/team/plugins/handbook/latest").status == 404
         browser.close()
     cli.api("/logout", {})
 

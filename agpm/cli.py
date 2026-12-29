@@ -296,9 +296,12 @@ def login_browser(code, enabled, loopback):
             listener.server_close()
 
 
-def login(publish=False, no_browser=False, manage_access=False):
-    data = {"name": socket.gethostname()[:100], "publish": publish, "manage_access": manage_access}
+def login(publish=False, no_browser=False, manage_access=False, can_delete=False):
+    data = {"name": socket.gethostname()[:100], "publish": publish, "manage_access": manage_access,
+            "can_delete": can_delete}
     info = api("/device/start", data, authenticated=False)
+    if can_delete and info.get("can_delete") is not True:
+        raise ClientError("市场不支持删除授权，请升级服务端")
     if manage_access and info.get("manage_access") is not True:
         raise ClientError("市场不支持资源权限管理授权，请升级服务端")
     interval = info["interval"]
@@ -329,8 +332,10 @@ def login(publish=False, no_browser=False, manage_access=False):
                 if listener.proof:
                     continue
                 print("未收到本机回调，改用新的手动设备码。")
-                return login(publish, no_browser=True, manage_access=manage_access)
+                return login(publish, no_browser=True, manage_access=manage_access, can_delete=can_delete)
             if reply["status"] == "approved":
+                if can_delete and reply.get("can_delete") is not True:
+                    raise ClientError("市场未授予删除权限，已保留原登录。请确认服务端版本后重试")
                 if manage_access and reply.get("manage_access") is not True:
                     raise ClientError("市场未授予资源管理权限，已保留原登录。请确认服务端版本后重试")
                 with lock():
@@ -1369,6 +1374,36 @@ def access_command(args):
     print(f"已保存 {result['scope']} · 修订号 {result['revision']}")
 
 
+def delete_command(args):
+    if "/" not in args.plugin:
+        raise ClientError("删除时请明确指定来源团队，如 team/demo@1.0.0")
+    tenant = args.plugin.split("/", 1)[0]
+    name, version = coordinates(args.plugin, tenant)
+    if bool(version) == args.all:
+        raise ClientError("请指定 tenant/name@version，或用 tenant/name --all 删除整个资源")
+    path = f"/t/{tenant}/plugins/{name}"
+    state = api(path + "/deletion")
+    versions = state["versions"]
+    if args.all:
+        impact = f"删除整个资源及全部 {len(versions)} 个版本，清除评论、协作者和全部分享。"
+    else:
+        if not any(row["version"] == version for row in versions):
+            raise ClientError("版本不存在")
+        if len(versions) == 1:
+            raise ClientError(f"这是最后一个版本。删除整个资源请使用 agpm delete {tenant}/{name} --all")
+        path = release_path(tenant, name, version)
+        latest = next((r["version"] for r in versions if r["version"] != version and r["status"] == "published"), None)
+        impact = "仅删除此版本，保留资源分享。" + (f"默认版本将为 {latest}。" if latest else "将没有在架版本。")
+    print(f"{SERVER} · 所有者 {state['owner']} · {args.plugin}\n{impact}无法恢复，版本号不可复用。已安装副本保留。", flush=True)
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise ClientError("非交互删除请先核对目标，再指定 --yes")
+        if input("确认永久删除？[y/N] ").strip().lower() not in ("y", "yes"):
+            raise ClientError("已取消")
+    result = api(path, dict(revision=state["revision"], owner=state["owner"], confirm=args.plugin), method="DELETE")
+    print(f"已删除 {result['deleted']} · {result['count']} 个版本")
+
+
 def main():
     parser = build_parser()
     args = parser.parse_args()
@@ -1388,7 +1423,9 @@ def main():
             if not args.tenant:
                 raise ClientError("请指定 --tenant 或为该市场设置默认团队")
         if args.action == "login":
-            login(args.publish, args.no_browser, args.manage_access)
+            login(args.publish, args.no_browser, args.manage_access, args.delete)
+        elif args.action == "delete":
+            delete_command(args)
         elif args.action == "access":
             access_command(args)
         elif args.action == "push":
